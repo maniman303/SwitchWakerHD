@@ -15,7 +15,8 @@
 //
 // Offsets. g_dComIfG_gameInfo (dComIfGp_get() 025200D4) is at GD(0x1046F0B0); its play member
 // (dComIfG_play_c) starts at +0x12A0, so a play member at decomp offset P is at gameInfo + 0x12A0 + P
-// (the same layout in USA and EUR; only GD() moves the base):
+// (the same layout in USA and EUR; only GD() moves the base; the Japanese build moved the members from +0x5AB0,
+// so the reader maps each offset through Addresses::member, GI() in play_context.cpp):
 //   +0x5134 current stage name (char[8])          +0x514C dStage_nextStage_c enable (stage change)
 //   +0x5292 dEvt_control_c mode (event running)   +0x5B2C mPlayerInfo[0].mpPlayer (Link when he plays)
 //   +0x5BB2 mMesgStatus, +0x5BB3 mScopeMesgStatus (hud_gate.cpp, savestate.cpp)
@@ -120,7 +121,25 @@ enum Flag : uint32_t {
     kShop = 1u << 17,        // a shop's item choice: A Choose / B Cancel in a talk without a choice box
     kHasWindWaker = 1u << 18,  // the Wind Waker is in the inventory (d-pad up conducts)
     kHasSwiftSail = 1u << 19,  // the HD Swift Sail in place of the sail
+    kQuestion = 1u << 20,    // a system question's buttons (SequenceWindow_00: the save question after a game over)
 };
+
+// What Link holds or A would lift (PlayContext held_kind / lift_kind), for the buttons' pictures: 1-7 an enemy's
+// weapon (1 stick, 2 a lit stick, 3 machete, 4 Stalfos' mace, 5 Darknut's sword, 6 Moblin's spear, 7 Phantom Ganon's
+// sword); 16.. things: 16 small pot, 17 big pot, 18 Kmtub_00, 19 barrel, 20 stool, 21 skull, 22 bucket, 23 box,
+// 24 Ptubo, 25 rock, 26 pebble, 27 bomb, 28 a bomb flower's bomb; 0 anything else.
+// From the GreenNaugahyde Android fork (GreenNaugahyde/ZeldaWWHDRecompAndroid db65d60, MPL-2.0), touch_state.cpp
+// thing_kind(): the actor's process name (base_process_class::mProcName +0x8, HD numbers) and parameters (+0xB0).
+enum ThingKind : uint8_t {
+    kThingNone = 0, kThingStick = 1, kThingTorch = 2, kThingPot = 16, kThingBigPot = 17, kThingBarrel = 19,
+    kThingRock = 25, kThingPebble = 26, kThingBomb = 27, kThingBombFlower = 28,
+};
+constexpr uint32_t kLinkKeepEquip = 0x6590, kLinkKeepGrab = 0x65A0;  // daPy_lk_c {process id, actor}
+constexpr uint32_t kAttListActorId = 0x0C;                           // dAttList_c::mActorID
+constexpr uint32_t kActorProcName = 0x08, kActorParams = 0xB0, kBokoFlameTimer = 0x43C;
+constexpr int16_t kProcBomb = 0x126, kProcTsubo = 0x1C5, kProcStone = 0x1C6, kProcStone2 = 0x1C7, kProcBarrel = 0x1C8,
+                  kProcBoko = 0x1CF;
+constexpr uint16_t kHandBoko = 0x101;  // mEquipItem: an enemy's weapon (mActorKeepEquip)
 
 struct PlayContext {
     uint64_t step = 0;     // logic step it was read on
@@ -147,6 +166,11 @@ struct PlayContext {
     int16_t msg_x = 0, msg_y = 0, msg_hw = 0, msg_hh = 0;  // the message window's centre and half size
     int16_t choice_x = 0;            // the choice box's centre x
     int16_t wind_x = 0, wind_y = 0;  // the wind compass's centre (kWindCompass)
+    // a system question's buttons (kQuestion): 0 left, 1 right, 2 centre; shown bits, centres, and the width scale
+    // of each one's N_Btn_00 per mille (the one the cursor is on is drawn larger)
+    uint8_t question_shown = 0;
+    int16_t question_x[3] = {}, question_y[3] = {}, question_scale[3] = {};
+    uint8_t held_kind = kThingNone, lift_kind = kThingNone;  // ThingKind: what Link holds / A would lift
 
     bool has(uint32_t f) const { return (flags & f) != 0; }
 };
@@ -180,6 +204,14 @@ inline bool item_in_hand(const PlayContext& c) {
 // a talk or a scene's text is up
 // (the message status, not kMessage: that one also holds the telescope's / Picto Box's scope status)
 inline bool talking(const PlayContext& c) { return c.mesg_status != 0 || c.has(kKeyIcon) || c.has(kMsgWindow); }
+// Link looks through the telescope, in play (no event, menu): the sticks look around (right) and zoom (left),
+// also while the telescope's own text shows (Aryll's lines on Outset: she waits for him to look and zoom). HD
+// puts the telescope's screen state (fopMsgStts_SCOPE_ACTIVE 11, ...) into the game's message status too, not
+// only into the scope's (the Picto Box sets only the scope's), so talking() is true all the time there: the
+// touch talk must not take the fingers, nor the talk rule the buttons.
+inline bool scope_look(const PlayContext& c) {
+    return telescope(c) && c.has(kLink) && !c.has(kEvent) && !c.has(kMenu);
+}
 
 // ---- the layout panes the observer notes (nw::lyt::Pane names, as the game's layouts have them) ----
 enum PaneSignal : int {
@@ -193,6 +225,9 @@ enum PaneSignal : int {
     kPaneAlbum,      // N_PictographAll_00: the picto album
     kPaneWind,       // P_WindDirectionBase_00 of ControlWind_00: the wind compass
     kPaneZoom,       // N_Zoom_00: the Picto Box's (first child P_Bar_00) or telescope's (P_TelescopeBar_00) zoom bar
+    kPaneQuestionL,  // L_BtnSeqenceL_00 / R_00 / C_00 of SequenceWindow_00: a system question's buttons
+    kPaneQuestionR,
+    kPaneQuestionC,
     kPaneSignalCount,
     kPaneNone = kPaneSignalCount,
 };
@@ -201,14 +236,20 @@ constexpr uint64_t kPaneSteps = 3;  // a part counts as shown while drawn within
 inline PaneSignal classify_pane(const char* n) {
     auto is = [n](const char* s) { return strncmp(n, s, 24) == 0; };
     switch (n[0]) {
-        case 'L': return is("L_KeyIcon_00") ? kPaneKeyIcon : kPaneNone;
+        case 'L':
+            if (is("L_BtnSeqenceL_00")) return kPaneQuestionL;
+            if (is("L_BtnSeqenceR_00")) return kPaneQuestionR;
+            if (is("L_BtnSeqenceC_00")) return kPaneQuestionC;
+            return is("L_KeyIcon_00") ? kPaneKeyIcon : kPaneNone;
         case 'W':
             if (is("W_Choise2_00")) return kPaneChoice2;
             if (is("W_Choise3_00")) return kPaneChoice3;
             return is("W_Cursor_00") ? kPaneCursor : kPaneNone;
         case 'P':
             if (is("P_SelNumber_00")) return kPaneNumber;
-            if (is("P_MsgWindow_00")) return kPaneMsgWindow;
+            // the message window's box; or MsgWindowScroll_00's for letters (P_Paper_00), stone tablets (P_Stone_00)
+            // and signs (P_Wood_00): a tap goes on there too (the GreenNaugahyde fork's hud.cpp note_choice)
+            if (is("P_MsgWindow_00") || is("P_Paper_00") || is("P_Stone_00") || is("P_Wood_00")) return kPaneMsgWindow;
             return is("P_WindDirectionBase_00") ? kPaneWind : kPaneNone;
         case 'N':
             if (is("N_Finder_00")) return kPaneFinder;
@@ -233,6 +274,7 @@ inline uint32_t pane_signal_flag(PaneSignal s) {
         case kPaneAlbum: return kAlbum;
         case kPaneWind: return kWindCompass;
         case kPaneZoom: return kZoomBar;
+        case kPaneQuestionL: case kPaneQuestionR: case kPaneQuestionC: return kQuestion;
         default: return 0;
     }
 }
@@ -248,12 +290,15 @@ inline uint32_t aged_pane_flags(const uint64_t (&seen)[kPaneSignalCount], uint64
 }
 
 // ---- the reader ----
-// Mem: u8 / u16 / u32(addr) (big-endian guest reads) and object(addr, size) (the range is guest heap)
+// Mem: u8 / u16 / u32(addr) (big-endian guest reads), object(addr, size) (the range is guest heap) and
+// actor_by_id(process id) (the actor with that id, 0 none: fopAcM_SearchByID in the game)
 struct PaneSignals {  // from the Pane::Draw observer (play_context.cpp), already aged
     uint32_t flags = 0;  // kKeyIcon, kChoice, kNumberEntry, kMsgWindow, kPictoFinder, kAlbum, kWindCompass, kZoomBar
     uint8_t choice_count = 0, zoom_kind = 0;
     int16_t choice_y = 0, cursor_y = 0, msg_x = 0, msg_y = 0, msg_hw = 0, msg_hh = 0;
     int16_t choice_x = 0, wind_x = 0, wind_y = 0;
+    uint8_t question_shown = 0;  // bit per button (kQuestion)
+    int16_t question_x[3] = {}, question_y[3] = {}, question_scale[3] = {};
 };
 struct GameUiSignals {  // hud_gate.cpp's reading (mods::GameUi)
     bool event = false, message = false, menu = false;
@@ -262,20 +307,24 @@ struct Addresses {  // this build's addresses of the globals (play_context.cpp: 
     uint32_t game_info = 0;      // g_dComIfG_gameInfo (dComIfGp_get() returns it)
     uint32_t overlap = 0;        // l_fopOvlpM_overlap[0]: a fade / wipe runs (turbo.cpp)
     uint32_t save_info_ptr = 0;  // *this + 0x20: dSv_player_c (cheats.cpp)
+    // this build's offset of the game_info member at canonical offset `off` (GI(), guest_addr.h); none: the same
+    uint32_t (*member)(uint32_t off) = nullptr;
 };
+// the address of the game_info member at canonical (USA) offset `off`
+inline uint32_t game_info_at(const Addresses& a, uint32_t off) { return a.game_info + (a.member ? a.member(off) : off); }
 
 // A Quest Log is played: a stage is loaded that is not the title screen ("sea_T") or the file select ("Name")
 template <class Mem>
 bool in_game(const Mem& m, const Addresses& a) {
     char stage[9] = {};
-    for (int i = 0; i < 8; i++) stage[i] = char(m.u8(a.game_info + kStage + i));
+    for (int i = 0; i < 8; i++) stage[i] = char(m.u8(game_info_at(a, kStage + i)));
     return stage[0] && strcmp(stage, "sea_T") != 0 && strcmp(stage, "Name") != 0;
 }
 
 // Link's actor if he is the controlled player, else 0
 template <class Mem>
 uint32_t link_actor(const Mem& m, const Addresses& a) {
-    const uint32_t link = m.u32(a.game_info + kPlayer);
+    const uint32_t link = m.u32(game_info_at(a, kPlayer));
     return m.object(link, kLinkSize) ? link : 0;
 }
 
@@ -343,6 +392,34 @@ struct LockTracker {
     }
 };
 
+// the kind of thing an actor is (ThingKind), 0 for none or anything else
+template <class Mem>
+uint8_t thing_kind(const Mem& m, uint32_t a) {
+    if (!m.object(a, 0x440)) return kThingNone;
+    const int16_t pn = int16_t(m.u16(a + kActorProcName));
+    const uint32_t prm = m.u32(a + kActorParams);
+    switch (pn) {
+        case kProcBoko:
+            if (prm == 0) return m.u16(a + kBokoFlameTimer) != 0 ? kThingTorch : kThingStick;
+            return prm <= 5 ? uint8_t(prm + 2) : kThingStick;
+        case kProcTsubo: {
+            static constexpr uint8_t kTsubo[16] = {16, 17, 18, 19, 20, 21, 22, 0, 23, 0, 0, 0, 0, 0, 24, 0};
+            return kTsubo[prm >> 24 & 0xF];
+        }
+        case kProcStone: return kThingRock;
+        case kProcStone2: return kThingPebble;
+        case kProcBarrel: return kThingBarrel;
+        case kProcBomb: return (prm & 0xFF) == 5 || (prm & 0xFF) == 6 ? kThingBombFlower : kThingBomb;
+        default: return kThingNone;
+    }
+}
+// the actor kept at Link + off ({process id, actor}), if it is still that one
+template <class Mem>
+uint32_t kept_actor(const Mem& m, uint32_t link, uint32_t off) {
+    const uint32_t id = m.u32(link + off), a = m.u32(link + off + 4);
+    return m.object(a, 0x10) && m.u32(a + kActorProcId) == id ? a : 0;
+}
+
 // One reading. `ui` is hud_gate.cpp's (event, message, menu), `panes` the Pane::Draw observer's.
 template <class Mem>
 PlayContext read(const Mem& m, const Addresses& a, const GameUiSignals& ui, const PaneSignals& panes,
@@ -350,7 +427,6 @@ PlayContext read(const Mem& m, const Addresses& a, const GameUiSignals& ui, cons
     PlayContext c;
     c.step = step;
     c.defeats = lock.defeats;  // also on the title screen: the count only grows
-    const uint32_t g = a.game_info;
     if (m.u32(a.overlap) != 0) c.flags |= kFade;
     if (ui.event) c.flags |= kEvent;
     if (ui.message) c.flags |= kMessage;
@@ -367,30 +443,33 @@ PlayContext read(const Mem& m, const Addresses& a, const GameUiSignals& ui, cons
     c.choice_x = panes.choice_x;
     c.wind_x = panes.wind_x;
     c.wind_y = panes.wind_y;
+    c.question_shown = panes.question_shown;
+    for (int i = 0; i < 3; i++)
+        c.question_x[i] = panes.question_x[i], c.question_y[i] = panes.question_y[i], c.question_scale[i] = panes.question_scale[i];
     if (!in_game(m, a)) {
         lock.step(m, 0, 0, c);
         return c;
     }
     c.flags |= kInGame;
-    if (m.u8(g + kNextStageEnable)) c.flags |= kStageChange;
-    c.mesg_status = m.u8(g + kMesgStatus);
-    c.scope_mesg_status = m.u8(g + kScopeMesgStatus);
-    c.zr_normal = m.u8(g + kRStatus);
-    c.b_normal = m.u8(g + kAStatus);
-    c.a_normal = m.u8(g + kDoStatus);
-    c.zr_forced = m.u8(g + kRStatus + kForce);
-    c.b_forced = m.u8(g + kAStatus + kForce);
-    c.a_forced = m.u8(g + kDoStatus + kForce);
+    if (m.u8(game_info_at(a, kNextStageEnable))) c.flags |= kStageChange;
+    c.mesg_status = m.u8(game_info_at(a, kMesgStatus));
+    c.scope_mesg_status = m.u8(game_info_at(a, kScopeMesgStatus));
+    c.zr_normal = m.u8(game_info_at(a, kRStatus));
+    c.b_normal = m.u8(game_info_at(a, kAStatus));
+    c.a_normal = m.u8(game_info_at(a, kDoStatus));
+    c.zr_forced = m.u8(game_info_at(a, kRStatus + kForce));
+    c.b_forced = m.u8(game_info_at(a, kAStatus + kForce));
+    c.a_forced = m.u8(game_info_at(a, kDoStatus + kForce));
     // the HUD shows a forced action instead of the normal one (dMeter: Picto Box, album, telescope...)
     c.zr_action = c.zr_forced ? c.zr_forced : c.zr_normal;
     c.b_action = c.b_forced ? c.b_forced : c.b_normal;
     c.a_action = c.a_forced ? c.a_forced : c.a_normal;
-    c.x_item = m.u8(g + kSelectItem);
-    c.y_item = m.u8(g + kSelectItem + 1);
-    c.r_item = m.u8(g + kSelectItem + 2);
-    c.player_status0 = m.u32(g + kPlayerStatus0);
-    c.player_status1 = m.u32(g + kPlayerStatus1);
-    c.minigame = m.u8(g + kMiniGameType);
+    c.x_item = m.u8(game_info_at(a, kSelectItem));
+    c.y_item = m.u8(game_info_at(a, kSelectItem + 1));
+    c.r_item = m.u8(game_info_at(a, kSelectItem + 2));
+    c.player_status0 = m.u32(game_info_at(a, kPlayerStatus0));
+    c.player_status1 = m.u32(game_info_at(a, kPlayerStatus1));
+    c.minigame = m.u8(game_info_at(a, kMiniGameType));
     // the inventory (the Wind Waker, the Swift Sail), from the save data when it looks loaded
     const uint32_t info = m.u32(a.save_info_ptr);
     if (m.object(info, 0x20 + kSaveInventory + 21)) {
@@ -415,6 +494,10 @@ PlayContext read(const Mem& m, const Addresses& a, const GameUiSignals& ui, cons
             const uint32_t type = m.u32(entry + kAttListType);
             c.attention_type = type <= kAttnShip ? uint8_t(type) : kAttnNone;
         }
+        // what he holds (an enemy's weapon while mEquipItem says so, else what he carries) and what A would lift
+        c.held_kind = thing_kind(m, kept_actor(m, link, c.item_in_hand == kHandBoko ? kLinkKeepEquip : kLinkKeepGrab));
+        if (m.object(entry, 0x10) && (c.a_normal == kActLift || c.a_forced == kActLift || c.a_normal == kActPickUp))
+            c.lift_kind = thing_kind(m, m.actor_by_id(m.u32(entry + kAttListActorId)));
     }
     lock.step(m, link, link_attention(m, link), c);
     // a shop's item choice: in a talk the game prompts A Choose / B Cancel without a choice box
@@ -453,12 +536,13 @@ inline bool same_for_log(const PlayContext& x, const PlayContext& y) {
            x.attention_type == y.attention_type && x.mesg_status == y.mesg_status &&
            x.scope_mesg_status == y.scope_mesg_status && x.choice_count == y.choice_count && x.zoom_kind == y.zoom_kind &&
            x.item_in_hand == y.item_in_hand && x.proc == y.proc && x.player_status0 == y.player_status0 &&
-           x.player_status1 == y.player_status1 && x.mode_flags == y.mode_flags && x.defeats == y.defeats;
+           x.player_status1 == y.player_status1 && x.mode_flags == y.mode_flags && x.defeats == y.defeats &&
+           x.held_kind == y.held_kind && x.lift_kind == y.lift_kind && x.question_shown == y.question_shown;
 }
 inline int format(const PlayContext& c, char* buf, int size) {
     static const char* const kNames[] = {"game", "link", "play", "event", "message", "menu", "fade", "stagechange",
                                          "locked", "keyicon", "choice", "number", "msgwin", "finder", "album",
-                                         "windcompass", "zoom", "shop", "windwaker", "swiftsail"};
+                                         "windcompass", "zoom", "shop", "windwaker", "swiftsail", "question"};
     char names[200] = "";
     int k = 0;
     for (int i = 0; i < int(sizeof kNames / sizeof *kNames); i++)
@@ -466,19 +550,18 @@ inline int format(const PlayContext& c, char* buf, int size) {
     return snprintf(buf, size,
                     "step=%llu flags=%s A=%02X B=%02X ZR=%02X forced=%02X/%02X/%02X X=%02X Y=%02X R=%02X hand=%04X "
                     "proc=%d st0=%08X st1=%08X mode=%08X minigame=%u ready=%u lock=%u reach=%u attn=%u defeats=%u "
-                    "mesg=%u/%u choice=%u zoom=%u",
+                    "mesg=%u/%u choice=%u zoom=%u held=%u lift=%u",
                     (unsigned long long)c.step, names, c.a_action, c.b_action, c.zr_action, c.a_forced, c.b_forced,
                     c.zr_forced, c.x_item, c.y_item, c.r_item, c.item_in_hand, c.proc, c.player_status0, c.player_status1,
                     c.mode_flags, c.minigame, c.ready_item_button, c.lock_state, c.lock_reach, c.attention_type,
-                    c.defeats, c.mesg_status, c.scope_mesg_status, c.choice_count, c.zoom_kind);
+                    c.defeats, c.mesg_status, c.scope_mesg_status, c.choice_count, c.zoom_kind, c.held_kind, c.lift_kind);
 }
 
 }  // namespace mods::playctx
 
 namespace mods {
 // ---- runtime (play_context.cpp) ----
-// Once per full logic step on the game thread (interp.cpp, after a full pass began: true 60's half-pass
-// preview is already taken back). No guest reads unless a consumer wants the context.
+// Once per logic step on the game thread (interp.cpp, when a logic pass begins). No guest reads unless a consumer wants the context.
 void play_context_step();
 // a consumer (touch controls, the overlay, a test) wants the context read; reference-counted
 void play_context_want(bool on);
@@ -486,4 +569,5 @@ void play_context_want(bool on);
 playctx::PlayContext play_context();
 // nw::lyt::Pane::Draw (aspect.cpp hook_02877100): notes the message's parts, the Picto Box screens...
 void play_context_pane(uint32_t pane);
+bool play_context_logs_panes();  // WWHD_PLAYCTX_LOG=2: play_context_pane logs every pane name it sees
 }  // namespace mods

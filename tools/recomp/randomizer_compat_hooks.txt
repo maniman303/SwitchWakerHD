@@ -1,0 +1,3 @@
+# Randomizer compatibility only (builds.compat_hook_files): the reviewed upstream profiles still
+# include the retired model-probe hook. Normal recompiles deliberately do not pay its per-model-call cost.
+027F4D5C

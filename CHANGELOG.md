@@ -7,182 +7,949 @@ what is on `devel` and not released yet (also in the
 
 ## Next update
 
-- **For testers: scripted Android runs no longer open Settings** (#379). Runs started with `WWHD_NO_HOST_INPUT` (for
-  example `tools/android/bench_phone.py`) skip the first-start touch-controls question, which had left the Settings
-  window open over every scripted run. `WWHD_TEST_TOUCH_QUESTION=1` still asks it. Normal starts are unchanged.
-- **Experimental: randomized USA games in setup** (#366, for #117). Setup now accepts a compatible USA output folder
-  of the TWWHD Randomizer (or its `code/cking.rpx` with the content around it). It checks automatically that the
-  randomized game is compatible with the port, builds that seed's game code, and keeps its saves, save backups,
-  state slots and cloud-folder choice apart from your normal game and from other seeds; settings and controls stay
-  shared. Your existing saves stay where they are. Randomized EU output is not supported (the randomizer supports
-  USA only). This is experimental: only a few seeds have been tested, Windows not yet, and a full playthrough is
-  still outstanding.
-- **Fixed: Match window keeps exact preset ratios** (#372, for #349, thanks @plxjammerplx for the report). A window or
-  screen shaped exactly like a preset (for example 1280×960) now uses that preset's exact ratio instead of a rounded
-  one (1.335 instead of 4:3), so the picture matches the dedicated 4:3, 16:10, 21:9 and 32:9 presets. The 4:3
-  clipping reported on Android in #349 is still being investigated.
-- **Decomp build (experimental): host versions of the game's runtime library** (#373). In the `-DWWHD_DECOMP=ON`
-  build, 63 functions of the game's compiler runtime and nn wrappers (exact math helpers, array construction, string
-  and printf functions, list helpers and others) now run as host code, each matched to the original by measurement.
-  `WWHD_HOSTRT=0` runs the originals and `WWHD_HOSTRT_CHECK=1` runs both and logs any difference. The normal build is
-  unchanged and keeps the game's own code.
-- **Fixed on macOS: Steam Controllers launched through Steam** (#348, fixes #342, thanks @davidsgullick for the change
-  and @jamesmendel for testing every step on real hardware). The macOS app now reads Steam Input's virtual pad, which
-  GameController never shows, so a Steam Controller started from Steam works, appears once in Controller details and
-  is found again after a reconnect. Other joysticks and generic devices stay ignored, and each ignored device gets one
-  `[input]` log line. Not yet tested: a DualSense or Xbox pad with Steam Input turned on for it.
-- **Improved: GameCube button prompts in the HUD** (#374, for #355). With GameCube prompts, the HUD now draws complete
-  GameCube buttons instead of small letters inside the Wii U plates: full A and B discs, grey and purple shoulder
-  plates, and the Y prompt stays readable in front of large item pictures such as the telescope. With **Coloured face
-  button text** on, shoulder actions such as "Defend" take their button's colour. The GameCube action-word font is not
-  reproduced yet. Other prompt styles are unchanged.
-- **Changed: the Controls settings are split into pages** (#371). Settings › Controls now has five tabs: Bindings,
-  Controller, Prompts, Camera and Gameplay, instead of one long list. Every setting keeps its value; only its place
-  changed (for example Rumble and Gyro are under Controller, the item ring under Gameplay, button prompts under
-  Prompts). The docs name the new places.
-- **Fixed on Linux: the launcher and menu entry for data folders with special characters** (#377, fixes #376, thanks
-  @RaphaelFakhri for the report and the fix). Setup now quotes the data folder correctly in `play.sh` and in the menu
-  entry, so a folder name containing `$`, `` ` ``, `"`, `\` or `%` (for example `Games 100%`) no longer breaks the
-  launcher or makes the menu entry invalid. Ordinary folder names produce the same files as before.
-- **Decomp build (experimental): a stand-in for the scalable font** (#370). The game's scalable font takes its data
-  from the Wii U's system font, which the port doesn't provide. In the `-DWWHD_DECOMP=ON` build, the font module's
-  entry points now draw with the game's own main font instead, so its metrics are sane; `WWHD_FONT_GUARD=1` stops if
-  the original font code runs. The normal build is unchanged and keeps running the game's own font code.
-- **Fixed: loading a portable state made while crawling** (#365, fixes #361, thanks @thejorro for the report and the
-  state). Link now arrives still crawling instead of standing inside the tunnel's ceiling, which caused damage and a
-  respawn loop. Existing states work without conversion; standing and boat states load as before.
-- **Fixed for mod authors: hooks can no longer change the game's registers** (#367). A `WWHD_HOOK` or `WWHD_HOOK_RETURN`
-  hook now leaves every register of the hooked game function as it was, including its result; only writes through
-  pointers stay. Before, a hook could clobber values that some game or patch code relies on. Existing mods don't need
+### Highlight
+
+- **True 60 fps game logic (decomp version)** (#633). The decomp version (setup's "Also build the decomp version")
+  can now run the game's logic at a true 60 or 120 steps a second instead of drawing in-between pictures of 30 Hz
+  frames: **Graphics › Frame rate › 60 fps (true logic)** or **120 fps (true logic, experimental)**. Link, enemies,
+  the camera, effects and sound run on every step, and the game stays exactly on the 30 Hz game's path: on 36 test
+  routes (short scenes, Link's moves, four event scenes and three long play-throughs) the game state matches the
+  30 Hz game frame for frame at both rates. Off by default; a change applies at the next frame and is saved
+  (`WWHD_T60_STEPS` overrides it at start). The performance overlay shows a "True logic" line while it runs. The
+  recompiled (standard) version is unchanged; its 60 and 120 fps stay frame interpolation.
+
+### New
+
+- **Automatic picture-in-picture: Song list while conducting: Show / Hide** (#694, thanks @Outlander87). With
+  **Display › GamePad screen** set to Automatic, the Wind Waker's song list used to open picture-in-picture while
+  Link conducts, which can cover the main picture at large sizes. The new option **Song list while conducting**
+  (under the View choice in Settings › Display, on the item menu's Screen settings page and in the macOS Display
+  menu) keeps it closed with *Hide*: menus still open picture-in-picture, conducting doesn't. The picture-in-picture
+  shortcut (Cmd+G / Ctrl+G, or a controller combination set in Settings › Shortcuts) still shows the song list
+  while you conduct and hides it again; that look ends with the song, so nothing stays open afterwards. *Show* is
+  the default and keeps the current behaviour. Saved (`WWHD_AUTO_PIP_BATON=0/1` for a run). Also: the
+  **GamePad picture-in-picture** shortcut bound in Settings › Shortcuts now pins in Automatic as Cmd+G does,
+  instead of switching the view to plain picture-in-picture.
+- **Zoom the camera with the mouse wheel** (#696, thanks @Eggtooth). A new choice, **Mouse wheel** in **Settings ›
+  Controls › Camera**: *First person* (forward enters first person, back leaves it: the former First-person shortcut
+  switch), *Zoom* (forward brings the camera closer, back further) or *Bindings* (the Wheel up / Wheel down bindings,
+  the default, as the switch was off by default). Zoom uses the game's own zoom, the one of the right stick's up/down,
+  so the original limits on how close and how far and its wall checks stay: a notch zooms as far as the stick held
+  fully for 4 steps, trackpads zoom smoothly, and it works with either Right stick up/down choice and at every frame
+  rate. **Wheel zoom** chooses what it zooms: *Distance only* (the default) only moves the camera closer or further
+  and keeps its height, angle and field of view, within the game's distance limits; *Original* is the game's own
+  zoom, which also lowers the camera as it comes closer and raises it as it goes further. **Wheel zoom smoothing** sets how long the camera takes to catch up with the wheel: Off (at once), 0.15 s,
+  0.3 s (the default), 0.5 s or 1 s. A saved First-person shortcut switch carries over (on: First person, off:
+  Bindings). Also on the item menu's settings page, in the macOS Controls window and the Gameplay menu; saved
+  (`WWHD_MOUSE_WHEEL=0/1/2`, `WWHD_WHEEL_ZOOM_STYLE=0/1` and `WWHD_WHEEL_ZOOM_SMOOTH=0..4` for a run).
+- **Look up and down: zoom while holding L** (#688, thanks @stonerbong42069). With **Right stick up/down: Look up
+  and down**, holding a button switches the right stick back to the original zoom while it is held: **Zoom while
+  holding** in **Settings › Controls › Camera**, right under it. *L* (L1 / LB, Q on the keyboard: the Wii U's L
+  as bound in Controls) is the default; the game uses L in play only to turn the GamePad screen between Items and
+  Map, which a short tap of L still does (when you let go), and holding it neither targets nor changes the camera.
+  *ZL (targeting)* zooms while Link targets instead (targeting itself is unchanged), and *Off* always looks up and
+  down. The mouse camera's up/down zooms too while the button is held. Also on the item menu's settings page and in
+  the macOS Controls window; saved (`WWHD_CAM_ZOOM_HOLD=0/1/2` for a run).
+- **Mouse camera: First-person sensitivity** (Settings › Controls › Camera, under Mouse sensitivity). It multiplies
+  the mouse sensitivity in first person and while aiming only (R3 look, bow, hookshot, boomerang, grappling hook,
+  telescope, Picto Box): 0.25x to 4x, 1.00x by default, so looking around on foot and aiming can turn at different
+  speeds. Also on the item menu's settings page and in the macOS Controls window; saved with the profile
+  (`WWHD_MOD_MOUSE_FP` for a run). **Mouse sensitivity now goes up to 1.00 degree per point** (before: 0.30), for
+  400 to 800 DPI mice. The minimum (0.08) and the default (0.15) are unchanged.
+- **First-person aiming: Right stick (HD) or Left stick (classic)** (#666, thanks @rnp509). A new choice in
+  **Settings › Controls › Camera**: with *Left stick (classic)* the left stick aims in first person, as on the
+  GameCube: R3 look, the bow, hookshot, boomerang, grappling hook, telescope and Picto Box (also from the boat), and
+  the right stick takes over what the left stick did there (walking, and zooming the telescope and the Picto Box).
+  The game's aiming speed and limits stay, and Invert camera up/down and the game's own aiming inversion still
+  apply. Outside first person, and while targeting with an item, nothing changes. Only controllers swap: the
+  keyboard, mouse and gyro aim as before. *Right stick (HD)* is the default; also on the item menu's settings page
+  and in the macOS Controls window (`WWHD_AIM_LEFT_STICK=1` for a run).
+- **Switch first-person aiming shortcut** (#666 follow-up, thanks to Ranpo / @mobby45 for the idea). A new app
+  shortcut in **Settings › Shortcuts** (group Controls) switches **First-person aiming** between *Right stick (HD)*
+  and *Left stick (classic)* while you play, also in the middle of an aim: the next stick read uses the new choice.
+  The choice is saved as if changed in Controls › Camera, and a short notice says which stick aims now (in the
+  game's language: English, French, German, Italian or Spanish). It is **unbound by default**: bind it to a key, a
+  controller button (L3, for example, which the game doesn't use) or a hold-and-press combination. As with the
+  other shortcuts, its button reaches neither the game nor its own game binding while it is held.
+- **Right stick up/down: Zoom or Look up and down** (#661, thanks @stonerbong42069). A new choice in
+  **Settings › Controls › Camera**: *Zoom (original)* keeps Wind Waker's camera, where up brings the camera closer
+  and lower and down further and higher; *Look up and down* tilts the camera up and down around Link instead and
+  keeps its distance, as in most current third-person games. Invert camera up/down still applies, and the mouse
+  and touch camera follow the choice. First person, aiming and targeting are unchanged. Off (Zoom) by default; also
+  on the item menu's settings page and in the macOS Controls window (`WWHD_CAM_STICK_PITCH=1` for a run).
+- **Slow walk** (#626). A new input in **Settings › Controls**, **Slow walk (hold)**, under Jump anywhere and the
+  moon jump: while it is held, the left stick (the movement keys or a controller) moves Link at a share of its
+  tilt, so a full tilt walks instead of running. The share is its **Speed**, 10–90 %, 30 % by default (also on
+  the settings page as **Controls › Slow walk speed**). Unbound by default, since Left Shift is the keyboard's ZL;
+  choose a key or controller input for it. Controls files from before keep working unchanged.
+- **FXAA no longer blurs the HUD and text** (#587). With FXAA (Graphics › Edge smoothing) on, the game's 3D picture
+  is now smoothed before the HUD is drawn over it, so hearts, rupees, the buttons, text and menus stay sharp while
+  3D edges are smoothed as before. Pictures without a HUD (cutscenes, the title's 2D parts) are smoothed as before.
+  Metal and Vulkan, with every resolution scale, HDR, frame interpolation and 60 fps (generated). `WWHD_FXAA_HUD=1`
+  smooths the whole picture as before; with FXAA off nothing changes.
+- **Face button colours: Off / Xbox / GameCube** (#584, thanks @jamescastells). The "Coloured face buttons" on/off
+  setting is now a choice in **Settings › Controls**: *Xbox* (green A, red B, blue X, yellow Y, as before), *GameCube*
+  (the Xbox letters and layout in the GameCube look's colours: green A, red B, grey X and Y, to match pads such as the
+  Retroid Pocket 5) or *Off* (white buttons). "Coloured face button text" follows the chosen colours. The PlayStation
+  shapes keep their own colours, and the settings say so. Also on the item menu's settings page and in the macOS
+  Controls window. Controls files from before keep working: on reads as Xbox, off as Off.
+
+### Improved
+
+- **Sharper text at higher resolutions** (#621). The game's letters come from small font pictures made for the Wii U's
+  1280x720; at a higher internal resolution they were only scaled up, so dialogue, the HUD's counters and button words
+  and the menus looked soft. Their edges are now drawn as crisp at 2x-4x as at 1x, with the same colours, outlines and
+  drop shadows; icons and other pictures are unchanged, and at 1x nothing changes. New option Settings › Graphics ›
+  **Sharper text** (on by default; also in the in-game settings page and the macOS Graphics menu; `WWHD_SHARP_TEXT=0`
+  turns it off). Metal and Vulkan.
+- **Steam Deck: Controller gyro works under Steam Input** (#566). In Game Mode (and any game started from Steam with
+  Steam Input) Steam hides the Deck's built-in controller from games and gives them its virtual pad, which has no
+  gyro, so **Controller gyro** had nothing to read. The game now keeps reading every button from Steam's virtual pad
+  and opens the built-in controller next to it for its gyro and accelerometer only: its buttons never count twice,
+  it never rumbles and the prompts keep following the controller in use. A controller with its own gyro in use
+  keeps its gyro. Without Steam Input the built-in controller is the normal controller, as before.
+  `WWHD_DECK_GYRO=0` turns this off. Thanks to the Metroid Prime 2 port's approach and rivyr, who worked it out
+  there.
+- **Linux: the applications menu entry is optional** (#625). Setup asks "Add a menu entry" (in the setup window
+  and in a terminal; `--desktop-entry` / `--no-desktop-entry` answer it). It is on by default for a source build
+  and off when setup runs from the AppImage, which starts the game itself. Updates and repairs keep the choice,
+  and "no" removes the `wwhd.desktop` an earlier setup wrote (only setup's own entry, never another one).
+- **Settings › Randomizer says what the current game's settings are.** Under the seed and its permalink the page now
+  shows the settings the game was made with, as the randomizer reads them from that seed: the preset they are
+  ("Settings: Standard (the preset)") or "custom" with the closest preset, the entrance randomizer in a few words
+  ("Entrances: full (every kind); mixed, decoupled") and the other settings that differ from that preset. The preset
+  choice below is now labelled **Settings for a new game**: it only applies to the next game made, so a game made
+  from a pasted permalink with the entrance randomizer no longer looks as if its settings were lost. The page also
+  says that a pasted permalink brings all its settings and that every setting can be chosen in the setup window
+  (Randomized games › New game). Setup writes the summary when it makes a game, and for games made earlier when it
+  makes the next one or its Randomized games page opens.
+
+### Fixed
+
+- **Decomp version: a big stutter every few seconds** (reported on Discord, Windows 11). Every 300 frames (every 5 s at
+  60 fps, 2.5 s at 120 fps, 10 s at 30 fps) the decomp version's native-draw path wrote a block of about 20 long
+  statistics lines (`[native-draw] ... last 300 frames`, `[j3d-desc]`, `[native-pass]`, `[j3d-d1]`,
+  `[j3d-desc-depth]`, `[pkt-persist]`, `[pardecide-s1]`) to the log and the console on the render thread, at the
+  swap, while every other thread that logged waited. On Windows the console write is unbuffered and slow: the
+  report showed frames of up to 136 ms (on a Mac with a slow console in its place, 37 ms instead of 16.7). These lines are now off by default; they come back with **Settings › Graphics ›
+  Detailed performance profiling** or `WWHD_RENDER_STATS=1` (`=0`: never). The Metal renderer's `[gfx] frame ...`
+  block every 300 frames is under the same switch. Also, the log no longer writes on the thread that logs: a
+  line is formatted and queued, and a writer thread writes the log file and the console in order (a crash still
+  writes the last lines to the crash log, and quitting writes everything queued first). `WWHD_LOG_SYNC=1` writes on
+  the calling thread as before.
+- **PC-mode GameCube adapters work on the Mac with their real layout** (#556, thanks @zeldafan2000). macOS describes
+  these adapters (Mayflash-style, USB ID 0079 1843/1844/1846, "GameCube Controller Adapter") only as a generic
+  controller, and the game read that description: the C-stick ran backwards, the control stick moved Link at a crawl
+  (its range was read wrong), the face buttons were mixed up and L/R did nothing. The game now reads these adapters
+  directly, in the layout SDL uses for them: A, B, X, Y, Z, Start and the D-pad as printed, both sticks over their
+  full range (centred where they rest when the adapter starts, reaching full deflection), analog L/R with their
+  clicks, and each port in use as a controller of its own ("GameCube Controller Adapter (port 1)", with the GameCube
+  layout set up automatically). macOS's generic copy is left out so nothing is read twice. Bindings you made for the
+  generic "GameCube Controller Adapter" are kept but no longer used. `WWHD_HID_DUMP=1` logs what a HID controller
+  reports (its elements once, raw values as they change) for bug reports; see
+  [GameCube controller](docs/gamecube-controller.md#pc-mode-adapters-on-macos).
+- **Decomp version: the rat's trapdoor in Windfall's jail (`Nzfall`) no longer animates a stray model** (#705,
+  thanks @radialmonster). The game's animation helper for this object takes one more value than the decomp version
+  gave it: a second model to animate, which the trapdoor doesn't have (the original passes none). The decomp version
+  left that value as whatever was in memory there, so when the trapdoor changed its animation it could also animate
+  some other actor's model, or crash. Setup's model preparation hit this on Windows right after the `NpcSo` actors: an access violation, and `Nzfall:FFFFFFFF:0:0` was skipped. It now passes "none", as the original
+  does. The trapdoor in Windfall's jail (`Pnezumi`, where Tingle is held) runs the same code in play. The
+  recompiled (standard) version was not affected.
+- **Setup's model preparation no longer skips `Vtil:vtil1.bdl` or another object's model** (#703, thanks
+  @radialmonster). When the title's story intro came while the preparation was drawing an object's models, it put the
+  object aside, released it and tried it again after the intro. The released object was still listed in the game's
+  resource table storage, which the preparation looked objects up in, so it took the object for one the game still
+  held and later drew its models from memory that had been freed: an access violation in the model drawing,
+  `Vtil:vtil1.bdl` in a Windows run. The preparation now looks objects up only among the ones the game holds, so an
+  object put aside for the intro is loaded again and drawn as usual. Play itself is unchanged.
+- **Setup's model preparation no longer skips actors it does not need to** (#697, thanks @radialmonster). Setup
+  prepares the actors' models by showing each one at the title screen, one after the other. Three of them stopped it,
+  though none was at fault: `Hsh2` ("indirect branch to unknown address 00300000"), `Bms2` (an access violation) and
+  `woodbx` (no progress for 60 s). Every 70 seconds or so (in game time) the title plays its story intro, which makes
+  the title's actors anew, Link among them; the preparation took the new ones for its own and deleted them with the
+  actor it was showing, so the camera called into a deleted Link, or the intro never finished and the stage visits
+  after the actors waited for it. The preparation now pauses its actors while the intro runs and goes on after it. And
+  Kalle Demos (`Bkm`) makes his hands and feet after he appears; the preparation deleted him before they came up, and
+  a hand left without him stopped the game at the next actor (`Bms2`). The preparation now waits for what an actor
+  makes and deletes it with the actor. Play itself is unchanged.
+- **Setup's model preparation no longer fails now and then before it starts** (#690). The preparation draws the
+  models from the title screen and presses A to get past the notice screen at start. If one of those presses came
+  just as the title appeared, the title took it as "start the game" and opened the file select ("Name"); the
+  preparation never began, setup waited five minutes, found nothing to skip and gave up on the models. The presses
+  now stop as soon as the game heads for the title. If the title still leaves for the file select, the attempt ends
+  at once and setup starts it again (up to three times in a row) instead of failing; later in the preparation it
+  goes on where it was, with nothing skipped. Play itself is unchanged.
+- **Mouse camera: first person and aiming now turn exactly as far as the camera on foot.** With the same Mouse
+  sensitivity, first person and the item aims could turn noticeably less than the camera on foot. Mouse movement
+  that arrived while the game read the controller a second time in a logic step was thrown away in first person.
+  That happens with a Pro Controller connected, with code mods and story mods that read the input, while climbing
+  and, above all, in the decomp version's true 60 / 120 fps logic, which reads on every step. There, first person
+  also turned by only part of the movement, because the game moves first-person
+  aiming by a share of the step. Movement now carries over to the next step, and in true 60 it is spread over the
+  frame's steps, so one mouse point turns the view by the sensitivity's degrees at every frame rate. The camera on
+  foot also no longer loses the first 1/30 s of a movement from rest. Releases before v0.5.2 aimed first person
+  through an emulated right stick that ignored Mouse sensitivity and topped out at 108 degrees a second; v0.5.2
+  already replaced it.
+- **Decomp version: setup's model preparation no longer stops on some stage rooms with "Latte GLSL translation
+  failed"** (#682, thanks @radialmonster). The decomp version's native renderer (Vulkan) keeps a description of each
+  J3D material draw and reuses it while the material's objects stay at the same addresses. A room or model loaded
+  where another one had been (setup's model sweep loads one after the other: Cave10 after Cave09, I_SubAN, TF_06)
+  could leave those addresses unchanged but rewrite the shader's display list with the new room's programs. The
+  description kept the old program addresses, so the draw translated whatever lay there now: the game stopped, or
+  crashed while translating (at `M_DragB_Stage`, reported as `QuadRenderer::draw`). A described draw now also checks
+  that list against its bytes and describes the draw again when it changed. The recompiled version, and Metal, are
+  unchanged (`WWHD_NATIVE_J3D_DESC_LISTCHECK=0` turns the check off).
+- **Setup's model preparation no longer stops at a sea stage resource now and then** (#686). The preparation draws
+  the models from the title screen, and about every half minute of game time the title plays its idle story intro.
+  Leaving the title releases its own copy of the sea's stage resources, and that release frees every heap the game
+  keeps for the sea's island models (the `LOD` archives). When the intro came while the preparation had one of those
+  loaded, its own release later freed them a second time and the game stopped ("indirect branch to unknown address
+  00000000" in `deletePathRes`, at a different sea archive each time); models drawn from the title's sea resources
+  at that moment could stop it as well (`sea_Stage:vr_sky.bmd`). It depended on how busy the computer was, so it
+  came and went. The preparation now finishes or puts back what it has loaded when the title starts a scene change,
+  and goes on once the title is back. Play itself is unchanged (`WWHD_DSWEEP_SCENE_GUARD=0` brings back the old
+  behaviour, for testing).
+- **Moon jump: no more softlock when Link touches lava** (#616, thanks @swinter-code). Holding the moon jump as
+  Link fell into lava (in Dragon Roost Cavern, for example) skipped the burn and the return to the room's entrance:
+  afterwards only the moon jump moved Link, and saving was refused because the game still thought an event was
+  running. The moon jump now leaves Link alone while he takes damage, during his lava, freeze and death sequences,
+  and while an event or cutscene runs (talks too). It works again as soon as he is back in play.
+- **Frame interpolation: distant grass and bushes no longer flicker at 120 / 240 fps with a wider field of view**
+  (#656, thanks @Ren148). With a gameplay FOV scale above 100 %, the in-between frames that 120 and 240 fps add
+  decided what to draw with the original, narrower view, while showing the wider one. Tall grass, bushes and
+  flowers near the edges of the picture were then drawn in some frames and missing in others. These frames now
+  decide with the view they show. At 30 fps, and at a FOV scale of 100 % with 16:9 or a wider aspect ratio, nothing
   changes.
-- **New: keyboard and mouse button prompts** (#364, for #265, thanks @Eggtooth for the idea). Choose **Keyboard / mouse**
-  under Controls › Button prompts and the game's prompts show the key or mouse button you bound (for example Tab, M1,
-  LShift, Wh+), drawn in the game's own font; an unbound action shows None. The camera mods (mouse camera, direct
-  camera, first person) moved from Mods › Built-in to Controls, with their settings unchanged.
-- **Decomp build (experimental) fixes** (#368). The `-DWWHD_DECOMP=ON` build now reads the decompilation's unit specs the
-  way its own checks do (specs in sub-folders and `include` lines), skips verification-only sources, works without
-  model data, and gives calls from decompiled code back into the game the same return address as the original, so
-  runtime checks that identify their caller (for example the Story mods' text check) work in that build too.
-- **New: a 4:3 aspect-ratio preset** (#359). Settings › Graphics (and the macOS Graphics menu) now offer 4:3 next to the
-  widescreen presets, and it's remembered on the next launch. `WWHD_ASPECT=4:3` selects it too. Your saved aspect
-  choice keeps its meaning.
-- **New: story-item cheats** (#362, for #289). Mods › More › Cheats › Story items can grant Nayru's, Din's or Farore's
-  Pearl, or the fully powered Master Sword, one at a time. The first use each session asks for confirmation, because it
-  can change the story's order, and a backup of your save is made first (Mods › More › Save backups). Statue placement
-  and the Tower still happen through normal play.
-- **New: aim the boat cannon with the mouse** (#360, for #332, thanks @AnythingVocaloid for the idea). With Mouse
-  camera on and the pointer captured, moving the mouse now aims the cannon on the King of Red Lions. Mouse sensitivity
-  and invert-Y apply; the keyboard or a left stick still takes priority, and firing keeps its binding.
-- **Safer save import on Android** (#339, thanks @GenissonEmilio). An imported save is now checked completely before it
-  replaces yours, and your previous save is kept as a backup. If the import is interrupted, your old save comes back.
-  Oversized or damaged archives are refused, and import and export only run while the game is closed.
-- **New on Windows: the Wii U GameCube adapter works** (#357, fixes #354, thanks @itsarahtonin). Windows builds now
-  include libusb, which SDL needs to reach the adapter. Install the WinUSB driver for it with Zadig (the same driver
-  Dolphin uses); Windows' own driver isn't supported. See the GameCube controller guide.
-- **New on macOS: controller rumble** (#347, fixes #346, thanks @davidsgullick). The macOS app now drives controller
-  motors through Apple's GameController haptics, so any pad macOS reports haptics for rumbles, for example a DualSense.
-  Strength, the Rumble setting and the quiet rules (settings open, window in the background, quitting) work as on the
-  other platforms.
-- **Fixed: the rupee sparkle fades out with the rupee counter** (#358, fixes #353, thanks @thejorro for the report). With
-  "Rupees only when they change" on, the counter faded out but its sparkle stayed on screen. HUD effects now fade with
-  the part of the HUD they belong to; effects in the world and on the GamePad are unchanged.
-- **New on Android: tap the title screen to start, and touch works on file select and name entry** (#340, thanks
-  @GenissonEmilio). A tap on the title screen now starts the game, and on the file-selection and name-entry screens your
-  touches reach the game's own GamePad touchscreen. With no second display, the GamePad picture shows on the main screen
-  for those two screens and your view comes back afterwards; your settings don't change. The gameplay touch controls
-  stay hidden until the game starts.
-- **Fixed: touch controls stay visible on the Poco M8 Pro** (#338, thanks @GenissonEmilio). The phone's built-in key
-  injector reports itself as a gamepad, so the game hid the touch controls as if a controller were connected. That one
-  internal device is now ignored; real controllers still hide the touch controls as before.
-- **New: HDR metadata for the output range** (#337, thanks @mkopec, and @findel77 for testing). With HDR on, the game
-  now tells the display its brightness range, so HDR TVs and monitors tone-map it correctly. **Auto Peak** (on by default)
-  reads the display's peak from the system and stays within the manual slider's 4000 nits; each HDR option has its own
-  help. See the HDR guide for the Windows SDR-white note.
-- **Fixed: long help lines no longer make the settings page flicker at high resolutions** (#345, thanks @itsarahtonin).
-  At 4K, the Controls tab's long help rows made the whole page redraw over and over. Long lines now stay as sharp as the
-  rest, whatever the display's density, and L / R between tabs no longer redraws the text.
-- **Fixed: the settings page in the pause menu no longer takes Left from the game.** In the item menu, Left from the
-  slot next to the bottom-left one opened the settings page instead of moving to that slot. Left now always goes to the
-  game first. Only where the game has nothing further left does the cursor move onto the page arrow; A or Left again
-  opens the page, and Right or B goes back. ZL no longer opens it, and Controls has a new option, **Settings page in the
-  pause menu**, to turn the arrow off (Esc and holding Select still open Settings). The arrow's design follows the
-  GreenNaugahyde Android fork (thanks @GreenNaugahyde).
-- **Fixed: the new-game name screen refuses `%` too** (#351, thanks @itsarahtonin). The game reads `%` in a name as a
-  format code, which could read or write game memory; the keyboard now leaves it out, as the rename already did.
-- **New: GameCube button prompts** (#301, thanks @MattPlays02 for the idea). Choose **GameCube** under Button prompts
-  in Controls (or leave it on Automatic with a GameCube pad): the HUD, item menu and dialogue show the GameCube's
-  buttons, with the big green A, the red B, the kidney-shaped X and Y curving around A, the purple Z and the R and L
-  shoulder captions. The in-game settings page offers GameCube too.
-- **Fixed: start-up audio threads now sync like on the console.** At boot the game waits for its audio threads to
-  finish setting up before it continues; the port let it run ahead. It now waits as the Wii U does (about 2 ms once at
-  start-up), so the sound system is always ready before the game first uses it.
-- **New: change Link's name mid-game** (#328, thanks @itsarahtonin). The settings page in the pause menu (Game tab)
-  and the Settings window's Saves tab can now rename Link on the save file being played. The new name shows right
-  away and is kept with your next save. `%` isn't accepted, because the game reads it as a format code, and
+- **Achievements: "Love Letters" no longer unlocks with the Note to Mom's Piece of Heart** (#650, thanks @rnp509). It
+  checked the reply letter to the Note to Mom (from Baito's mother) instead of Maggie's quest. It now unlocks when
+  Moblin's Letter has been handed to Maggie, the same check Maggie makes before she gives her Piece of Heart. Already
+  earned achievements are kept.
+- **Settings: the face button colour options are dimmed when they have no effect** (#584, thanks @jamescastells).
+  With Button prompts set to Original (or Keyboard / mouse, or an automatic look that resolves to one of them) the
+  game's own buttons are shown and the colour options do nothing, but they stayed active. They are now dimmed there,
+  with a note: "Face button colours" works with the Xbox and PlayStation looks (GameCube buttons always have their
+  own colours), "Coloured face button text" with those and GameCube. In the in-game settings, the macOS Controls
+  window and the item menu's settings page; the saved choices are kept.
+- **Windows: "HDR (scRGB)" can be chosen with Windows HDR on** (#593, thanks @jlchips). The game used SDL's "HDR
+  enabled" flag, which only means the monitor reports a peak brightness above the Windows SDR content brightness,
+  and which keeps the values of the monitor the window was created on. With Use HDR on, the HDR choice could stay
+  greyed out (hard to see in the menu style, so clicks seemed to do nothing) under the wrong hint "Enable HDR in
+  Windows". The game now asks Windows (DXGI) whether the monitor the window is on is in HDR mode, checks again when
+  the window moves to another monitor, displays change or the game regains focus, and lets you choose HDR whenever
+  the GPU offers scRGB or HDR10; with Use HDR off it shows a warning instead of locking the option. A saved HDR
+  choice is no longer switched to SDR at start because of SDL's flag. Dimmed (unavailable) controls in the settings
+  are now clearly dimmed. The `[HDR]` log lines name the display, its DXGI colour space, reported peak and SDR
+  white, and the headroom. See [docs/hdr.md](docs/hdr.md).
+- **Frame interpolation: the camera no longer turns choppily along walls above 30 fps** (#585, thanks @PeonTheGrate
+  for the report and the video). When the camera touches a wall the game pulls it in front of the wall, and those
+  steps were drawn exactly so the in-between frames could not end up inside the wall; turning the camera along a
+  wall does that on almost every step, so the camera moved in 30 fps steps there. Those steps are blended now, with
+  the in-between frames never further from Link than both game steps (so not inside the wall). The first pull-in
+  onto a wall, a sudden jump of more than 30 % and cutscene cuts are still drawn exactly. `WWHD_INTERP_CAM_WALL=0`
+  restores the old behaviour.
+- **Lighting: no dotted grid in the ambient occlusion at 2x and 3x** (#631, thanks @itsarahtonin for the fix, #632).
+  At higher internal resolutions the blur of the AO and sun-shadow light buffer read its taps off the console's
+  texel grid, which left a faint dotted pattern wherever the AO is partly dark. The taps now read the console's grid
+  at whole-number scales (fractional scales keep the previous filter, 1x is unchanged), so the AO looks as it does at
+  1x; Metal and Vulkan.
+- **Portable release: the shortcut has the game's icon** (#660, thanks @joonkimdmd). The shortcut setup offers at
+  the end (Start menu, applications menu, Applications folder) showed the release launcher's plain icon. It now
+  shows the game's own icon, made from your game files as the per-user install's shortcuts already do: on Windows
+  the Start menu shortcut, on Linux the menu entry (`Icon=`), and on macOS the Applications entry, now a small app
+  of its own that starts the release's app (a link while the game is not set up yet). A shortcut made by an
+  earlier setup gets the icon at the next repair or update.
+- **GameCube button prompts: X, Y and Z no longer cover the item icons** (#669, thanks @rnp509). With **Controls ›
+  Button prompts › GameCube**, the X and Y beans and the purple Z plate were drawn on top of the items on those
+  buttons (the bow, the bombs, the hookshot), so the item could hardly be seen. They are drawn behind their item
+  again, as the original plates and the Xbox and PlayStation looks do; with an empty slot the button looks as
+  before. A, B and the R plate are unchanged, at every aspect ratio.
+- **Windows: the decomp version builds again** (#678, thanks @radialmonster). Two of the steps where setup's
+  "Also build the decomp version" stopped on Windows are fixed. One file of the decompilation (`d/d_snap.cpp`) used
+  `std::pair` without including `<utility>`, which llvm-mingw's C++ library does not include on its own; the
+  decompilation now includes it (ZeldaWWHDDecomp/wwhd#4). And the final link failed with 29 "duplicate symbol"
+  errors for `.weak.gmem_frame_info.default..refptr.g_decomp_call_tab`: every game unit had its own weak copy of
+  `gmem_frame_info`, and on Windows each copy also defines a helper symbol with the same name in every unit. The
+  units now only refer to it, and the runtime defines it once. macOS, Linux and Android build as before.
+  One more file stopped it: the decompilation's `c_lib_callsig_t60.h` (true 60's call-site log) included
+  `<dlfcn.h>`, which Windows doesn't have, for one offset in a log line; on Windows it now takes the offset from the
+  exe's image base (radialmonster's fix).
+
+### Build and testing
+
+- **Releases from a green dry run** (#657). A release tag now publishes the already checked files of a green dry
+  run of the same commit (started with `version` set to the release, e.g. `v0.6.0`) instead of building every
+  platform again; the files are checked again (names, version, signatures, the guard) before publishing. Without such
+  a dry run the tag builds as before.
+- **Windows compile check of the decomp version** (#678). A new CI workflow (`decomp-windows`) compiles every
+  decompiled source of every game unit with the pinned llvm-mingw and setup's exact Windows options, for x86-64
+  (fast mode, plus a link of five merged units that catches duplicate symbols like #684) and arm64 (plain build).
+  It runs on Linux without the game, on pull requests that touch the decompilation or the decomp build and on every
+  push to devel and main, so a header Windows doesn't have or a libc++ difference shows up before a release instead
+  of in setup on a player's PC. Run it by hand with `tools/decomp_build/windows_compile_check.py`.
+
+## v0.5.3
+
+A fix release for setup on Windows; the game itself is unchanged from v0.5.2.
+
+### Fixed
+
+- **Windows: setup no longer stops with "The game folder ...data\bin is in use" after linking** (#674, #672, thanks
+  @Killjoy7530 and @jhsousa3838-dotcom). Setup links the new game into `data\bin.staging`, starts it once to check
+  it, and then renames the folder to `data\bin`. Right after that check run, Windows (usually Windows Defender
+  scanning the new program) can keep the game open for a few seconds, so the rename failed with "Access is denied"
+  although nothing was running, both on a fresh install and on an update. Setup now waits and tries again for up to
+  about half a minute; if the folder is still locked, the message also suggests excluding the game folder from the
+  antivirus for a moment. Your game before the update stays unchanged either way.
+
+## v0.5.2
+
+### Thanks
+
+Thanks to everyone who sent code for this release:
+- @fayep: an iPhone as the Wii U GamePad (#488, #507, #509, #534), the Metal shader library built by setup (#505),
+  less Metal memory and a leak fix (#501, #503), the Metal fault on older iPads (#520), Metal-only builds (#508),
+  holding Select for Settings (#527), no picture-in-picture box at Game Over (#528), Story Notebook icons (#589),
+  GamePad touch claims for mods (#549), and faster CI and tests (#515, #517, #530)
+- @DaniXK-96: less render-thread CPU per draw (#400), Grass draw distance (#401), renderer and build options for
+  experiments (#402)
+- @itsarahtonin: prompts that follow the controller in use (#462), the GameCube A in the action hint (#460), the
+  settings page's held stick (#463), the full save state crash (#456)
+- @DynDec: support for the Japanese release (#575)
+- @themelektaus: the randomizer fix for European and Japanese games (#629, for #628)
+- @davidsgullick: controller rumble on macOS again (#464)
+- @rhemfur: the save folder also applies from launchers (#485)
+- @RivierGrullon: the Quit Game shortcut (#537)
+
+Some features in this release come from other projects, with their authors' code or ideas:
+- **@mkooner's VR-WakerHD**: multithreaded draw recording and draw batching (#606, #608)
+- **The GreenNaugahyde and Nycolazs Android forks**: fewer render passes on Mali and PowerVR (#476)
+- **SwitchWakerHD**: the measurements behind less work on the game thread (#550)
+
+And thanks for reports, ideas and testing: @DamnFine815, @darklinkpower, @Eggtooth, @FabricioArroy0, @GoHoo,
+@Holiuwu12, @KaitoCrisHub, @LexBoosT, @mi5t, @plxjammerplx, @sebar25, @StevGod, @thejorro, @XAlboX, @xsoalokinx
+and @zeldafan2000.
+
+### New
+
+- **Support for the Japanese release** (00050000-10143400, v0; #575, thanks @DynDec). Setup accepts the Japanese
+  disc image, the recompiler maps the Japanese code onto the USA addresses (moved play-object members are
+  translated), the in-app randomizer works on it, and the overlay loads a system Japanese font when Japanese text is
+  needed. Not yet on the Japanese release: catalogue minimap mods, One-screen's controller-free Options, and story
+  scene choices. Played from the start through the Forsaken Fortress on Windows; other platforms untested so far.
+- **Link's look** (#492). Change the colours of Link's hair, skin, eyes, tunic and hat, undershirt, trousers, boots
+  and belt buckle. Link's own textures are recoloured in memory, nothing of the game is stored except the chosen
+  colours, and with no colours chosen nothing changes. The look is kept per save file. The colour page shows Link in
+  a close camera with the menu on the right in the game's menu style (right stick or L/R turn the camera, A keeps,
+  B puts the old look back).
+- **macOS: an iPhone as the Wii U GamePad** (#488, #507, #534, thanks @fayep). An iPhone app (built from `ios/`, see
+  `ios/README.md`) shows the GamePad picture over Wi-Fi and sends touch, gyro and the buttons of a controller
+  attached to the phone, with rumble and the GamePad speaker. A new phone pairs with a 6-digit code shown on the
+  Mac. The phone shows the game's GamePad boot image as its background, uses its full height in landscape, and its
+  status text is white. The picture is sent at about 2 Mbit/s (854×480; more for a larger picture, between 1.5 and
+  6 Mbit/s) with peaks capped at 1.5 times that in any second, so a busy home Wi-Fi no longer leaves it 4–5 seconds
+  behind the TV. Needs the Metal renderer; Linux and Windows don't offer it.
+- **Make randomized games in the game** (#457, #452). **Settings › Randomizer** is now always there and makes and
+  imports randomized games itself: choose Beginner, Standard or Everything, a seed name or a permalink and **Make
+  this game**, or **Import seed...** for the official randomizer's output. Setup makes and builds it in the
+  background while you keep playing (with progress, Cancel and setup's message if it fails); then **Restart now** or
+  later. On Android the phone's setup service builds it (it pauses when the phone gets hot) and the next start of
+  the app plays it. The full option pages stay in the setup window.
+- **New setting "Fix original game bugs"** (#555, Settings › Mods › Built-in and the in-game settings page, on by
+  default). The first fix: the pause menu no longer loses its selection cursor after a door or other scene change
+  once you had zoomed into a square on the MAP tab's chart (#336, thanks @XAlboX for the logs and video). Turn it
+  off and the game behaves exactly like the original.
+- **Settings › Mods › More › Speedrun: Classic Wind Waker (dive and storage)**, off by default (#470, thanks
+  @KaitoCrisHub for the request in #405). HD cancels the Wind Waker as soon as Link starts to fall and puts him back
+  into his waiting state when a demo ends, which removed the dive out of a ledge climb and dry storage. The switch
+  brings back the original GameCube behaviour, the same change the TWWHD Randomizer's Classic mode makes, now for
+  the normal game too. It takes effect at once; with it off the game runs exactly as before.
+- **New shortcut: Quit Game** (#537, thanks @RivierGrullon). **Settings › Shortcuts › General › Quit Game** opens the
+  quit confirmation directly, for example from holding Select and pressing Start. It starts on Cancel; Cancel
+  returns to play (or to Settings if you opened it there), Quit closes the game. Unbound by default.
+- **Graphics › Grass draw distance** (#401, thanks @DaniXK-96). A new Vulkan setting that skips far tall grass
+  patches: All (the original, default), Far 4000, Medium 3000 or Near 2000 units from the camera. In thick grass
+  like Forest Haven it saves a lot of render-thread time on slower PCs (46 → 60 fps on an i3 laptop at Near); palms,
+  small plants and nearby grass always stay.
+- **Updates keep what you have** (#479). A new release offers to update from your earlier release folder, cloned
+  where your drive allows (the old release keeps working), otherwise moved after you confirm. It brings over your
+  game files, saves, settings, controls, mods, randomized games and shader caches, and only recompiles the parts of
+  the game code that changed (on a Mac about 4 s when the game code is unchanged). Prepared shaders survive updates
+  that leave the renderer unchanged. Android app updates recompile only changed files and clean up old builds.
+
+### Performance
+
+- **Much less render-thread work through draw batching** (#606, from VR-WakerHD, thanks @mkooner). Runs of draws
+  that share all their state are drawn as one instanced draw. At the Outset Island cliff about 4,400 draws a frame
+  become 34, which cuts the render thread by about 28 % on a Xiaomi 14 (17.8 → 12.9 ms, now a steady 60 fps there)
+  and by 35–45 % on a Mac. The picture is unchanged. On by default in the normal build; `WWHD_VK_BATCH_RUNS=0` turns
+  it off.
+- **Groundwork for multithreaded draw recording** (#608, from VR-WakerHD, thanks @mkooner). The Vulkan renderer's
+  per-draw state and shared caches are ready to be used from more than one thread. Nothing changes for players yet.
+- **Phones and the Steam Deck: smoother frame pacing in the normal build** (#574, #576, #577). The pacing part of
+  the smooth defaults is on for Android and the Steam Deck: 8 submission slots, submission pool resets on a separate
+  thread and display pacing with bounded latency (Xiaomi 14 at 60 fps: +2.2 fps on the cliff, +1.5 fps in the Dragon
+  Roost lava room, better p99 and 1 % lows). Graphics are also recorded on a second thread, and short waits for the
+  screen (up to 8 ms) wait actively instead of sleeping, since after short sleeps the phone clocked its cores down:
+  +8 fps on the cliff (p99 −2.2 ms, 1 % low +3.9 fps) and +6 fps in the lava room. At 30 fps (frame interpolation
+  off) the active waiting is off by default, since it made no frames smoother and warmed the phone a little faster;
+  the default follows the frame rate setting while you play. `WWHD_VSYNC_HOT_WAIT_US=0` turns the active waiting off,
+  and "Smooth frame pacing" off in Settings → Graphics → Advanced turns display pacing off for the lowest latency.
+  Desktop computers are not affected.
+- **Steam Deck: graphics are recorded on a second thread again by default**, with multi-threaded recording and hot
+  vsync waits, as on Android phones. It was switched off as a precaution after the Game Mode start crash (#178); that
+  crash's real cause was fixed in how display timings are read. Settings → Graphics → Advanced → "Record graphics on
+  a second thread" (or `WWHD_VK_RECORD_WORKER=0`) still turns it off.
+- **Vulkan: cheaper window composition** (#598). Putting the TV/GamePad pictures, bars and frames into the window
+  does about 60 % less GPU work, pixel-identical. On phones this shows as lower GPU clocks (less heat and battery)
+  rather than a higher frame rate. `WWHD_VK_PRESENT_TRIM=0` turns it off.
+- **Vulkan: the hidden TV picture is no longer copied every frame** (#599). In one-screen (handheld) mode, as on
+  Android phones, the TV picture is only a "playing on the GamePad" screen that nothing displays; its 1080p copy is
+  skipped while no screen shows it, and made in the same frame as soon as one does. `WWHD_VK_SKIP_HIDDEN_TV=0` turns
+  it off.
+- **Vulkan: less render-thread CPU per draw** (#400, thanks @DaniXK-96). Faster shader lookups, buffers that keep
+  their size between frames and fewer copies for chunked draws: about 3 % less render-thread time on a laptop
+  (i3 + 920MX), the same picture.
+- **Vulkan on Mali and PowerVR: fewer render passes** (#476, from the GreenNaugahyde and Nycolazs Android forks).
+  About 3 fewer render passes per frame, which saves memory traffic on tile-based phone GPUs. On by default only on
+  Mali and PowerVR; elsewhere it measured no gain and stays off. `WWHD_PASS_SUBSET` / `WWHD_PASS_PREFETCH` turn it on
+  (1) or off (0) on any GPU.
+- **Less work on the game thread** (#550, thanks to SwitchWakerHD for the measurements). Replaced system functions and
+  port hooks no longer set up a 4 KB stack frame for their error report (about 15,000–36,000 calls a frame), layout
+  panes skip name checks that aren't about them (`WWHD_PANE_NAME_FILTER=0` restores the old path), and write-tracking
+  hints no longer update unread statistics. It matters most on slow CPUs.
+- **macOS: setup compiles every shader ahead of time with Xcode 26** (#505, thanks @fayep). With Xcode 26 or newer
+  installed, setup builds every shader the game uses into one `shaders.metallib`, so the game compiles none at start
+  and keeps no shader text in memory (about 130 MB less on an M1 Mac mini). Without Xcode 26 the step is skipped;
+  installing it later adds the library on the next setup run. A library built into an Apple TV or iPhone app contains
+  shaders made from your game, so such builds are for your own devices only.
+- **Metal: about 160 MB less memory with the full shader prebuild** (#503, thanks @fayep). Startup shader replay takes
+  about 0.1 s longer.
+- **Renderer and build options for experiments** (#402, thanks @DaniXK-96), all off by default: a partial fast path
+  (`WWHD_VK_FASTPATH_PARTIAL=1`, 0 mismatches over millions of draws, up to 1.4 ms less render-thread time in busy
+  scenes as measured by the author), a fast path oracle (`WWHD_VK_FASTPATH_ORACLE=1`) and draw cost split
+  (`WWHD_VK_PROF_SPLIT=1`), `WWHD_PPC_TRACE=OFF` and profile-guided optimisation (`WWHD_PGO_*`), and
+  `WWHD_TEST_INPUT_LOG` to record live input as a test scenario. Normal builds are unchanged.
+
+### Improved
+
+- **Minimal performance overlay** (#634). Settings → Graphics → Performance overlay is now Off / Minimal / Full.
+  Minimal shows one small line in the top-left corner (frame rate, frame time and the render thread's time per frame)
+  and writes no GPU timestamps. The shortcut cycles through the three.
+- **Mouse camera: first person and every aim turn like a PC shooter** (#561, thanks @Eggtooth, #558). First person
+  and every first-person aim (bow, hookshot, boomerang, grappling hook, telescope, Picto Box) turn directly with the
+  mouse at your Mouse sensitivity, with no stick emulation, acceleration or easing, and no gyro setup. Up/down follows
+  Invert camera up/down.
+- **Mouse aiming works with the game's Options › Gyro off** (#560, thanks @Eggtooth, #525). With the gyro source
+  "Mouse aiming", the mouse aims even when the game's own Gyro option is off. Your game's options and save are not
+  changed, and controller gyro still follows the game's Gyro option.
+- **Button prompts: Automatic follows the controller you're using** (#462, thanks @itsarahtonin; #459). With several
+  controllers connected, prompts switch to the controller you last pressed something on. The Steam Input virtual pad
+  shows Xbox prompts. The Face buttons preset still uses the first controller.
+- **PlayStation prompts for PlayStation controllers on the Mac and on the iPhone GamePad** (#509, thanks @fayep).
+  The game shows ✕ ○ □ △ instead of Xbox-style prompts, and the iPhone GamePad app tells the game which controller is
+  attached to the phone. Button bindings don't change.
+- **Controller bindings follow the controller in use** (#491). The Bindings page opens on the controller in use
+  instead of the shared set (seen on an AYN Odin, where only A worked), and the shared set says when the controller in
+  use has its own bindings. Recording a binding measures each input against where it rests, so a half-resting
+  trigger or a drifting stick no longer blocks the recording or gets recorded instead. If your controller's own
+  bindings are broken: Bindings for → your controller → **Use the shared buttons**, or Reset to defaults.
+- **21:9 fills 3440×1440 screens** (#495, #490, thanks @thejorro). The 4:3, 16:10, 21:9 and 32:9 presets use the
+  window's exact shape when it is within 1 % of the preset. Other window shapes keep the exact preset.
+- **Holding Select to open Settings no longer switches to Off-TV Play** (#527, thanks @fayep). While a hold could
+  still open Settings, Select stays from the game: a short tap reaches it on release, a hold that opens Settings and
+  the tap that closes it never do. Nothing changes when Select is part of another shortcut.
+- **Automatic picture-in-picture: no black box at the Game Over save question** (#528, thanks @fayep).
+- **Game pages: the game font stays while scrolling, and the cursor reaches the Settings tabs** (#506). On the
+  Settings page, Up from the first row moves onto the tab row, so the tabs are reachable without L/R.
+- **Pause menu: the cursor comes back if the menu loses its focus** (#510, #454, refs #336, thanks @XAlboX for the
+  logs). After long play the pause menu could stay open without its cursor; it now comes back after about a second.
+  The cause isn't found yet: `captures/wwhd.log` gets a `[menu-cursor]` line naming what is missing, so please attach
+  the log if this happens.
+- **Setup retries a game-code file that fails to compile once** (#563, thanks @LexBoosT, #552), for example when the
+  PC briefly runs low on memory or a virus scanner holds a file. If it still fails, the error shows the compiler's
+  message, and setup.log records the full command.
+- **Setup no longer stops when the Python for mods can't be downloaded** (#478, thanks @sebar25 for the report,
+  #472). The game is built anyway; the download is retried the first time a mod needs it.
+
+### Fixed
+
+- **Randomized European and Japanese games crashed when a Tingle Statue (and a few other items) was collected**
+  (#628, #629, thanks @themelektaus for the fix and @StevGod for the report). Four places (the Dampa pig minigame, the
+  two potion shop slots and Zunari's Magic Armor slot) used the USA release's addresses, so the item's number was
+  written into another of the randomizer's functions, which could close the game, and those places gave an item the
+  spoiler log did not name. Each release's own addresses are used now; USA games are unchanged. Seeds already made
+  keep the fault: make a new one.
+- **Randomized games crashed at start or ran the original item functions** (#467, thanks @KaitoCrisHub for the
+  report, #383). TWWHD Randomizer 1.2.0 points some of the game's tables at its own code through the game file's
+  relocation entries, which the port now applies too, so every 1.2.0 seed runs the randomizer's own item functions.
+  Unmodified games are byte for byte unchanged. Seeds already made are rebuilt the next time setup prepares them.
+- **Frame interpolation now matches 30 fps in more places** (#595, #615, #617, #601, #446). At 60 and 120 fps: sky
+  and light colour changes (weather, day/night fade, room and sea light blends, item-get and arrow flashes) no longer
+  run 2x–4x too fast; music fades no longer run at double speed (the HD sound player updates once per game step);
+  button icons in message boxes animate at the right speed; objects at sea (floating barrels, for example) act on the
+  same frames as at 30 fps, since each of the two ocean cameras gets its own visibility check; cut trees come to rest
+  at the exact angle (`WWHD_INTERP_TREE_MTX=0` restores the old behaviour); and the pirate ship's sail no longer tears
+  (thanks @darklinkpower for the report; a regression in v0.5.1: cloth drawn into two alternating buffers keeps
+  switching on every drawn frame). 30 fps is unchanged.
+- **The Ballad of Gales arrival whirlwind is heard again at 60 fps** (#533, thanks @DamnFine815). With frame smoothing
+  the sound engine heard the camera one game step late, so right after a stage change it dropped sounds that started
+  there.
+- **Steam Deck: crash at start in Game Mode** (#178, #582, #586, thanks @xsoalokinx for the report and testing).
+  Gamescope's Vulkan layer (up to 3.16.31) corrupted memory when the game read past display timings, and the game
+  crashed a few seconds after start ("GX2 render thread: POD Vulkan operation failed: -4"). Display timings are now
+  read safely and checked before the game paces on them; otherwise it paces on its own CPU-side pacing, so Game Mode
+  keeps smooth frame pacing. A log line (`[vulkan display pacing] source: …`) says which one is used.
+- **Quick doors: Walk through no longer freezes the game in the Tower of the Gods** (#539, #529, thanks @GoHoo for
+  the report and logs). Leaving the map room or the key room through a walk-through door started the hall's scenes
+  early; walk-through doors now give the room's new actors the same short wait the door scene does.
+- **Full save states load after taking a picto again** (#565). A full state made before the first picto of a session
+  could not be loaded after it ("thread JpegEncodeMgrThread … is at a different place"), and the other way round. If a
+  full state is still refused, the message names exactly what differs.
+- **Loading a full save state in a new session could crash the Vulkan renderer** (#456, thanks @itsarahtonin for the
+  report and fix, #451) with "missing sampled texture", when the state was saved while restyled button prompts were
+  shown. Such text is now rebuilt from the game's own font after the load.
+- **Story Notebook icons in the bag** (#589, thanks @fayep). Each bag place shows one notebook icon (no second,
+  flickering copy), the carried letter shows the game's letter icon, and switching between Pro Controller and GamePad
+  no longer leaves icons or the notebook page on the other screen.
+- **Achievements: Grandma's Secret unlocks when the chest under Grandma's house is opened** (#511).
+- **One screen (handheld) mode: the mouse camera works again** (#514, thanks @mi5t). A click in play captures the
+  pointer, while clicks in the game's touch menus still act as touches. On Android in One screen mode, a finger in
+  those menus goes straight to the game.
+- **One-screen mode: no slowdown with the GamePad menu open on Vulkan** (#497, #493, thanks @thejorro), and **no
+  flicker in the GamePad bars at resolution scales 3 and 4** (#498): the bar background is captured only from the
+  GamePad picture (on Metal too), at most at 1920×1080 and scaled up. The bars look the same.
+- **Dual-screen handhelds (AYN Thor style): Select switches between TV and GamePad play again** (#531). One screen
+  mode is now off by default when a second screen shows the GamePad picture. If you turned it on yourself, your choice
+  is kept.
+- **Controllers stopped working after clicking the GamePad window** (#406, thanks @KaitoCrisHub for the report).
+  Controllers keep driving the game while either game window is in front. The option is now called **Controller
+  input in the background** (Settings › Controls, off by default). Keyboard and mouse still need a game window in
+  front.
+- **L didn't turn the GamePad page during play** (#483, thanks @KaitoCrisHub for the report, #406). L switches
+  between Items and Map again; only with a jump mod on does a shared L1 jump instead.
+- **The pause menu cursor no longer gets stuck after the settings arrow** (#484, thanks @XAlboX for the report and
+  logs, #336).
+- **Opening the item menu's settings page with the stick turned "Invert camera up/down" off** (#463, thanks
+  @itsarahtonin for the report and fix, #461). Stick directions held when the page opens now act only after release.
+- **The GameCube A in the floating action hint was drawn about four times too large** (#460, thanks @itsarahtonin for
+  the report and fix, #458).
+- **Saves: a save folder chosen in Settings → Saves also applies when you start from a launcher** (#485, thanks
+  @rhemfur; #487), also for randomized games and save profiles; any other `--save` on the command line still wins.
+- **World editor: the warp refuses the title screen, the file select and the ending** (#538).
+- **Linux and Steam Deck: quitting can no longer hang the game on exit** (#536); on macOS it could crash at exit
+  instead.
+- **Mac: controllers with a simpler layout work in the game and the in-game Settings** (#557, thanks @zeldafan2000
+  for the report, #556), such as GameCube adapters with a third-party driver. A log line names what a newly connected
+  controller reports.
+- **Mac (Metal): the soft shading around characters and edges no longer goes missing** (#610). In some sessions a
+  depth-writing shader failed to build at startup, which skipped about 3,200 draws per session.
+- **Metal: no more frozen picture from a GPU fault on older iPads** (#520, thanks @fayep), and **Vulkan: run-time
+  indexed uniform reads stay in bounds** (#521). Out-of-range reads now return zero (on an A12Z iPad Pro the title
+  screen froze; newer Apple GPUs could show stray pixels). Prepared shaders are rebuilt once after this update.
+- **Metal: a memory leak that grew with play time** (#501, thanks @fayep). On an M1 Mac mini: 4,788 leftover
+  command buffers after 3.5 h before, 4 after.
+- **macOS: controller rumble works again** (#464, thanks @davidsgullick, #346). A change made while #347 was reviewed
+  used a looping haptic player that controllers reject; rumble now uses one long haptic event whose strength changes
+  live, and keeps the recovery when macOS resets the haptics engine.
+
+### Android
+
+- **The in-app randomizer is in the app again** (#542). The published Android builds were made without it, so
+  **Settings › Randomizer** said "This app has no randomizer." The build now fails if an APK comes out without it.
+- **Faster rendering** (#559, #473, #614). The Vulkan renderer uses render passes by default (Xiaomi 14 at the Outset
+  cliff: about 1.5 ms less render-thread time in the normal build, 17.83 → 16.04 ms and 53.5 → 58.6 fps in the decomp
+  build; `WWHD_VK_FORCE_RENDERPASS=0` brings dynamic rendering back; "60 fps (generated)" no longer stops the renderer
+  with render passes; prepared shaders are rebuilt once). The game library calls its own functions directly (`-Bsymbolic-functions`: about 0.65 ms faster game logic
+  per step and 1.25 ms on the render thread). And a per-draw lookup from #608 that cost about 0.5–0.7 ms per frame is
+  gone again.
+- **The game's picture uses the whole screen on handhelds with a navigation bar** (#349, #480, #489, #502, thanks
+  @plxjammerplx for the report, logs and testing). On the Retroid Pocket Nova the navigation bar covered the rupee
+  counter or the bottom 48 rows stayed black. The picture, the view button and Match window leave out bars the system
+  draws over the game, the full-screen calls those systems need are used and applied before the game's first layout,
+  and the log records what Android reports about the screen.
+- **The telescope works with the Flexible touch layout again** (#523, thanks @Holiuwu12). The right half looks
+  around, the left half zooms.
+- **Tapping the game-over question works** (#455, for #427) on the Flexible touch style.
+- **No "Tap to start" text on the title screen** (#466, thanks @FabricioArroy0 for the request, #465). Tapping still
+  starts the game.
+
+### Mods and mod SDK
+
+- **Code mods can claim touches on the GamePad picture** (#549, thanks @fayep). `wwhd_touch_claim` with
+  `WWHD_TOUCH_GAMEPAD` claims rectangles of the GamePad picture (854 x 480), with the same rules as on the TV picture.
+  Works in a GamePad window, on a phone and in One screen mode. Older ports refuse such a claim. Mod manager 1.12.0.
+- **Link's look for mods** (#492). Mods open the colour page with `wwhd_appearance_open` or the story action
+  `{"action": "appearance"}` (mod manager 1.11.0); a dyer on Windfall who opens it comes as the `link-appearance`
+  package.
+- **Guest mods on the Japanese release** (#575). Guest mods built with the new SDK (guestmod-0.4) resolve play-object
+  offsets per release; mods with hand-written moved offsets are refused on the Japanese release, and such packages
+  need port 0.5.2 / mod manager 1.13.0 or newer.
+
+### Decomp version
+
+- **Setup: choose the recompiled or the decomp version** (#605, #609). Setup asks which version to build, the
+  recompiled version (default) or the decomp version (experimental), and builds and starts only that one. Running
+  setup again with the other choice switches; if that build fails, the installed version stays. Installs that built
+  both keep starting the same version as before until you choose. In the terminal: `--recomp` / `--decomp`. The
+  randomizer needs the recompiled version. The Android app's setup asks too; the decomp build takes about 1.5–2 hours
+  the first time on a Xiaomi 14, and the game built before stays playable until it finishes. Also fixed on Android:
+  the compile cache was lost on every app update, and a large preprocessed file could reuse the wrong cached object.
+- **The decomp version on every macOS release, Linux, Steam Deck and Windows, with code mods** (#597, #602). Offered
+  in regular macOS releases, building the fast mode (about 40 to 80 minutes more on a busy Mac; 4 GB free while it
+  builds, about 800 MB stay), and on Linux (x86_64 and ARM64, including Steam Deck) and Windows with the compiler
+  setup already downloads. Linux and Windows x86_64 build the fast mode; Windows on ARM builds the plain decomp
+  version only; on Windows the game's data folder path must be at most 164 characters (setup checks it). Not yet
+  tested on a real Linux, Steam Deck or Windows machine: reports welcome. On the Mac it starts with Vulkan (MoltenVK)
+  and the normal game keeps Metal; a saved renderer choice still wins. Code mods work in it (Story Notebook and
+  catalogue code mods load, switching code mods rebuilds it). A randomized game plays in the normal game only. Full
+  save states load only in the version that made them; portable states move between them. Also fixed: two files
+  setup needs were missing from releases. Known issue: on MoltenVK the graphics device was lost in 1 of 5 test runs;
+  if that happens, choose Metal in Settings > Graphics > Renderer.
+- **New in fast mode: "Faster rendering (replays unchanged draws)"** in Settings > Graphics > Frame rate, on by
+  default. With 40-240 fps, the frames between two game steps replay the step's draws and update only what moves,
+  the game no longer waits for the GPU before the next step, and a step gets no more in-between frames than the GPU
+  can draw in time. On a Xiaomi 14 at 120 fps (warm phone): 24-30 % less render time, up to 11 % more frames (60
+  instead of 54-59), slowest 1 % of frames 3-7 ms shorter, late frames on screen 1-4 a minute instead of 5-73. Needs
+  the Vulkan renderer and "Record graphics on a second thread". Also fixed: the rupee counter's sparkle (and other
+  particles drawn by background jobs) sometimes vanished in the in-between frames.
+- **Fixed: the decomp version crashed when the Mirror Shield reflected light.** The recompiled version was not
+  affected.
+- **Fast mode: a native renderer, on by default** (#543, #594). The decompiled draw code describes what it draws as
+  draw packets and render passes instead of emulated GPU register writes (grass, flowers, trees, weather, sea, magma,
+  lines, particles, sky clouds, menus and text, post effects and shadows), and J3D models (characters, enemies,
+  objects, map parts) are drawn from descriptions with states made once, including depth-only draws and indirect
+  multi-draw batches. On a Xiaomi 14 at the cliff the renderer's CPU time per frame went from 24.9 to 17.4 ms
+  (38 → 54 fps) and then from 13.4 to 12.6 ms; in the lava room from 24.1 to 20.0 ms (40 → 47 fps). Pictures are the
+  same, except single grass pixels on GPUs that pick texture detail differently for grouped draws.
+  `WWHD_NATIVE_DRAW=0` turns it off; each part has its own switch (`WWHD_NATIVE_DRAW_MDI`, `_BATCH`, `WWHD_NATIVE_PASS`,
+  `_PASS_TRUST`, `WWHD_NATIVE_J3D_DESC`, `_DEPTH`, `_PASSBEGIN`, `_MSMEMO`, `WWHD_VK_RECORD_INDIRECT`); the J3D material
+  cache (`WWHD_NATIVE_DRAW_J3D=1`) stays off. The decompilation update also brings binary-order and 32-bit address
+  fixes and new port points for the GamePad gyro option and camera.
+- **Fast mode: smoother frame pacing on Android and the Steam Deck** (#573). Graphics are recorded on a second thread
+  with multi-threaded recording, and "Smooth frame pacing" (on by default) asks the screen for an even refresh. On a
+  Xiaomi 14 (120 Hz) at the cliff: 12.7 ms render thread instead of 17.3 ms, 59.8 fps instead of 53.5, about 1 % of
+  frames shown for an uneven time instead of 6–8 %. The cost: a frame reaches the screen about 22 ms after the game
+  presents it, 7 ms later than without; turn "Smooth frame pacing" off in Settings → Graphics → Advanced for the
+  lowest latency (after a restart). Screens without `VK_GOOGLE_display_timing` behave as before; see `docs/vulkan.md`.
+- **Fast mode: less render-thread work** (#553, #554, #564, #569, #572, #603, #611), each measured on a Xiaomi 14
+  with the picture unchanged: pools reset on a separate thread (cliff 17.33 → 16.54 ms, 54.8 → 56.7 fps;
+  `WWHD_VK_ASYNC_POOL_RESET=0`); leaner native draw preparation (cliff 17.41 → 16.86 ms; `WWHD_NATIVE_DRAW_LEAN=0`);
+  trees, wooden props, magma, sea waves and other repeated scenery in batches (cliff −0.72 ms, 54.1 → 56.0 fps; lava
+  room −0.89 ms, 46.4 → 49.4 fps; Forbidden Woods −0.29 ms; `WWHD_NATIVE_DRAW_BATCH_SITES`); 3D line effects reuse
+  their state (lava room −0.16 ms; `WWHD_NATIVE_DRAW_GATHER=0`); particle effects rebuild their GPU state less often
+  (lava room −0.36 ms, about +1 fps; `WWHD_NATIVE_DRAW_KEEP=0`); model and effect draws handed over as one compact
+  command (cliff −0.2 ms render, −0.45 ms recording thread; `WWHD_NATIVE_PAR_DECIDE=0` /
+  `WWHD_NATIVE_J3D_DESC_SUPPORT2=0`); UI and text draws reuse their prepared state (cliff −0.1 ms, Windfall pier
+  −0.15 ms; `WWHD_NATIVE_PKT_PERSIST=0`).
+- **Fast mode: less game logic per frame, and every game function runs decompiled** (#471, #474, #482, #522, #524,
+  #526, #541). All 38,834 functions run decompiled, including Link's player code, the camera, the Picto Box, sailing,
+  the title screen and file select; the port's features there work through port points. Decompiled functions call
+  each other natively, calls are bound at link time and the whole game is linked with ThinLTO where the machine
+  allows (on the Mac too, with Xcode's link-time optimizer; about 2 minutes more at the final link;
+  `WWHD_DECOMP_FAST_WHOLE_LTO=OFF`), math library calls take a direct path (sqrtf checked against the original on
+  all 2^32 inputs; on by default since #482), message queues wake receivers only when they sleep (`WWHD_MSGQ_FAST`),
+  and helpers, local variables, text strings and the environment-light lookup take shorter paths (each with an off
+  switch: `WWHD_DECOMP_FAST_LOCAL`, `_STR`, `_A3_FN`, `_PTR_SUB`, `_LEAF`, `-DWWHD_DECOMP_FAST_<NAME>=OFF`). The speed
+  steps are on by default in fast mode. Measured on a Xiaomi 14: the first fast mode 17.2 → 15.1 ms game logic per
+  step (#471), worker threads waiting briefly before sleeping about −1 ms (#474), all functions decompiled 13.9 →
+  11.9 ms at the cliff (#522), message queues 10.7 → 9.6 ms (#524), local variables, strings and direct calls about
+  −0.5–0.7 ms, and #541's helpers 10.2 → 9.5 ms plus −0.17 ms for the light lookup. Fixed on the way: a crash entering
+  Ice Ring Isle (decomp submodule f95e38b) and one after the file select. The decompilation submodule points to its
+  latest public version (field names, the original assert texts).
+- **Classic Wind Waker checked in the decompiled code** (#475, follow-up to #470); takes effect with the next decomp
+  update.
+- **Building the decomp version** (#532, #540, #578, #580, #583). A plain checkout of the public decompilation
+  configures and builds (the game is read from `WWHD_DECOMP_GAME`), also for the fast build. Rebuilds are much faster:
+  the declaration table is cached per source file (2–4 minutes after a `.cpp` edit instead of 13–17), `gen.py` and
+  `native_rules.py` skip unchanged inputs (a no-change reconfigure 16 s instead of about 13 minutes;
+  `native_rules.py` about 30 seconds after an edit instead of 7–16 minutes), `ccache` is used when installed, and
+  Android builds rebuild only what changed (about 1.5 minutes with no change, 11–19 minutes after a decomp edit;
+  `STABLE_SRC=1` in `android/build_native.sh`; the LTO cache is capped at 3 GB, `WWHD_DECOMP_LTO_CACHE_POLICY`). Also
+  fixed: build folders could keep an outdated live-in table. `WWHD_DECOMP_BUILD_CACHE=off` and
+  `-DWWHD_DECOMP_CCACHE=OFF` turn the caches off.
+- The normal build is unchanged by everything in this section.
+
+### Build and testing
+
+- **Backup build pipeline for GitLab** (#570). A dormant GitLab CI copy of the GitHub workflows, so a private GitLab
+  mirror can build and publish releases if the GitHub project ever becomes unavailable. It never runs on its own and
+  has no effect on the GitHub builds. See `docs/gitlab-ci.md`.
+- **macOS: Metal-only builds link again** (#508, thanks @fayep). The Vulkan crash hook is only compiled into builds
+  with Vulkan.
+
+## v0.5.1
+
+### Thanks
+
+Thanks to everyone who sent code for this release:
+- @itsarahtonin: change Link's name mid-game (#343), sharp settings text at 4K (#345), `%` refused in new-game
+  names (#351), the GameCube adapter on Windows (#357), and two test fixes (#403, #404)
+- @GenissonEmilio: Android touch on the title screen, file select and name entry (#340), safer save import (#339),
+  touch controls on the Poco M8 Pro (#338)
+- @davidsgullick: controller rumble (#347) and Steam Controllers (#348) on macOS
+- @mkopec: HDR metadata (#337) and the Mali (panvk) sky fix (#317)
+- @rhemfur: keep your save in a cloud folder (#238)
+- @RaphaelFakhri: Linux launchers for folders with special characters (#377)
+- @DaniXK-96: a Vulkan colour-target fix (#399)
+- @francosang: the HD minimap's SDK proposal (ZeldaWWHDMods #33), used for #434
+
+Many features in this release come from two Android forks of the port, with their authors' code or ideas:
+- **@GreenNaugahyde's Android fork** ([GreenNaugahyde/ZeldaWWHDRecompAndroid](https://github.com/GreenNaugahyde/ZeldaWWHDRecompAndroid)):
+  the in-app randomizer, GameCube player models, Achievements, Game progress, Walk-through doors, 16-character
+  names, Instant text, Deku Leaf wave to rise, touch button pictures, menu sounds, controller dialogs, frame
+  generation and several Android memory and driver fixes
+- **@Nycolazs' Android fork** ([Nycolazs/WindWakerHD-Android-Plus](https://github.com/Nycolazs/WindWakerHD-Android-Plus)):
+  frame generation, the Turnip, Huawei, storm-picture, Shop Ship, texture-memory and low-memory fixes
+
+And thanks for reports, ideas and testing: @aaronlink127, @AnythingVocaloid, @alexander-beepx,
+@andreasbertram5-alt, @Eggtooth, @findel77, @Froggjarl, @jamesmendel, @KaitoCrisHub, @MattPlays02,
+@plxjammerplx, @Sherisherisherisheri, @SpicyAwesomeSauce and @thejorro.
+
+### New
+
+- **Randomizer built in** (#430, #431, #390, #366, #408, #396, #433, #435, for #117, the in-app approach from the GreenNaugahyde
+  Android fork, thanks @GreenNaugahyde; randomizer: TWWHD Randomizer 1.2.0, MIT). Setup's **Randomized games** page
+  makes a seed from a preset, a seed name or a permalink, checks it against the port and builds it. A game made with
+  the official TWWHD Randomizer is added with **Import seed…** on the same page (or `setup --import-seed PATH`).
+  Every option of 1.2.0 is accepted, including Quiet Swift Sail and entrance shuffle (thanks @KaitoCrisHub for the
+  report, #383); seeds from 1.1.1 and older are refused. In the game, **Settings › Randomizer** shows the seed, its
+  permalink and (after a question) the spoiler log with a sea-chart map. Works for USA and European games and on
+  Android. Every randomized game has its own saves, backups and save states; your normal save is never touched.
+  **Choose your game and `setup --game-dir` no longer accept a randomized game folder**: install the game as it is,
+  then import the seed. Randomized games installed the old way keep updating and keep their saves.
+- **GameCube player models** (#432, from the GreenNaugahyde Android fork, thanks @GreenNaugahyde). Mods › **Install
+  from a file** takes a GameCube model pack you have (a folder or zip with `Link.arc`). The port converts it on your
+  device onto HD Link's skeleton, materials and animations, with textures upscaled to HD's sizes. On the model's page
+  in the Mods tab you choose it per save file; the choice applies live, no restart. No model packs ship with the
+  port.
+- **New built-in mod: Achievements** (#410, goals, texts and points from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). Off by default (Mods › Built-in). 99 goals read from your save data, earned for good, for all
+  save files together and for each one; the record is kept in `achievements.json` in the port's config folder,
+  never in the save. When you earn one, Link turns round and holds it up with the game's item fanfare (its volume is
+  an option). Cheats pause achievements while they're used, unless you turn on **Earn with cheats**; loading a save
+  state never takes one back. Pages on the item menu's settings page (Game tab) and in the Esc settings.
+- **New built-in mod: Game progress** (#409, idea, count and places from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde; chart numbers from TWWHD Randomizer). Off by default (Mods › Built-in). Shows how much of the game
+  your save file has found: a percent, a checklist in ten parts (dungeons, hearts, items, equipment, upgrades, songs,
+  pearls and Triforce, charts, the sea chart, the Nintendo Gallery) and a sea-chart map of where each thing is
+  found. An option shows the percent on screen. Two places (Crescent Moon Island's sunken treasure, Triforce
+  Chart 2) are still to be checked in the game.
+- **60 fps (generated), experimental** (#425, from the GreenNaugahyde and Nycolazs Android forks, thanks
+  @GreenNaugahyde and @Nycolazs). On Vulkan, Graphics › Frame rate › **60 fps (generated, experimental)** keeps the
+  game at 30 fps and generates every other frame on the GPU from the last real one (camera and object movement, with
+  the HUD kept exact). Off by default; not yet checked on a phone. Not available on Metal (on a Mac, use the Vulkan
+  renderer).
+- **Keep your save in a cloud folder** (#238, for #190, thanks @rhemfur). Settings → Saves → **Save folder**
+  (Windows, macOS, Linux) puts your save in a folder you choose, for example in OneDrive, Dropbox, iCloud Drive or
+  Google Drive, so it stays the same on all your computers. The save only replaces the real one once it is fully on
+  disk, a lock warns when the folder is in use on another computer, and cloud conflict copies are offered at the
+  next start. Nothing is replaced or removed without a backup first and without your answer. See the README section
+  "Optional: keep your save in a cloud folder".
+- **Change Link's name mid-game, up to 16 characters** (#343, for #328, thanks @itsarahtonin; #428, idea from the
+  GreenNaugahyde Android fork, thanks @GreenNaugahyde). The settings page in the pause menu (Game tab) and the
+  Settings window's Saves tab can rename Link on the save file being played; the new name shows right away and is
+  kept with your next save. Names can now have up to 16 characters: the game's texts use the whole name, the file
+  select shows the first 8. The whole name travels with the save (backups, exports, randomizer saves). `%` and
   characters the game's font can't show are refused.
-- **New: keep your save in a cloud folder** (#190, thanks @rhemfur). Settings → Saves → **Save folder** (Windows,
-  macOS, Linux) puts your save in a folder you choose, for example in OneDrive, Dropbox, iCloud Drive or Google Drive,
-  so it stays the same on all your computers. The save is written to a temporary file and only replaces the real one
-  once it is fully on disk, a lock warns when the folder is in use on another computer, and cloud conflict copies are
-  offered at the next start. Nothing is replaced or removed without a backup first and without your answer; on macOS
-  the questions show as a native alert. See the README section "Optional: keep your save in a cloud folder".
-- **Fixed: controller dead after switching it in a menu** (#330, thanks @itsarahtonin). Switching **Keyboard and
-  controllers act as** between Wii U GamePad and Wii U Pro Controller while the pause menu or the file select was open
-  left the game ignoring every button until you switched back or restarted. The controller you switched away from now
-  keeps working until the game has followed the switch, so you can close the menu or open your save as usual.
-- **Fixed: Android running at about half speed since v0.5.0** (#334, thanks @SpicyAwesomeSauce). From the second
-  launch on, the shaders prepared in the background made every frame slower on Snapdragon (Qualcomm) phones: Windfall
-  at 40 fps ran at about 22 fps. The game now builds those shaders itself from the prepared cache, which takes well
-  under a millisecond each, so it holds 40 fps again with no extra stutter when new areas load. The workaround
-  `WWHD_VK_PIPELINE_WARMUP=0` is no longer needed.
-- **Fixed: Story Notebook leaving the menu broken** (mods issue #9, thanks @francosang). After the notebook closed, the
-  menu cursor or bait icons in the bag could stay hidden, and using the notebook from an item button opened it without
-  showing it, so Link didn't respond until Go back. The menu is now restored on every way the notebook closes, and the
-  item button shows the notebook on the TV and the GamePad.
-- **Fixed: code mods "not available" in Android development builds** (mods issue #6, thanks @alexander-beepx).
-  Development builds for Android didn't know their own version, so every mod in Mods → Community looked too new for
-  them. Releases weren't affected.
-- **HDR: darker, truer shadows and a choice of HDR format** (#333, thanks @findel77). With HDR on, the game's picture
-  is now turned into HDR with a gamma 2.2 curve, like most monitors show it in SDR, so shadows no longer look washed
-  out. Settings → Graphics → **SDR curve in HDR**: Gamma 2.2 (default), Gamma 2.4 for a darker TV-like look, or sRGB
-  for the previous look. **HDR format** picks the signal: Auto (as before), scRGB or HDR10 (PQ); if the choice isn't
-  available, the game says so and uses the other one. SDR output is unchanged. See [docs/hdr.md](docs/hdr.md).
-- **Touch controls: Link in the button pictures.** Action buttons show a small picture of Link in that action's pose:
-  jumping on Jump, swinging the sword on the sword button, crouching, rolling, lifting, talking, defending and more,
-  with the game's word under him. The pictures are drawn from your own game files when the game starts; nothing is
-  shipped. Settings → Display → Touch controls → **Link in the button pictures** (on by default). Idea from
-  GreenNaugahyde's Android fork, thanks @GreenNaugahyde.
-- **Settings plays the game's menu sounds.** Moving, choosing, changing an option, switching tabs, going back and
-  opening or closing Settings play the game's own menu sounds, mixed like its other sounds; in TV play they follow
-  **GamePad sounds through main speakers**. Settings → Audio → **Menu sounds** (on by default); silent while the game
-  is in the background or muted. Idea from GreenNaugahyde's Android fork, thanks @GreenNaugahyde.
-- **Mod SDK: boat compasses and chart selection.** Code mods can take over the boat compass corner while sailing
-  (`wwhd_hud_boat_compasses`, with the corner's position) and select a sea chart the same way the GamePad does
-  (`wwhd_map_chart_selected` / `_select` / `_cancel`). The game's own compasses come back as soon as the mod lets go,
-  and mods on older ports keep working without these calls. See docs/mod-sdk-v2.md. Used by the HD minimap mod.
-- **GameCube controller layout** (#301, thanks @MattPlays02 for the idea). Choose **GameCube** in Controls, or let
-  Automatic pick it for a GameCube pad that has no custom bindings yet: A acts, B is the sword, X, Y and Z use the
-  item slots, L targets and R shields (from 25% travel), the C-stick turns the camera and a tap of Start opens the
-  menus. The extra Wii U buttons sit on Start plus the D-pad. Each controller can keep its own layout, and
-  **Restore previous controller bindings** brings back the old buttons. Not yet tested on real adapters; details in
+- **Quick doors: new "Walk through" mode** (#426, from the GreenNaugahyde Android fork, thanks @GreenNaugahyde).
+  Quick doors is now Off, Faster or Walk through. With Walk through, dungeon shutters and house doors open as Link
+  walks up, he walks through without the door scene and the door shuts behind him. Locked doors, boss doors and doors
+  with bars keep their scene, sped up as with Faster. **Walk-through doors open with A** makes them wait for A. The
+  game code is rebuilt once after the update.
+- **Instant text and No pauses in texts** (#411, ideas and code from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). Two new switches under Settings › Game, both off by default: message boxes show their whole
+  text at once (each box still waits for A), and the short waits written into some texts are left out.
+- **Deku Leaf: wave to rise** (#412, ideas and code from the GreenNaugahyde Android fork, thanks @GreenNaugahyde).
+  A new built-in option next to Jump anywhere, off by default: while gliding, each wave of the Deku Leaf lifts Link a
+  little, and holding the button keeps waving. The height of one wave is 50–200 %; the glide still uses magic.
+- **GameCube controllers and button prompts** (#301, thanks @MattPlays02 for the idea; #374, for #355; #392, for
+  #356, thanks @itsarahtonin for the report). Choose **GameCube** in Controls, or let Automatic pick it for a GameCube pad: A acts,
+  B is the sword, X, Y and Z use the item slots, L targets and R shields (from a quarter of their travel or at the
+  click), the C-stick turns the camera and a tap of Start opens the menus. A recognized GameCube controller gets this
+  layout right away. **GameCube** button prompts show the GameCube's own buttons in the HUD, item menu and dialogue:
+  the big green A, the red B, the kidney-shaped X and Y, the purple Z and the shoulder plates. Each controller can
+  keep its own layout, and **Restore previous controller bindings** brings back the old buttons. Details in
   [docs/gamecube-controller.md](docs/gamecube-controller.md).
-- **Fixed: NVIDIA on Wayland closing the game** (#309, thanks @Froggjarl). With an NVIDIA GPU under Wayland (for
-  example KDE Plasma), the desktop could close the game's window shortly after start with an "explicit sync"
-  error. The game now turns on NVIDIA's older sync method on Wayland by itself (`__NV_DISABLE_EXPLICIT_SYNC=1`,
-  NVIDIA driver 575 or newer); a value you set yourself is kept. The log now names the video driver and whether the
-  desktop offers explicit sync. If it still closes, `SDL_VIDEO_DRIVER=x11` runs the game through XWayland.
-- **Fixed: Picto Box at wide and tall screens.** With a window wider than 16:9 (21:9, 32:9) or taller (16:10, 4:3,
-  phones), the Picto Box now takes the same 16:9 picture as on the Wii U instead of squeezing the whole wide view, and
-  its subject check only counts what is inside that 16:9 frame. Normal play keeps your full view. (#303, thanks
-  @aaronlink127)
-- **Fixed: Linux on Mali (panvk): one colour over the whole picture at sea** (#317, follow-up to #310, thanks
-  @mkopec). v0.5.0's fix for the flickering sky clamped depth for every draw, which also let through a shape the game
-  draws right at the camera: near Outset, as soon as gameplay started, the picture became one solid colour. The sky
-  is now fixed differently: on panvk, draws that don't write depth clip in their shaders, as the Wii U's clipper does,
-  so clouds and haze stay whole and the camera-plane shape stays hidden; draws that write depth keep the GPU's own
-  path. A draw whose graphics-pack shader can't take this change is drawn the normal way. `WWHD_VK_CLIP_EMULATION=0`
-  turns it off, `=1` turns it on for other drivers that support depth clamp (`WWHD_VK_DEPTH_CLAMP_ALL` is gone).
-  Details in [docs/vulkan.md](docs/vulkan.md).
+- **Keyboard and mouse button prompts** (#364, for #265, thanks @Eggtooth for the idea). Choose **Keyboard / mouse**
+  under Controls › Button prompts and the game's prompts show the key or mouse button you bound (for example Tab,
+  M1, LShift, Wh+), drawn in the game's own font. The camera mods (mouse camera, direct camera, first person) moved
+  from Mods › Built-in to Controls, with their settings unchanged.
+- **Aim the boat cannon with the mouse** (#360, for #332, thanks @AnythingVocaloid for the idea). With Mouse camera
+  on and the pointer captured, moving the mouse aims the cannon on the King of Red Lions.
+- **Targeting letterbox: On / Off with enemies / Always off** (#395, for #114, thanks @andreasbertram5-alt for the
+  request). The bars that appear while holding target can be kept, hidden only when an enemy is targeted, or hidden
+  always (also for free targeting). Cutscene, event and minigame bars stay.
+- **A 4:3 aspect-ratio preset** (#359). Settings › Graphics (and the macOS Graphics menu) offer 4:3 next to the
+  widescreen presets. `WWHD_ASPECT=4:3` selects it too.
+- **Story-item cheats** (#362, for #289). Mods › More › Cheats › Story items can grant Nayru's, Din's or Farore's
+  Pearl, or the fully powered Master Sword. The first use each session asks for confirmation, because it can change
+  the story's order, and a backup of your save is made first.
+- **HDR: metadata, darker shadows and a choice of format** (#337, thanks @mkopec, and @findel77 for testing; #333,
+  thanks @findel77). With HDR on, the game tells the display its brightness range, so HDR TVs and monitors tone-map
+  it correctly (**Auto Peak**, on by default, reads the display's peak). The picture is turned into HDR with a gamma
+  2.2 curve, so shadows no longer look washed out; **SDR curve in HDR** offers Gamma 2.2 (default), Gamma 2.4 or
+  sRGB (the previous look). **HDR format** picks Auto, scRGB or HDR10 (PQ). See [docs/hdr.md](docs/hdr.md).
+- **Settings plays the game's menu sounds.** Moving, choosing, switching tabs and opening or closing Settings play
+  the game's own menu sounds. Settings → Audio → **Menu sounds** (on by default). Idea from GreenNaugahyde's Android
+  fork, thanks @GreenNaugahyde.
+- **GamePad screen: bars filled with the menu background** (#397). Where the GamePad picture doesn't fill the
+  screen (the Thor's second screen, phones in GamePad-only mode, the GamePad window), the bars around it show the
+  menu's own background instead of black. On by default; **Settings → Display → Fill GamePad bars with background**.
+
+### Improved
+
+- **60 fps frame interpolation plays exactly like 30 fps** (#436). Before, some characters behaved differently at
+  60 or 120 fps and random events drifted from what the game does at 30 fps (on Outset the grass cutter stopped
+  cutting, and from then on enemy behaviour and drops differed). The picture still gets its in-between frames; the
+  game logic behind them is now the same as at 30 fps.
+- **True 60 is retired** (#407). The experimental "True 60" frame rate (Link and the camera at 60 game steps a
+  second) was broken in many places and is gone; key 7 does nothing now. **If you had True 60 selected, the game
+  starts with 60 fps frame interpolation instead.** Nothing to do on your side.
+- **Touch controls: Link in the button pictures, a boat item ring and more taps** (#427, ideas and code from the
+  GreenNaugahyde Android fork, thanks @GreenNaugahyde). Action buttons show a small picture of Link in that action's
+  pose (jump, sword, crouch, roll, lift, talk, defend, grab, throw, the rope, Cruise and more) with the game's word
+  under him, drawn from your own game files (Settings → Display → Touch controls → **Link in the button pictures**,
+  on by default). On the boat, the item ring only shows items you can use there. Letters, stone tablets and signs
+  move on with a tap, and after a game over you can tap Continue or Quit. The Classic style always shows every
+  button. Not yet checked on a phone; reports welcome.
+- **Settings dialogs with a controller** (#413, ideas and code from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). Dialogs open with their default button selected (Cancel where the action can't be undone), the
+  selection shows again when the controller takes over from the mouse, the right stick scrolls long dialog text, and
+  a button still held while the menu opens presses nothing.
+- **The Controls settings are split into pages** (#371). Settings › Controls has five tabs: Bindings, Controller,
+  Prompts, Camera and Gameplay. Every setting keeps its value; only its place changed.
+- **The settings page in the pause menu no longer takes Left from the game.** Left goes to the game's item slots
+  first; only where the game has nothing further left does the cursor move onto the page arrow (A or Left again
+  opens the page). ZL no longer opens it, and **Settings page in the pause menu** in Controls turns the arrow off.
+  The arrow's design follows the GreenNaugahyde Android fork (thanks @GreenNaugahyde).
+- **Picture scaling: Sharp is pixel perfect** (#414, idea from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). The settings now say that **Sharp** shows each rendered pixel as a crisp block. Only the wording
+  changed.
+- **Windows setup: compiler unpacking shows progress** (#394, for #388, thanks @Sherisherisherisheri for the
+  report). Setup shows how many files are unpacked instead of sitting silent for minutes, and if unpacking fails it
+  says why (most often an antivirus program or a full disk) and what to do next.
+
+### Fixed
+
+- **Picto Box at wide and tall screens** (#303, thanks @aaronlink127). Wider than 16:9 or taller (16:10, 4:3,
+  phones), the Picto Box now takes the same 16:9 picture as on the Wii U, and its subject check only counts what is
+  inside that frame. Normal play keeps your full view.
+- **Leaving Beedle's Shop Ship could stop the game** (#416, from the Nycolazs and GreenNaugahyde Android forks,
+  thanks @Nycolazs and @GreenNaugahyde).
+- **The 3D picture could go black for some frames in a storm** (#417, from the Nycolazs and GreenNaugahyde Android
+  forks, thanks @Nycolazs and @GreenNaugahyde). Some GPUs (seen on Adreno 650 phones) produced invalid pixel values
+  near lightning at night, which bloom spread over the whole screen. **Shaders are compiled once more after this
+  update.**
+- **A shader that crashes the GPU driver no longer stops the game from starting** (#418, from the GreenNaugahyde
+  Android fork, thanks @GreenNaugahyde). The next start leaves that one shader out and logs it; it's tried again
+  after a driver, GPU or port update (Linux, macOS and Android).
+- **Loading a portable state made while crawling** (#365, for #361, thanks @thejorro for the report and the state).
+  Link arrives still crawling instead of standing inside the tunnel's ceiling.
+- **Controller dead after switching it in a menu** (for #330, thanks @itsarahtonin). Switching **Keyboard and
+  controllers act as** while the pause menu or file select was open no longer leaves the game ignoring every button.
+- **The rupee sparkle fades out with the rupee counter** (#358, for #353, thanks @thejorro for the report).
+- **Match window keeps exact preset ratios** (#372, for #349, thanks @plxjammerplx for the report). A window shaped
+  exactly like a preset (for example 1280×960) uses that preset's exact ratio instead of a rounded one.
+- **Long help lines no longer make the settings page flicker at high resolutions** (#345, thanks @itsarahtonin).
+- **The new-game name screen refuses `%`** (#351, thanks @itsarahtonin), which the game reads as a format code.
+- **Start-up audio waits like on the console.** At boot the game now waits for its audio threads to finish setting
+  up, as the Wii U does, so the sound system is always ready before the game first uses it.
+- **Windows: a damaged native mod no longer freezes startup** (#437). It now fails with an error instead of waiting
+  on a hidden Windows error box.
+- **Windows: the Wii U GameCube adapter works** (#357, for #354, thanks @itsarahtonin). Install the WinUSB driver
+  for it with Zadig (the same driver Dolphin uses); see the GameCube controller guide.
+- **macOS: Steam Controllers launched through Steam** (#348, for #342, thanks @davidsgullick for the change and
+  @jamesmendel for testing every step on real hardware). The macOS app reads Steam Input's virtual pad, so a Steam
+  Controller started from Steam works and is found again after a reconnect.
+- **macOS: controller rumble** (#347, for #346, thanks @davidsgullick). Any pad macOS reports haptics for rumbles,
+  for example a DualSense.
+- **Linux: NVIDIA on Wayland closing the game** (#309, thanks @Froggjarl). The game turns on NVIDIA's older sync
+  method on Wayland by itself (`__NV_DISABLE_EXPLICIT_SYNC=1`, driver 575 or newer); a value you set yourself is
+  kept. If it still closes, `SDL_VIDEO_DRIVER=x11` runs the game through XWayland.
+- **Linux on Mali (panvk): one colour over the whole picture at sea** (#317, follow-up to #310, thanks @mkopec).
+  v0.5.0's fix for the flickering sky could turn the picture one solid colour near Outset. On panvk, draws that don't
+  write depth now clip in their shaders, as the Wii U does. `WWHD_VK_CLIP_EMULATION=0` turns it off. Details in
+  [docs/vulkan.md](docs/vulkan.md).
+- **Linux: launchers for data folders with special characters** (#377, for #376, thanks @RaphaelFakhri for the
+  report and the fix). A folder name with `$`, `` ` ``, `"`, `\` or `%` (for example `Games 100%`) no longer breaks
+  `play.sh` or the menu entry.
+- **Vulkan: continued draws pick the right colour targets after a scissor change** (#399, thanks @DaniXK-96). A
+  correctness fix; no known visible glitch.
+
+### Android
+
+- **Fixed: Android running at about half speed since v0.5.0** (thanks @SpicyAwesomeSauce, #334). From the second
+  launch on, Snapdragon phones ran much slower (Windfall at 40 fps ran at about 22 fps). It holds 40 fps again, with
+  no extra stutter when new areas load. `WWHD_VK_PIPELINE_WARMUP=0` is no longer needed.
+- **Tap the title screen to start, and touch on file select and name entry** (#340, thanks @GenissonEmilio). Your
+  touches reach the game's own GamePad touchscreen on those screens; with no second display, the GamePad picture
+  shows on the main screen there and your view comes back afterwards.
+- **Safer save import** (#339, thanks @GenissonEmilio; #382). An imported save is checked completely before it
+  replaces yours, and your previous save is kept as a backup. An interrupted import brings your old save back,
+  oversized or damaged archives are refused, and a second import or export can't start while one is running.
+- **Touch controls stay visible on the Poco M8 Pro** (#338, thanks @GenissonEmilio). The phone's built-in key
+  injector no longer counts as a controller.
+- **Turnip on Adreno 6xx GPUs runs without UBWC** (#420, from the Nycolazs and GreenNaugahyde Android forks, thanks
+  @Nycolazs and @GreenNaugahyde). With a custom Turnip driver, Adreno 6xx phones (seen on a Galaxy S20 FE) could
+  restart at the first frame above 1x resolution; now 1.5x runs too. A `TU_DEBUG` you set yourself still wins.
+- **BC textures decoded on the CPU on Huawei GPUs** (#419, from the GreenNaugahyde and Nycolazs Android forks,
+  thanks @GreenNaugahyde and @Nycolazs). Huawei's Maleoon driver crashed compiling the texture decoder shader.
+- **Textures that haven't been used for a while are freed** (#423, from the GreenNaugahyde and Nycolazs Android
+  forks, thanks @GreenNaugahyde and @Nycolazs). Textures not drawn for about four minutes are released (sooner when
+  memory is tight), so long sessions use less memory. `WWHD_VK_TEXTURE_BUDGET=0` turns it off. Not yet measured on
+  a phone.
+- **Dynamic resolution also steps down when memory runs low** (#422, from the GreenNaugahyde and Nycolazs Android
+  forks, thanks @GreenNaugahyde and @Nycolazs). On devices with less than 3.8 GB of RAM it starts at 1× at most.
+- **No save state when memory is about to run out** (#421, from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). Such a save is refused with "not saved (too little free memory, close other apps)", instead of
+  Android closing the game in the middle of it.
+- **Share log can include your save files** (#415, ideas and code from the GreenNaugahyde Android fork, thanks
+  @GreenNaugahyde). A new checkbox, off at every start, adds your save file and Picto Box photos for bug reports.
+  Every name in the save becomes "Link" first. Not yet tested on a phone.
+- **Fixed: code mods "not available" in Android development builds** (mods issue #6, thanks @alexander-beepx).
+  Releases weren't affected.
+
+### Mods and mod SDK
+
+- **Profile mods get their own saves** (#385). A mod can declare its own save profile; its saves, backups, settings
+  and save states are then kept apart from your normal game, so a profile mod can't overwrite an ordinary save.
+  Turning the mod off (or **Switch all mods off**) takes effect on the next launch, which also gives Android players
+  a way back to the normal game without reinstalling.
+- **Fixed: Story Notebook leaving the menu broken** (mods issue #9, thanks @francosang). After the notebook closed,
+  the menu cursor or bait icons could stay hidden; the item button now shows the notebook on the TV and the GamePad.
+- **For mod authors: mirrored HUD images and the game's own layout texts** (#434, from the HD minimap's SDK proposal
+  in ZeldaWWHDMods #33, thanks @francosang). A HUD image drawn with reversed UVs shows mirrored, and
+  `wwhd_game_message_get("layout-message:<Layout>/<label>", …)` returns the game's own text for a layout label. Mods
+  check `hud.mirrored-images.version` / `layout-message.version` first. HUD API 3, mod manager 1.9.0.
+- **For mod authors: boat compasses and chart selection.** Code mods can take over the boat compass corner while
+  sailing (`wwhd_hud_boat_compasses`) and select a sea chart like the GamePad does (`wwhd_map_chart_selected` /
+  `_select` / `_cancel`). See docs/mod-sdk-v2.md. Used by the HD minimap mod.
+- **For mod authors: mods can require an exact game build** (#429). A manifest can list `supported_game_builds` (for
+  example `["USA"]`); the manager refuses the mod on a port built for another game version. Needs
+  `minimum_manager_version` 1.8.0.
+- **For mod authors: native actors, story flags, quick-use and traversal** (#375, #369, #389). C mods can register
+  their own native actors with `wwhd_native_actor_profile_register`; `wwhd/save_flags.h` reads and changes the game's
+  story flags with checked inputs (take a save backup first); and source mods get services for the game's quick-use
+  item actions, ready-item checks, boat sail wind and target calculation.
+- **Fixed for mod authors: C mods and hooks leave the game's state alone** (#367, #384, #387, #391). Hooks no longer
+  change the hooked function's registers; C mods keep the game's paired-single float registers; and mods are built
+  with `-mstackrealign`, since the game can call them with an 8-byte-aligned stack. Rebuild C mods from source to get
+  the stack fix; older mods get a best-effort safeguard.
+- **For mod authors: True 60 is gone** (#407). `render.true60` still exists and always reads 0, and `wwhd_logic_dt`
+  is always one 30 Hz step.
+- **Editor: MCP access starts once the game is ready** (#386). With `--editor --mcp`, the MCP server starts after
+  the game code is loaded and all mods are initialized.
+
+### Decomp build and testing
+
+- **Decomp build (experimental)** (#368, #370, #373). In the `-DWWHD_DECOMP=ON` build, 63 functions of the game's
+  compiler runtime and nn wrappers run as host code, each matched to the original by measurement (`WWHD_HOSTRT=0`
+  runs the originals); the scalable font draws with the game's main font, since the port doesn't provide the Wii U's
+  system font; and the build reads the decompilation's unit specs the way its own checks do. The normal build is
+  unchanged and keeps the game's own code.
+- **Tests** (#403, #404, thanks @itsarahtonin; #379). The Vulkan BC self-test accepts NVIDIA's slightly different
+  BC4/BC5 rounding, the SDL input tests ignore real controllers such as a plugged-in GameCube adapter, and scripted
+  Android runs (`WWHD_NO_HOST_INPUT`) skip the first-start touch-controls question.
 
 ## v0.5.0
 

@@ -1,4 +1,5 @@
 #include "mods/guest_hud.h"
+#include <array>
 #include <cassert>
 #include <thread>
 using namespace guestmods::hud;
@@ -44,6 +45,31 @@ int main() {
         assert(store.append("shapes",primitives,command));
     }
     assert(store.commit("shapes",primitives));store.drop("shapes");
+    // v3: reversed UVs mirror an image (both axes, any subrect within 0..1); other kinds keep u1 >= u0, v1 >= v0,
+    // and no UV may leave 0..1 in either order.
+    {
+        uint8_t px[4]{};auto mirrored=store.create_image("mirror",1,1,4,px,4);assert(mirrored);
+        auto good=store.begin("mirror",0);command=Command{};command.w=command.h=10;
+        command.u0=1;command.u1=0;assert(store.picture("mirror",good,mirrored,command));
+        command.u0=0;command.u1=1;command.v0=1;command.v1=0;assert(store.picture("mirror",good,mirrored,command));
+        command.u0=.75f;command.u1=.25f;command.v0=.5f;command.v1=.125f;assert(store.picture("mirror",good,mirrored,command));
+        assert(store.commit("mirror",good));
+        auto snap=store.snapshot(0);bool seen=false;
+        for(auto& l:snap)if(l->owner=="mirror"){seen=true;assert(l->commands.size()==3&&l->commands[2].u0==.75f&&l->commands[2].u1==.25f);}
+        assert(seen);
+        for(auto [u0,v0,u1,v1]:{std::array<float,4>{1.5f,0,0,1},{1,0,-.5f,1},{0,2,1,0},{0,0,1,-1}}) {
+            auto bad_uv=store.begin("mirror",0);command=Command{};command.w=command.h=10;
+            command.u0=u0;command.v0=v0;command.u1=u1;command.v1=v1;
+            assert(!store.picture("mirror",bad_uv,mirrored,command)&&!store.commit("mirror",bad_uv));
+        }
+        for(auto kind:{Command::Rect,Command::Text,Command::Line}) {
+            auto other=store.begin("mirror",0);command=Command{};command.kind=kind;command.w=command.h=10;command.text="x";
+            command.u0=1;command.u1=0;
+            assert(!store.append("mirror",other,command)&&!store.commit("mirror",other));
+        }
+        static_assert(kMirroredImagesVersion==1);
+        store.drop("mirror");assert(store.release("mirror",mirrored));
+    }
     // Clips are transactional, owner-scoped and balanced within one list.
     auto clipped=store.begin("clip",0);command=Command{};command.kind=Command::ClipPush;command.w=20;command.h=30;
     assert(!store.append("other",clipped,command));
@@ -84,6 +110,13 @@ int main() {
     ceiling.raise_pixel_quota("port:b",SIZE_MAX);
     for(size_t i=0;i<kMaxPortPixels/kMaxPixels;++i)assert(ceiling.create_image("port:b",2048,2048,2048*4,full.data(),full.size()));
     assert(!ceiling.create_image("port:b",1,1,4,pixel,4));
+    // the number of images likewise: a raised count is its owner's alone, at most kMaxPortImages; mods keep kMaxImages
+    Store counted;
+    counted.raise_image_quota("port:c",UINT32_MAX);counted.raise_image_quota("port:c",1);
+    for(unsigned i=0;i<kMaxPortImages;++i)assert(counted.create_image("port:c",1,1,4,pixel,4));
+    assert(!counted.create_image("port:c",1,1,4,pixel,4));
+    for(unsigned i=0;i<kMaxImages;++i)assert(counted.create_image("mod",1,1,4,pixel,4));
+    assert(!counted.create_image("mod",1,1,4,pixel,4));
     auto capped=store.begin("caps",0);command=Command{};
     for(unsigned i=0;i<kMaxCommands;++i)assert(store.append("caps",capped,command));
     assert(!store.append("caps",capped,command)&&!store.commit("caps",capped));
@@ -100,6 +133,15 @@ int main() {
     }
     auto drc=anchored(834,460,Anchor::BottomRight,1708,960,854,480);
     assert(drc.x==1668&&drc.y==920);
+    {   // HUD aspect constraint: edge anchors follow the narrower shape, the centre does not move.
+        const float width=720*(32.f/9), extra=640*(4.f/3-1);  // 21:9 inside 32:9
+        auto left=anchored(20,30,Anchor::TopLeft,width,720,1280,720,extra);
+        auto right=anchored(1260,30,Anchor::TopRight,width,720,1280,720,extra);
+        auto center=anchored(640,360,Anchor::Center,width,720,1280,720,extra);
+        assert(std::abs(left.x-(640-extra+20))<.001f);
+        assert(std::abs(right.x-(640+1260+extra))<.001f);
+        assert(std::abs(center.x-width/2)<.001f&&center.y==360);
+    }
     {   // Frame interpolation: a list committed per logic step is drawn between the step before and this one.
         Store blend;Command e;e.kind=Command::Rect;e.x=100;e.y=50;e.w=10;e.h=10;
         auto commit=[&](uint64_t step,float x){blend.set_step(step);auto h=blend.begin("m",0);e.x=x;assert(blend.append("m",h,e)&&blend.commit("m",h));};

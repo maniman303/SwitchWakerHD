@@ -41,6 +41,89 @@ directions. The game also has its own setting for the vertical direction of
 first-person aiming; it still works, and with both inverted they cancel out in
 first person.
 
+**Right stick up/down** (Controls → Camera, the item menu's settings page under
+Camera, and the macOS Controls window; issue #661) chooses what the right stick's
+vertical axis does in the third-person camera:
+
+- **Zoom (original)**, the default: as in Wind Waker, up brings the camera closer
+  and lower behind Link, down takes it further away and higher.
+- **Look up and down**: the camera tilts around Link (its pitch) and keeps its
+  distance, height and field of view, as in most current third-person games. Up
+  looks up (the camera goes lower), down looks down; **Invert camera up/down**
+  swaps them. The tilt stays where you leave it, as the original zoom does, until
+  the game's camera takes over again (targeting, a cutscene or talk, first
+  person, entering another area).
+
+The option changes only the game's manual camera (on foot, swimming, crawling, the
+Deku Leaf and the boat's free look), at the same rate and within the same
+up/down limits the game uses for its zoom (on foot on Outset: 30 degrees either
+way, 2.5 degrees per step, so about 0.8 s from one end to the other). First person, item aiming, targeting
+and the event cameras keep their own use of the stick. The mouse and touch
+camera's up/down follow the same choice. It is saved in the settings
+(`cameraStickPitch`); `WWHD_CAM_STICK_PITCH=1` (or `0`) overrides it for a run.
+
+**Zoom while holding** (right under it, only with Look up and down; issue #688)
+switches the stick back to the original zoom while a button is held: up closer and
+lower, down further and higher, at the game's speed and within its limits. Let go
+and the stick looks up and down again; the camera keeps the zoom and the tilt it
+has. The choice names a Wii U button, so it follows your bindings on every
+controller and the keyboard:
+
+- **L**, the default: L1 / LB, and Q on the keyboard. In play the game uses L only
+  to turn the GamePad screen between Items and Map; the camera never reads it, so
+  holding it changes neither the camera's mode nor targeting. While L is held in
+  play the game doesn't get it, so zooming doesn't turn the page; let go without
+  having zoomed and the game gets a short L press then: a tap of L still turns the
+  page (when you let go). With Jump anywhere or the moon jump on the same input,
+  that input jumps too: choose ZL, or give the jump another input.
+- **ZL (targeting)**: the stick zooms while Link targets (ZL held), with or
+  without something to target. ZL still reaches the game, so targeting is
+  unchanged; as in the original, pushing the stick while targeting runs the free
+  camera, and pressing ZL puts the camera behind Link.
+- **Off**: the stick always looks up and down.
+
+The mouse camera's up/down zooms too while the button is held. The mouse wheel
+can zoom too, in either choice: **Mouse wheel: Zoom** (see Mouse and keyboard). Saved as
+`cameraZoomHold` (0 Off, 1 L, 2 ZL); `WWHD_CAM_ZOOM_HOLD` overrides it for a run.
+
+**First-person aiming** (Controls → Camera, the item menu's settings page under
+Camera, and the macOS Controls window; issue #666) chooses which controller stick
+aims in first person:
+
+- **Right stick (HD)**, the default: as on the Wii U, the right stick aims and
+  the left stick walks (HD lets Link walk while he aims) and zooms the telescope
+  and the Picto Box.
+- **Left stick (classic)**: as on the GameCube, the left stick aims, and the
+  right stick does what the left one did: it walks, and it zooms the telescope
+  and the Picto Box (the GameCube zoomed with the C stick).
+
+It applies in first person (R3 look) and while Link aims the bow, hookshot,
+boomerang, grappling hook, telescope or Picto Box, also from the boat. The aim
+keeps the game's speed, response and limits (including the telescope's and the
+Picto Box's slower turning while zoomed in); **Invert camera up/down** and the
+game's own aiming inversion still apply. Outside first person nothing changes,
+nor while targeting with the bow, hookshot or boomerang (that view uses the
+targeting camera, and the left stick keeps walking), nor in the Picto Box's
+album, in choices, talks, menus and cutscenes, nor with the boat cannon (it aims
+with the left stick already). Only controllers swap, including the Android on-
+screen sticks: the keyboard's movement keys still walk, and the mouse camera and
+the gyro aim as before (the gyro aims while the aiming stick is at rest, so with
+Left stick (classic) while the left stick is). The port swaps the two sticks as
+read from the controller, before the keyboard is added, so the game itself is
+unchanged. It is saved in the settings (`aimLeftStick`); `WWHD_AIM_LEFT_STICK=1`
+(or `0`) overrides it for a run.
+
+To change it while playing, bind the **Switch first-person aiming** shortcut
+(Settings → Shortcuts, group Controls; unbound by default) to a key, a
+controller button such as L3, or a hold-and-press combination (see App shortcuts
+and extra buttons). Each press switches between the two choices, saves the
+choice as Controls → Camera does and shows a short notice, such as "First-person
+aiming: Left stick (classic)", in the game's language. It works in the middle of
+an aim too: the sticks are swapped (or not) on each controller read, so the next
+read uses the new choice and no stick value is held over. With
+`WWHD_AIM_LEFT_STICK` set, the shortcut still switches for the run, but the
+saved choice stays as it was.
+
 While conducting, the **right stick supplies the notes**, including down. The
 **left stick controls the meter**: hold left or right to change the beat count.
 The D-pad does not substitute for the note stick in the original game. For example,
@@ -102,18 +185,38 @@ L1, else d-pad down: the game uses neither while you play), for an item button *
 **Move to d-pad down** (the item goes there), or **Take off** (no controller button presses it any
 more; for an item button, that item can't be used from the controller). An item button on L1 counts
 in menus too (L1 no longer turns the GamePad page); on d-pad down it is the item button only while
-you play, d-pad down in menus.
+you play, d-pad down in menus. Binding Jump anywhere, the moon jump or Slow walk (hold) to a face
+button leaves the button prompts alone: they keep the style, colours, letters and layout they had
+before that remap. The moved action's prompt stays on that face button, which now carries that
+input. This holds while one face button carries one of them; when two game actions have left the
+faces (each of those inputs has a face button of its own, or one of them moves to another face
+button), the original icons are used.
 
-**L turns the GamePad page** (Controls, off by default): in play the game reads L only to turn its
-GamePad screen between Items and Map. Off, L reaches the game only outside play, so L1 can jump
-without turning the page. Turn it on for a GamePad picture on a second screen. It applies the same
-way with **Wii U Pro Controller** chosen in Controls.
+L turns the game's GamePad screen between Items and Map, in play too, as on the Wii U, whichever
+game window (TV or GamePad) is in front. Only while Jump anywhere or the moon jump is on does an input
+they share with L (L1 / Q by default) jump in play without turning the page.
+
+**L turns the GamePad page** (Controls, off by default): on, that shared input jumps **and** turns the
+page in play. It applies the same way with **Wii U Pro Controller** chosen in Controls.
 
 Controls files from before these options (format 1) keep working: Jump anywhere and the moon jump
 take the inputs that pressed the Wii U's L, and the old Jump anywhere button choice (R, ZL, ZR, L3,
 R3) becomes the Jump input once. Saving writes `"version": 2` with `controllers` (each controller's
 own buttons by `guid` and `name`), `controller_setup_declined`, and `l_turns_gamepad_page` (only
 when on).
+
+## Slow walk
+
+**Slow walk (hold)** (#626) is a third input of its own in Controls, on its own line under Jump anywhere
+and the moon jump: a controller input and a key, unbound by default (Left Shift, the usual walk key,
+is the keyboard's ZL). While it is held, the left stick, from the movement keys or a controller, moves
+Link at a share of its tilt: a full tilt (a keyboard diagonal too) walks instead of running. The share
+is the **Speed** next to it, 10–90 %, 30 % by default; the settings page has it as **Controls › Slow
+walk speed**. It is applied to the stick's final length, after the dead zone and the stick range, and
+never presses a Wii U button. It shares no input with the jumps (holding it would also jump; the page
+marks that as a conflict); on an input it shares with L (L1 / Q) it keeps L back in play while held, as
+a jump does. Saved as `SlowWalk` in `keyboard` and `controller`, and `slow_walk_share` in `options`
+(only when not 30 %); older files load with it unbound at 30 %.
 
 ## The item ring
 
@@ -141,11 +244,17 @@ is **paused** (the game's own short pause, as when a strong hit lands; the music
 **Item button names**: X Y R, A1 A2 A3, or **Automatic** (default: A1, A2, A3 while you play by touch).
 The ring, the game's HUD buttons and the GamePad's item slots show them.
 
-## Controllers while the game isn't focused
+## Controllers and the window focus
 
-Controls → **Controller input when the game isn't focused** keeps your controllers playing the game
-while another window has the focus, for example with the game on a second screen, while streaming
-or with remote play. It is off by default and saved with your controls. The change takes effect at once.
+Controllers play the game while either of the game's own windows is in front: the TV window or the
+separate GamePad window. Clicking the GamePad window (for a touch, or to move it) does not stop the
+controller.
+
+## Controllers in the background
+
+Controls → **Controller input in the background** keeps your controllers playing the game while
+another app is in front, for example with the game on a second screen, while streaming or with
+remote play. It is off by default and saved with your controls. The change takes effect at once.
 
 - Only controllers are affected. Keyboard keys and mouse buttons are still released when the
   game loses the focus, and they reach the game only while it is focused again.
@@ -181,7 +290,23 @@ short press, with a release between successive notches; fractional trackpad
 scrolls accumulate to a notch.
 
 In **Controls → Camera**, enable **Mouse camera** and click the TV picture to capture the pointer. Move the
-mouse to look around on foot or while sailing, at the same mouse sensitivity. With
+mouse to look around on foot or while sailing, at the same mouse sensitivity. In first person (R3 look) and
+whenever Link aims in first person (bow, hookshot, boomerang, grappling hook, telescope, Picto Box) the mouse
+turns the view directly, as in a PC shooter: one mouse movement turns it by a fixed angle, the mouse
+sensitivity's degrees per point, the same in every view and the same as on foot, with no acceleration and no
+easing; the view follows in the same logic step. This holds at every frame rate (30, 60 and 120 fps, and the
+decomp version's true 60 / 120 fps logic) and with every controller setup. Nothing needs setting up (no gyro source,
+no game **Options → Gyro**).
+
+**Mouse sensitivity** (0.08 to 1.00 degrees per point, 0.15 by default) is the turn per mouse point everywhere.
+For a 400 or 800 DPI mouse, values from 0.3 up are common. **First-person sensitivity** (0.25x to 4x, 1.00x
+by default) multiplies it in first person and while aiming only, for players who want aiming slower or faster
+than looking around on foot. At 1.00x both turn the same. Both are in **Settings → Controls → Camera** (also on
+the item menu's settings page and in the macOS Controls window) and are saved with the profile.
+`WWHD_MOD_MOUSE_SENS` and `WWHD_MOD_MOUSE_FP` override them for a run. The game's own limits stay: how far you can look up and down, and the telescope's and
+Picto Box's slower turning while zoomed in. Up/down follows **Invert camera up/down**, as on foot; the game's
+own aiming inversion option is for the right stick (as with the gyro, it does not apply to the mouse). A right
+stick pushed at the same time aims instead, as the game does with the gyro. With
 the boat cannon equipped, mouse movement aims the cannon instead; WASD or a
 controller's left stick takes priority while held. Mouse cannon aim also follows
 **Invert camera up/down**. Firing keeps its existing button binding. The
@@ -193,12 +318,63 @@ settings and text prompts take priority over game bindings. A button held during
 these transitions stays blocked until released, without blocking other buttons
 or other SDL mice.
 
-**First person on the mouse wheel** takes priority over `WheelUp` and `WheelDown`.
-Turn that option off to use wheel bindings. When left click is bound, it replaces
+**Mouse wheel** (Controls → Camera, the item menu's settings page under Camera, and
+the macOS Controls window; issue #696) chooses what the wheel does in the game window,
+with or without the mouse camera:
+
+- **First person**: forward enters first person, backward leaves it (a short R3
+  press; R3 itself toggles first person in the game anyway). This is the former
+  **First-person shortcut** switch turned on.
+- **Zoom**: forward brings the camera closer, backward takes it further. **Wheel zoom**
+  (right under it, with Zoom only) chooses how:
+  - **Distance only** (the default): the camera only moves closer to Link or further
+    away, along its line of sight, and keeps its height, its up/down angle and its field
+    of view. It changes the game's own camera distance (manualCamera's radius), so the
+    game's distance limits for the place stay (on Outset 150 to 700 units; less while
+    swimming, for example), and the game still moves the drawn camera there with its own
+    follow and pushes it in front of walls.
+  - **Original**: the game's own zoom, the same thing the right stick's up/down does in
+    the original (**Right stick up/down: Zoom (original)**): coming closer also lowers
+    the camera and its angle and narrows the view, going further raises them, with the
+    game's limits on how close and how far, and its wall checks.
+
+  Saved as `wheelZoomStyle` (0 Original, 1 Distance only); `WWHD_WHEEL_ZOOM_STYLE`
+  overrides it for a run. One notch moves the distance as far as the right stick held
+  fully up or down for 4 logic steps (2/15 s) does (about 80 units on Outset); a
+  trackpad's small scrolls add their share, so it zooms smoothly; scrolling the other
+  way first stops the zoom. **Wheel zoom smoothing** (also with Zoom only) is how long
+  the camera takes to catch up with the wheel, in either style: **Off** gives each
+  notch's zoom at once, **0.15 s**, **0.3 s** (the default), **0.5 s** or **1 s** ease it
+  out (it moves quickly at first and slows down as it arrives; the time is when 95 % of
+  it is done). Either way the game still moves the drawn camera there with its own
+  follow, as with the stick. Saved as `wheelZoomSmoothing` (0 Off, 1-4);
+  `WWHD_WHEEL_ZOOM_SMOOTH` overrides it for a run. It works in either **Right stick
+  up/down** choice (with Look up and down the stick looks and the wheel zooms; with
+  Distance only the stick's own zoom, with **Zoom while holding**, is the original one)
+  and at every frame rate (30, 60 and 120 fps, and the decomp version's true 60 / 120
+  fps logic: a notch is the same zoom).
+  It zooms the free camera: on foot, swimming and in the boat's free look, the styles
+  where the right stick zooms in the game. In first person, while aiming, in events,
+  menus and the other camera modes the wheel does nothing (nothing is kept for later).
+  At the closest or furthest zoom, more scrolling that way does nothing (on Outset, for
+  example, the distance goes from 150 to 700 units, and with Original the height angle
+  from -30 to 30 degrees). Like the right stick, the wheel also ends the camera's
+  rest after an event (a talk, a door, loading a state), and the camera keeps the zoom
+  until the game's own camera rules end the free camera (Link targets, an event, and so on).
+- **Bindings**, the default: the wheel is the `WheelUp` / `WheelDown` bindings
+  (nothing by default). This is the former switch turned off.
+
+First person and Zoom take priority over `WheelUp` and `WheelDown`. A saved
+First-person shortcut switch becomes the choice (on: First person, off: Bindings).
+Saved as `mod.mouse-wheel` (0 First person, 1 Zoom, 2 Bindings; the built-in mod
+`first-person` stays on exactly with First person); `WWHD_MOUSE_WHEEL=0/1/2` (or
+`first-person` / `zoom` / `bindings`) overrides it for a run, and
+`WWHD_MOD_FIRST_PERSON=1` still starts with First person. When left click is bound, it replaces
 the mouse camera's automatic “fire the aimed item” action. Middle click releases
 the pointer only when `Mouse3` is unbound; with it bound, use Escape to release.
 On macOS, unbound side buttons also retain their pointer-release behavior.
-The mouse gyro still receives movement independently of button bindings.
+The mouse gyro still receives movement independently of button bindings (with the mouse camera off; with it
+on, the mouse camera aims in first person itself and the **Mouse aiming** gyro source waits).
 
 A useful manual setup is left click = B, right click = R, and middle click =
 right-stick click (first person, with that mod enabled), with WASD and the remaining keyboard bindings.
@@ -292,3 +468,11 @@ Right-click a binding to clear it. Controller users can focus it and press the b
 to X; keyboard users can press Delete or Backspace. The right mouse button remains assignable
 while a field is recording. A combination takes only its two buttons, and only while both
 are held. A single-button shortcut takes that button while held.
+
+**Switch first-person aiming** (group Controls) switches First-person aiming
+between Right stick (HD) and Left stick (classic) and shows which one is on
+(see First-person aiming above). Like picture-in-picture, the performance
+overlay, mute and volume, it starts unbound. L3 suits it: the game itself does
+not use the left stick click, and while L3 is held as a shortcut it reaches
+neither the game nor a mod bound to it (for example the move-speed boost, which
+holds L3 by default: bind one of them elsewhere).

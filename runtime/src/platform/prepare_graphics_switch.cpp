@@ -77,11 +77,11 @@ const uint32_t kOverlap = GD(0x101F36CC);                      // a scene change
 const uint32_t kSaveInfoPtr = GD(0x101F84DC);  // dComIfGs save area (dSv_info_c at +0x20: max life u16, life u16)
 const uint32_t kPlay = GD(0x1046F0B0);
 const uint32_t kEventRun = kPlay + 0x5292;     // dComIfGp_event_runCheck
-const uint32_t kMesgStatus = kPlay + 0x5BB2;   // dComIfGp_getMesgStatus
-const uint32_t kScopeMesgStatus = kPlay + 0x5BB3;
+const uint32_t kMesgStatus = kPlay + GI(0x5BB2);   // dComIfGp_getMesgStatus
+const uint32_t kScopeMesgStatus = kPlay + GI(0x5BB3);
 const uint32_t kMenuFlag = GD(0x101EA069);     // dMenu_flag
-const uint32_t kPlayerPtr = kPlay + 0x5B2C;    // the controlled actor
-const uint32_t kLinkPtr = kPlay + 0x5B34;      // daPy_lk_c
+const uint32_t kPlayerPtr = kPlay + GI(0x5B2C);    // the controlled actor
+const uint32_t kLinkPtr = kPlay + GI(0x5B34);      // daPy_lk_c
 
 struct Place {
     const char* stage;

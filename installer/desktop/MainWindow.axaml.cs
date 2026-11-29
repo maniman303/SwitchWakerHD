@@ -153,7 +153,7 @@ public partial class MainWindow : Window
 
         TxtProgH.Text    = Str.Get("prog_h");
         TxtProgBody.Text = Str.Get("prog_body");
-        for (int i = 0; i < stepRows.Length; i++) stepRows[i].label.Text = Str.Get(EngineBase.StepKeys[i]);
+        for (int i = 0; i < stepRows.Length; i++) stepRows[i].label.Text = engine.StepTitle(i);
         TxtErrorH.Text   = Str.Get("fail_h");
         TxtLogPath.Text  = Str.Get("log_at", LogPath);
         UpdateLogButtons();
@@ -649,6 +649,7 @@ public partial class MainWindow : Window
     {
         stepStates[i] = s;
         var (ring, glyph, label) = stepRows[i];
+        label.Text = engine.StepTitle(i);   // re-render: release step suffix " (local)"/" (net)"
         ring.Classes.Set("running", s == StepState.Running);
         switch (s)
         {

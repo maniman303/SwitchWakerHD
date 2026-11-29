@@ -14,16 +14,28 @@ controller layout, other controller layouts and custom button bindings.
 
 **Face buttons** is a separate setting. It chooses which controller buttons perform the game's
 A, B, X and Y actions. **Button prompts** chooses how those actions look on screen. You can use
-GameCube prompts with any controller or binding.
+GameCube prompts with any controller or binding. Putting **Jump anywhere**, the moon jump or
+**Slow walk** on a face button does not change the prompts: they keep the chosen style and layout,
+and the moved action's own prompt stays on that button, so it names the button that now carries
+that input. This holds while one face button carries one of them. When two game actions have left
+the faces (each of those inputs has a face button of its own, or one of them moves to another face
+button), the original icons are used.
 
 The GameCube style arranges the HUD buttons like a GameCube controller: A is large and to the
 right, B is down-left, X is to the right of A, and Y is above A. An action, its item and its word
-stay together when they move. The GameCube artwork replaces the original button plates, and
-its labels remain visible in front of large item pictures. Messages and menu prompts use the
+stay together when they move. The GameCube artwork replaces the original button plates. A
+and B and the shoulder plates outside the item buttons are drawn in front of the cluster; the X,
+Y and Z (R item) buttons stay behind their item picture, as the original plates and the Xbox
+and PlayStation looks do, so an equipped item is never covered (#669). Messages and menu prompts use the
 same button style. The item menu's OK and Back prompts stay close together to fit its Wii U
 layout, and the item ring keeps its existing layout.
 
-**Coloured face buttons** controls the button pictures. **Coloured face button text** controls
+**Face button colours** controls the button pictures: *Xbox* (green A, red B, blue X, yellow Y),
+*GameCube* (the Xbox letters and layout in the GameCube look's colours: green A, red B, grey X and Y)
+or *Off* (the game's white buttons, still at the Xbox positions). The choice is for the Xbox look:
+the PlayStation shapes keep their own colours with Xbox and GameCube (no pad has GameCube-coloured
+shapes, and the settings say so), and the GameCube look always has its own colours.
+**Coloured face button text** controls
 the colours of action words such as “Roll” and “Attack,” including GameCube shoulder actions
 such as “Defend.” Turn the text option off to keep the game's usual word colours. Original
 prompts always keep the game's usual colours.

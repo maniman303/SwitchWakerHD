@@ -96,6 +96,7 @@ struct Review {
     std::map<std::string, std::string> chosen;
     std::vector<std::string> code_names;  // code that runs on the computer (native, guest, setup tools)
     bool experimental = false;
+    bool isolated_save_profile = false;
     std::string error;
 };
 
@@ -179,8 +180,9 @@ inline bool selectable(const char* label, bool selected = false, ImGuiSelectable
 }
 // A collapsed section (tests can open them all: Host::expand_all)
 inline bool g_expand_all = false;
+inline std::string g_open_section;  // tests (WWHD_TEST_MODS_VIEW=more:<label>): this section drawn open
 inline bool section(const char* label) {
-    if (g_expand_all) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+    if (g_expand_all || g_open_section == label) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
     const bool open = ImGui::CollapsingHeader(label);
     state().rects[label] = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
     return open;
@@ -226,6 +228,7 @@ inline std::string kind_words(const std::string& kind) {
     if (kind == "native") return tr("Program for your computer");
     if (kind == "cemu") return tr("Graphics pack");
     if (kind == "content") return tr("Replacement models, textures or text");
+    if (kind == "player-model") return tr("GameCube player model, converted for HD Link");
     return tr("Settings preset");
 }
 inline constexpr const char* kRunsCode =
@@ -374,6 +377,7 @@ inline void open_review_for_entry(const mods::catalogue::Entry& e, const fs::pat
     r.entry = e;
     r.fixtures = fixtures;
     r.plan = update && installed ? plan_for_update(e, *installed) : plan_for_entry(e);
+    r.isolated_save_profile = installed && installed->isolated_save_profile;
     r.experimental = e.experimental && !r.plan.keep_off;  // the warning is for switching it on
     for (const auto& s : e.setup) {
         if (s.optional) continue;
@@ -394,6 +398,7 @@ inline void open_review_for_installed(const mods::packages::View& v) {
     r.name = v.name;
     r.description = v.description;
     r.plan = plan_for_installed(v);
+    r.isolated_save_profile = v.isolated_save_profile;
     r.experimental = !unacknowledged_experimental(v.id).empty();
     for (const auto& s : setup_steps(v.id)) {
         if (s.step.optional || s.satisfied) continue;
@@ -903,6 +908,8 @@ inline void review_popup(Host& h) {
     ImGui::Spacing();
     // what it needs, all at once
     if (r.experimental) colored(kWarn, tr(kExperimentalShort));
+    if (h.android && r.isolated_save_profile)
+        colored(kWarn, "This mod uses separate saves. Android cannot import or export them yet. Uninstalling the app deletes them.");
     if (!r.source_game.empty()) {
         ImGui::SeparatorText(tr("Your GameCube game"));
         game_source_picker(h, r.source_game);
@@ -1010,7 +1017,9 @@ inline void row_line(const std::string& id, const std::string& name, const Row& 
     ImGui::TableNextColumn();
     bool on = r.switch_on;
     ImGui::BeginDisabled(!r.switch_enabled);
-    if (on_switch(("##on_" + id).c_str(), &on)) toggle(on);
+    if (id == "target-letterbox" && builtin) {
+        if (ImGui::SmallButton("Choose")) open_page(id, true);
+    } else if (on_switch(("##on_" + id).c_str(), &on)) toggle(on);
     ImGui::EndDisabled();
     // (this fork, #121) the controller's focus moved onto this row's switch or name this frame
     bool nav_here = ImGui::GetCurrentContext()->NavJustMovedToId == ImGui::GetItemID();
@@ -1052,6 +1061,8 @@ inline std::string unavailable_reason(const Host& h, const mods::catalogue::Entr
 inline bool on_controls_tab(std::string_view id) {
     return id == "mouse-camera" || id == "direct-camera" || id == "first-person";
 }
+// built-in switches drawn in a section of More instead of the built-in list
+inline bool in_more_section(std::string_view id) { return id == "classic-wind-waker"; }
 
 inline void builtin_list(Host& h) {
     if (h.builtin_code_mod_page) {  // (this fork, #121)
@@ -1064,7 +1075,7 @@ inline void builtin_list(Host& h) {
     if (!begin_list("builtin")) return;
     if (h.builtin_code_mods) h.builtin_code_mods();  // (this fork, #121) the code mods built into this game, first
     for (const auto& e : mods::manager::entries()) {
-        if (on_controls_tab(e.id)) continue;
+        if (on_controls_tab(e.id) || in_more_section(e.id)) continue;
         // the story system needs the Story Notebook package, which only the mod list provides
         if (e.id == "story-system" && !h.mod_downloads && !find_view(mods::packages::list(), mods::required::kStoryNotebook))
             continue;
@@ -1072,6 +1083,10 @@ inline void builtin_list(Host& h) {
         fx.builtin = true;
         fx.enabled = e.enabled();
         Row r = row(fx);
+        if (std::string_view(e.id) == "target-letterbox") {
+            constexpr const char* labels[] = {"On", "Off with enemies", "Always off"};
+            r.text = labels[mods::targeting_letterbox_mode()];
+        }
         std::string id = e.id;
         row_line(id, tr(e.name), r, e.restart_required ? tr("applies after a restart") : "", false, true,
                  [id, &h](bool on) {
@@ -1086,6 +1101,7 @@ inline void builtin_list(Host& h) {
 // Community: the installed packages (catalogue, file, graphics packs), then the catalogue's mods that aren't
 // downloaded yet. Every row has the same switch: switching on a mod that isn't downloaded yet downloads,
 // sets up and switches it on (after the review, when there is anything to decide or know).
+inline void player_model_row(const mods::packages::View& v, Row& r, std::string& note);  // (GameCube player models, below)
 inline void community_list(Host& h) {
     using namespace mods::packages;
     auto& s = state();
@@ -1111,7 +1127,7 @@ inline void community_list(Host& h) {
         }
         for (const auto& v : list) {
             const auto* e = catalogue_entry(snap, v.id);
-            bool update = e && newer(e->version, v.version);
+            bool update = e && newer(e->version, v.version) && unavailable_reason(h, *e).empty();
             Row r = row(facts(v, update));
             auto view = v;
             std::string note;
@@ -1120,6 +1136,7 @@ inline void community_list(Host& h) {
                 r.switch_reason = tr("Part of the story system: turn off the story system (Built-in) to turn it off.");
                 note = tr("Part of the story system");
             }
+            if (v.kind == "player-model") player_model_row(v, r, note);  // (chosen per save file on its page)
             const Host* host = &h;
             row_line(v.id, v.name, r, note, v.experimental, false, [view, host](bool on) { switch_package(view, on, host); });
         }
@@ -1300,12 +1317,87 @@ inline void remove_popup(Host& h) {
     if (accept || cancel) { s.remove_id.clear(); ImGui::CloseCurrentPopup(); }
     popup::end();
 }
+// ---------------------------------------------------------------- GameCube player models
+// (mods/player_model_packages.h): not switched on; each save file shows one of them or HD Link
+inline bool player_model_converted(const mods::packages::View& v) { return v.status == "Converted for HD Link"; }
+inline std::string player_model_files(const std::string& id) {
+    std::string f;
+    for (int i = 1; i <= 3; i++)
+        if (mods::packages::player_model(i) == id) f += (f.empty() ? "Save file " : ", ") + std::to_string(i);
+    return f;
+}
+inline void player_model_row(const mods::packages::View& v, Row& r, std::string& note) {
+    r.switch_on = v.enabled;
+    r.switch_enabled = false;
+    r.switch_reason.clear();
+    r.text = v.status;
+    r.status = player_model_converted(v) ? (v.enabled ? Status::On : Status::Off)
+               : v.status.rfind("Converting", 0) == 0 ? Status::Installing : Status::Error;
+    note = player_model_files(v.id);
+}
+inline void player_model_page(Host& h, const mods::packages::View& v) {
+    using namespace mods::packages;
+    auto& s = state();
+    ImGui::TextUnformatted(v.name.c_str());
+    const bool converting = v.status.rfind("Converting", 0) == 0, ready = player_model_converted(v);
+    colored(ready ? kGood : converting ? kAccent : kBad, v.status);
+    if (!v.description.empty()) text(v.description);
+    if (!v.reason.empty()) colored(kBad, "The conversion failed: " + v.reason);
+    ImGui::SeparatorText("Save files");
+    for (int f = 1; f <= 3; f++) {
+        const std::string now = player_model(f);
+        bool on = now == v.id;
+        ImGui::BeginDisabled(!ready);
+        const std::string label = "Save file " + std::to_string(f) + "##pm" + std::to_string(f);
+        if (on_switch(label.c_str(), &on)) {
+            std::string error;
+            if (!choose_player_model(f, on ? v.id : "", error)) s.error = error;
+        }
+        ImGui::EndDisabled();
+        if (!on) {
+            ImGui::SameLine();
+            std::string other = "HD Link";
+            if (!now.empty()) {
+                other = now;
+                for (const auto& o : list()) if (o.id == now) other = o.name;
+            }
+            muted(other);
+        }
+    }
+    muted("Each save file shows its own model or HD Link. It changes as soon as that file is played; a new game in a "
+          "file starts with HD Link.");
+    ImGui::Spacing();
+    if (!converting) {
+        if (button("Convert again##pm")) {
+            std::string error;
+            if (!convert_player_model(v.id, error)) s.error = error;
+        }
+        same_line_if_fits("Remove");
+        if (button("Remove##page")) { s.remove_id = v.id; s.remove_bytes = disk_use(v.id); s.remove_request = true; }
+    }
+    if (h.test) if (const char* t = getenv("WWHD_TEST_MOD_REMOVE"); t && v.id == t && !converting && s.remove_id.empty()) {
+        s.remove_id = v.id; s.remove_bytes = disk_use(v.id); s.remove_request = true;
+    }
+    if (ready && section("What was converted")) {
+        ImGui::Indent();
+        muted(player_model_report(v.id));
+        ImGui::Unindent();
+    }
+    if (section("Details")) {
+        ImGui::Indent();
+        if (!v.author.empty()) muted("By " + v.author);
+        muted(kind_words(v.kind));
+        muted("Converted on this device from the pack you imported; nothing is downloaded.");
+        ImGui::Unindent();
+    }
+}
 inline void package_page(Host& h, const mods::packages::View& v) {
     using namespace mods::packages;
+    if (v.kind == "player-model") { player_model_page(h, v); return; }
     auto& s = state();
     auto snap = s.loader.snapshot();
     const auto* entry = catalogue_entry(snap, v.id);
-    bool update = entry && newer(entry->version, v.version);
+    bool update = entry && newer(entry->version, v.version) && unavailable_reason(h, *entry).empty();
     PageFacts pf;
     pf.enabled = v.enabled;
     pf.active = v.active;
@@ -1330,6 +1422,8 @@ inline void package_page(Host& h, const mods::packages::View& v) {
     if (!r.switch_enabled && !r.switch_reason.empty()) muted(r.switch_reason);
     if (!v.description.empty()) text(v.description);
     if (v.experimental) colored(kWarn, tr(kExperimentalShort));
+    if (h.android && v.isolated_save_profile)
+        colored(kWarn, "Separate mod saves cannot be imported or exported on Android yet. Uninstalling the app deletes them.");
     if (!v.reason.empty() && v.reason != v.game_source_warning) colored(kBad, textf(tr("This mod has a problem: %s"), v.reason.c_str()));
     const bool flow_shown = flow_for(v.id);
     if (flow_shown) {
@@ -1387,9 +1481,13 @@ inline void builtin_page(Host& h, const mods::manager::Entry& e) {
     ImGui::TextUnformatted(tr(e.name));
     bool on = e.enabled();
     std::string id = e.id;
-    if (on_switch("##on_builtin", &on)) {
-        hostui::post([id, on] { mods::manager::set_enabled(id, on); });
-        if (id == "story-system" && on && !find_view(mods::packages::list(), mods::required::kStoryNotebook)) install_story_notebook(h);
+    if (id != "target-letterbox") {
+        if (on_switch("##on_builtin", &on)) {
+            hostui::post([id, on] { mods::manager::set_enabled(id, on); });
+            if (id == "story-system" && on && !find_view(mods::packages::list(), mods::required::kStoryNotebook)) install_story_notebook(h);
+        }
+        ImGui::SameLine();
+        colored(on ? kGood : kMuted, on ? "On" : "Off");
     }
     ImGui::SameLine();
     colored(on ? kGood : kMuted, on ? tr("On") : tr("Off"));
@@ -1478,10 +1576,10 @@ inline void install_picked(Host& h) {
         if (installed) {
             s.error.clear();
             for (const auto& v : list()) if (v.id == id) {
-                s.message = v.name + " was installed.";
+                s.message = v.name + (v.kind == "player-model" ? " was installed and is being converted for HD Link." : " was installed.");
                 go_area(kCommunity);
                 open_page(id, false);
-                if (v.compatible) {  // straight on to switching it on: the review asks what it needs
+                if (v.compatible && v.kind != "player-model") {  // straight on to switching it on: the review asks what it needs
                     if (needs_review(v)) open_review_for_installed(v);
                 }
             }
@@ -1531,6 +1629,8 @@ inline void more(Host& h) {
         // Android's chooser has no folders (SDL answers a folder request with nothing)
         if (h.android) muted("A mod package (.wwhdmod or ZIP) or a replacement .pack file.");
         else muted("A mod package (.wwhdmod or ZIP), a mod folder, or a replacement .pack file.");
+        muted("A GameCube player model pack you have (a ZIP or folder with a Link.arc) is converted for HD Link; then "
+              "choose it for a save file on its page.");
         auto pick = [&h](bool folder) {
             if (!h.choose_mod_source) return;
             h.choose_mod_source(folder, [](std::string path) {
@@ -1560,6 +1660,9 @@ inline void more(Host& h) {
         if (ImGui::Checkbox("Use code mods##code_mods_switch", &code)) mods::code::request(code);
         muted((std::string("Code mods need the game code rebuilt with mod support (") + mods::code::rebuild_duration() +
                ") and a restart. Installing a code mod turns this on by itself.").c_str());
+        // e.g. the decomp version built before code-mod support was switched on (mods::code::startup)
+        if (const auto code_status = mods::code::status(); !code_status.building && !code_status.error.empty())
+            muted(code_status.error.c_str());
         ImGui::Unindent();
     }
     if (section(tr("Save backups"))) {
@@ -1596,6 +1699,17 @@ inline void more(Host& h) {
         if (snap.failed && !snap.error.empty()) muted("Last check: " + snap.error);
         ImGui::Unindent();
     }
+    if (section(tr("Speedrun"))) {
+        ImGui::Indent();
+        // a built-in mod (mods/manager.cpp: saved, in profiles, off with "Switch all mods off"), shown only here
+        if (const auto* e = mods::manager::find("classic-wind-waker")) {
+            bool on = e->enabled();
+            if (ImGui::Checkbox(e->name, &on)) hostui::post([on] { mods::manager::set_enabled("classic-wind-waker", on); });
+            muted(e->description);
+            if (const char* o = getenv(e->startup_env)) muted(std::string(e->startup_env) + "=" + o + " overrides the saved choice at startup.");
+        }
+        ImGui::Unindent();
+    }
     if (h.cheats && section(tr("Cheats"))) {
         ImGui::Indent();
         h.cheats();
@@ -1625,10 +1739,11 @@ inline void apply_test_view(Host& h) {
     static bool done = false;
     if (done || !h.test) return;
     done = true;
-    const char* v = getenv("WWHD_TEST_MODS_VIEW");  // mods | more | page:<id>
+    const char* v = getenv("WWHD_TEST_MODS_VIEW");  // mods | more | more:<section> | page:<id>
     if (!v) return;
     std::string view = v;
     if (view == "more") go_area(kMore);
+    else if (view.starts_with("more:")) { go_area(kMore); g_open_section = view.substr(5); }
     else if (view == "community") go_area(kCommunity);
     else if (view.starts_with("page:")) {
         bool builtin = mods::manager::find(view.substr(5)) != nullptr;
@@ -1640,6 +1755,8 @@ inline void test_switches(Host& h) {
     if (!h.test) return;
     static const char* enable = getenv("WWHD_TEST_MOD_ENABLE");
     static const char* disable = getenv("WWHD_TEST_MOD_DISABLE");
+    // WWHD_TEST_PLAYER_MODEL_CHOOSE=<file>:<id>: that save file shows the player model once it is converted
+    static const char* choose = getenv("WWHD_TEST_PLAYER_MODEL_CHOOSE");
     for (const auto& v : mods::packages::list()) {
         if (enable && v.id == enable) {
             // with WWHD_TEST_GAME_SOURCES the test sets the GameCube game the review would ask for
@@ -1653,6 +1770,13 @@ inline void test_switches(Host& h) {
             if (!v.enabled) switch_package(v, true);
         }
         if (disable && v.id == disable) { disable = nullptr; switch_package(v, false); }
+        if (choose && v.kind == "player-model" && player_model_converted(v) && v.id == std::string(choose).substr(std::string(choose).find(':') + 1)) {
+            std::string error;
+            const int file = atoi(choose);
+            choose = nullptr;
+            const bool ok = mods::packages::choose_player_model(file, v.id, error);
+            fprintf(stderr, "[player model test] save file %d: %s %s\n", file, v.id.c_str(), ok ? "chosen" : error.c_str());
+        }
         if (state().job.flow.phase == Phase::Done && state().job.flow.id == v.id && v.enabled) {
             static std::string reported;
             if (reported != v.id) { reported = v.id; fprintf(stderr, "[setup test] ready %s\n", v.id.c_str()); }

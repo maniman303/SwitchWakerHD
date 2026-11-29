@@ -1,8 +1,13 @@
 #include "manager.h"
 #include "packages.h"
 #include "mods.h"
+#include "camera_mouse.h"
 #include "climb.h"
+#include "mouse_wheel.h"
+#include "game_progress_host.h"
+#include "achievements_host.h"
 #include "../overlay/hostui.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cmath>
 #include <string>
@@ -11,7 +16,7 @@ namespace mods::manager {
 namespace {
 const Entry catalogue[] = {
     {"target-letterbox", "Letterbox while targeting", "Camera",
-     "Show letterbox bars during normal targeting; cutscenes and special cameras keep their original bars.",
+     "Choose whether bars remain during enemy lock-on and free targeting. Cutscenes and special cameras keep their original bars.",
      "WWHD_TARGET_LETTERBOX", letterbox_while_targeting, set_letterbox_while_targeting, false, true},
     {"direct-camera", "Direct right-stick camera", "Camera",
      "Turn the camera immediately with the right stick, without the original easing.",
@@ -21,8 +26,11 @@ const Entry catalogue[] = {
      "Lock-on, ongoing first-person aim and other projectile pitch stay native. New item coverage needs gameplay validation.",
      "WWHD_MOD_CAMERA_DIRECTED_ITEMS", camera_directed_items, set_camera_directed_items},
     {"mouse-camera", "Mouse camera", "Camera",
-     "Click the game picture to capture the mouse. Move it to look around on foot or while sailing, or to aim the boat cannon; Esc releases it.",
+     "Click the game picture to capture the mouse. Move it to look around on foot or while sailing, to look and aim in first person "
+     "(R3 look, bow, hookshot, boomerang, grappling hook, telescope, Picto Box) as in a PC shooter, or to aim the boat cannon; "
+     "Esc releases it.",
      "WWHD_MOD_MOUSE_CAMERA", mouse_camera, set_mouse_camera},
+    // the Mouse wheel choice's First person (issue #696, mouse_wheel.h): Controls shows the choice, not this switch
     {"first-person", "First-person shortcut", "Camera",
      "Enter first person with R3 or the mouse wheel.",
      "WWHD_MOD_FIRST_PERSON", first_person_wheel, set_first_person_wheel},
@@ -39,7 +47,9 @@ const Entry catalogue[] = {
      "Outside enemy lock, native aiming is unchanged.",
      "WWHD_MOD_QUICK_USE", quick_use, set_quick_use},
     {"quick-doors", "Quick doors", "Gameplay",
-     "Run door-opening and closing events at four times their normal speed.",
+     "Faster: door-opening and closing events run at four times their normal speed. Walk through: dungeon "
+     "shutters and house doors open as Link walks up and he walks through without the door scene (or opens them "
+     "with A); locked and boss doors keep their scene, sped up.",
      "WWHD_MOD_QUICK_DOORS", quick_doors, set_quick_doors},
     {"move-speed", "Run/swim speed", "Gameplay",
      "Boost Link's running and swimming speed, separate multipliers, held or toggled, with a stamina "
@@ -67,6 +77,10 @@ const Entry catalogue[] = {
      "Jump from standing or running with a button (default L), optionally once more in the air. "
      "Can also turn off the automatic jumps off ledges.",
      "WWHD_MOD_JUMP", jump_anywhere, set_jump_anywhere},
+    {"leaf-rise", "Deku Leaf: wave to rise", "Gameplay",
+     "While Link glides on the Deku Leaf, each wave of the leaf (its button again) lifts him a little. Holding "
+     "the button waves on. The height of a wave is a choice; the leaf still uses magic as usual.",
+     "WWHD_MOD_LEAF_RISE", leaf_rise, set_leaf_rise},
     {"fast-forward", "Fast forward cutscenes and dialogue", "Gameplay",
      "Hold the selected button during events to play faster. Choices still wait for input.",
      "WWHD_MOD_FAST_FORWARD", fast_forward, set_fast_forward},
@@ -74,12 +88,42 @@ const Entry catalogue[] = {
      "Letters, quests, the story notebook and mod charts. It comes with the Story Notebook package, which the "
      "mod manager downloads from the mod catalogue and keeps installed while this is on.",
      "WWHD_STORY_SYSTEM", story_system, set_story_system, true},
+    {"game-progress", "Game progress", "Game",
+     "How far your save file is: a percent and a checklist of what you have collected and what is still missing, and a "
+     "map of where each thing is found. On the item menu's settings page (Game tab); optionally the percent on screen.",
+     "WWHD_MOD_GAME_PROGRESS", game_progress::enabled, game_progress::set_enabled},
+    {"achievements", "Achievements", "Game",
+     "99 goals, from the story to the Savage Labyrinth, read from your save data and earned for good, for all save games "
+     "and for each one, with a pop-up of Link holding each one up. Cheats pause them unless Earn with cheats is on.",
+     "WWHD_MOD_ACHIEVEMENTS", achievements::enabled, achievements::set_enabled},
     {"fast-scenes", "Fast scene changes", "Gameplay",
      "Speed up fades and scene transitions while keeping ordinary gameplay at normal speed.",
      "WWHD_MOD_FAST_SCENES", fast_scenes, set_fast_scenes},
+    {"instant-text", "Instant text", "Gameplay",
+     "Message boxes show their whole text at once instead of letter by letter. A box still waits for A "
+     "before the next one.",
+     "WWHD_MOD_INSTANT_TEXT", instant_text, set_instant_text},
+    {"no-text-pauses", "No pauses in texts", "Gameplay",
+     "Leaves out the short pauses written into some texts, so the rest of the line follows at once.",
+     "WWHD_MOD_NO_TEXT_PAUSES", no_text_pauses, set_no_text_pauses},
+    {"fix-game-bugs", "Fix original game bugs", "Game",
+     "Fixes bugs that are in the original game, such as the pause menu losing its selection cursor after a door "
+     "when the map's chart was zoomed in. Off, the game behaves exactly as the original.",
+     "WWHD_MOD_FIX_GAME_BUGS", fix_game_bugs, set_fix_game_bugs, false, true},
+    // shown in Mods > More > Speedrun (overlay/mods_tab.h), not in the built-in list
+    {"classic-wind-waker", "Classic Wind Waker (dive and storage)", "Speedrun",
+     "Brings back the original GameCube Wind Waker behaviour that speedrun tricks use: the dive out of a ledge climb "
+     "and dry storage. HD normally cancels the Wind Waker as soon as Link starts to fall, and puts him back into his "
+     "waiting state when it ends. Takes effect at once.",
+     "WWHD_MOD_CLASSIC_TACT", classic_wind_waker, set_classic_wind_waker},
 };
 std::string key(const Entry& entry) { return std::string("mod.")+entry.id+".enabled"; }
 bool player_preferences() { return !std::getenv("WWHD_NO_HOST_INPUT"); }
+constexpr const char* kMouseWheelKey = "mod.mouse-wheel";  // mouse_wheel::Mode (issue #696)
+void save_mouse_wheel() {
+    if (player_preferences() && !std::getenv("WWHD_MOUSE_WHEEL"))
+        hostui::set(kMouseWheelKey, std::to_string(mouse_wheel_mode()).c_str());
+}
 const NumberOption traversal_catalogue[] = {
     {"mod.ladder-speed.factor", "ladder-speed.factor", "WWHD_MOD_LADDER_FACTOR", ladder_speed_factor, set_ladder_speed_factor},
     {"mod.sidle-speed.factor", "sidle-speed.factor", "WWHD_MOD_SIDLE_FACTOR", sidle_speed_factor, set_sidle_speed_factor},
@@ -112,10 +156,27 @@ void load_saved() {
     if (!player_preferences()) return;
     for (const auto& entry : catalogue) {
         // An explicitly supplied zero also overrides a saved enabled preference.
-        if (std::getenv(entry.startup_env)) continue;
+        if (std::getenv(entry.startup_env) || (std::string_view(entry.id) == "target-letterbox" && std::getenv("WWHD_TARGET_LETTERBOX_MODE")) ||
+            (std::string_view(entry.id) == "first-person" && std::getenv("WWHD_MOUSE_WHEEL")))
+            continue;
         std::string value;
         if (hostui::get(key(entry).c_str(), value) && (value == "0" || value == "1"))
             if (entry.enabled() != (value == "1")) entry.apply(value == "1");
+    }
+    // Mouse wheel (issue #696): the choice, once saved; before that the old switch above gave First person (on) or
+    // Bindings (off, the default)
+    if (!std::getenv("WWHD_MOUSE_WHEEL") && !std::getenv("WWHD_MOD_FIRST_PERSON")) {
+        std::string v;
+        if (hostui::get(kMouseWheelKey, v) && v.size() == 1 && v[0] >= '0' && v[0] < '0' + mouse_wheel::kModeCount)
+            set_mouse_wheel_mode(v[0] - '0');
+    }
+    // Test aid for the settings round trip (a run that saves player preferences): WWHD_TEST_BUILTIN_SET=<id>=<0|1>
+    // switches one built-in mod as its switch in the Settings window does, saved for the next start.
+    if (const char* t = std::getenv("WWHD_TEST_BUILTIN_SET")) {
+        const std::string_view v = t;
+        const size_t eq = v.rfind('=');
+        if (eq != std::string_view::npos && (v.substr(eq + 1) == "0" || v.substr(eq + 1) == "1"))
+            set_enabled(v.substr(0, eq), v.substr(eq + 1) == "1");
     }
     auto number = [](const char* key, const char* env, float lo, float hi, void (*apply)(float)) {
         if (std::getenv(env)) return;
@@ -143,7 +204,35 @@ void load_saved() {
         std::string v;
         if (hostui::get("mod.fast-forward.mute", v) && (v == "0" || v == "1")) set_fast_forward_mute(v == "1");
     }
+    if (!std::getenv("WWHD_TARGET_LETTERBOX") && !std::getenv("WWHD_TARGET_LETTERBOX_MODE") &&
+        !letterbox_while_targeting())
+        number("mod.target-letterbox.mode", "WWHD_TARGET_LETTERBOX_MODE", 1.f, 2.f,
+               [](float value) { if (std::floor(value) == value) set_targeting_letterbox_mode(int(value)); });
     number("mod.lock-on.range", "WWHD_MOD_LOCK_ON_RANGE", 1.f, 3.f, set_lock_on_range);
+    number("mod.leaf-rise.height", "WWHD_MOD_LEAF_HEIGHT", 25.f, 400.f, set_leaf_rise_height);
+    if (!std::getenv("WWHD_MOD_PROGRESS_ON_SCREEN")) {
+        std::string v;
+        if (hostui::get("mod.game-progress.on-screen", v) && (v == "0" || v == "1")) game_progress::set_on_screen(v == "1");
+    }
+    {  // Achievements' options (overlay.cpp writes them)
+        achievements::Settings a = achievements::settings();
+        auto flag = [](const char* key, bool& out) {
+            std::string v;
+            if (hostui::get(key, v) && (v == "0" || v == "1")) out = v == "1";
+        };
+        flag("mod.achievements.popup", a.popup);
+        flag("mod.achievements.link", a.link);
+        flag("mod.achievements.jingle", a.jingle);
+        flag("mod.achievements.each-file", a.each_file);
+        flag("mod.achievements.with-cheats", a.with_cheats);
+        std::string v;
+        if (hostui::get("mod.achievements.volume", v) && !v.empty()) {
+            char* end = nullptr;
+            const float f = std::strtof(v.c_str(), &end);
+            if (end != v.c_str() && *end == '\0' && f >= 0 && f <= 1) a.volume = f;
+        }
+        achievements::set_settings(a);
+    }
     if (!std::getenv("WWHD_MOD_LOCK_ON_CYCLING")) {
         std::string v;
         if (hostui::get("mod.lock-on.cycling", v) && (v == "0" || v == "1"))
@@ -194,12 +283,21 @@ void load_saved() {
         auto value = std::strtoul(button.c_str(), &end, 10);
         if (end != button.c_str() && *end == '\0' && value <= UINT32_MAX) set_move_speed_button(uint32_t(value));
     }
-    number("mod.mouse-camera.sensitivity", "WWHD_MOD_MOUSE_SENS", .08f, .3f, set_mouse_sensitivity);
+    number("mod.mouse-camera.sensitivity", "WWHD_MOD_MOUSE_SENS", camera_mouse::kSensitivityMin, camera_mouse::kSensitivityMax,
+           set_mouse_sensitivity);
+    number("mod.mouse-camera.first-person", "WWHD_MOD_MOUSE_FP", camera_mouse::kFirstPersonMin, camera_mouse::kFirstPersonMax,
+           set_mouse_first_person_scale);
     auto flag = [](const char* key, const char* env, void (*apply)(bool)) {
         std::string v;
         if (!std::getenv(env) && hostui::get(key, v) && (v == "0" || v == "1")) apply(v == "1");
     };
     flag("mod.jump-anywhere.double", "WWHD_MOD_JUMP_DOUBLE", set_double_jump);
+    if (!std::getenv("WWHD_MOD_DOOR_MODE")) {
+        std::string v;
+        if (hostui::get("mod.quick-doors.mode", v) && (v == "faster" || v == "walk"))
+            set_door_mode(v == "walk" ? kDoorWalk : kDoorFaster);
+    }
+    flag("mod.quick-doors.by-a", "WWHD_MOD_WALK_DOORS_A", set_walk_doors_by_a);
     flag("mod.jump-anywhere.no-auto", "WWHD_MOD_JUMP_NO_AUTO", set_no_auto_jump);
     std::string jump;
     if (!std::getenv("WWHD_MOD_JUMP_BUTTON") && hostui::get("mod.jump-anywhere.button", jump)) {
@@ -211,9 +309,24 @@ void load_saved() {
 bool set_enabled(std::string_view id, bool on) {
     const auto* entry = find(id);
     if (!entry) return false;
+    std::string error;
+    if (entry->enabled() != on && !packages::builtin_change_allowed(std::string(id), on, error))
+        return false;
     if (entry->enabled() != on) entry->apply(on);
     if (player_preferences()) hostui::set(key(*entry).c_str(), on ? "1" : "0");
     packages::remember_builtin(std::string(id), on);
+    if (id == "first-person") save_mouse_wheel();  // the choice follows the switch
+    return true;
+}
+bool set_mouse_wheel(int mode) {
+    mode = std::clamp(mode, 0, mouse_wheel::kModeCount - 1);
+    const bool fp = mode == mouse_wheel::kFirstPerson;
+    std::string error;
+    if (first_person_wheel() != fp && !packages::builtin_change_allowed("first-person", fp, error)) return false;
+    set_mouse_wheel_mode(mode);
+    if (player_preferences()) hostui::set("mod.first-person.enabled", fp ? "1" : "0");
+    packages::remember_builtin("first-person", fp);
+    save_mouse_wheel();
     return true;
 }
 void disable_all() {

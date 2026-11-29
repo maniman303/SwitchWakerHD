@@ -29,7 +29,7 @@ draws B). By position keeps the authored positions (roll right, sword bottom), b
 bottom, B right, X left and Y top, and a custom set such as Xbox X for the sword puts the sword on
 the left.
 
-Face-action words use the mapped button's Xbox or PlayStation prompt colour across all layouts, independently of **Coloured face buttons**. With **Coloured face button text** off, they keep the game's own text colours (white). Original prompts always keep the game's text colours, so the setting changes nothing there. Custom bindings must use four distinct host face buttons; duplicate bindings or non-face inputs fall back to the complete original icon set because they cannot describe a four-button controller picture.
+Face-action words use the mapped button's Xbox or PlayStation prompt colour across all layouts, also with **Face button colours** off; with *GameCube* the Xbox look's words take the GameCube palette too (`PromptStyle::gamecube_colours`, #584). With **Coloured face button text** off, they keep the game's own text colours (white). Original prompts always keep the game's text colours, so the setting changes nothing there. Custom bindings must use four distinct host face buttons; duplicate bindings or non-face inputs fall back to the complete original icon set because they cannot describe a four-button controller picture. A face button taken by **Jump anywhere**, the moon jump or **Slow walk** is not such a case: the game action there moves off the faces and the virtual action holds its button, so the prompts keep the complete look (style, colours, letters and by-label placement) they had before that remap. The moved action's prompt still sits on that face button, which now carries the virtual input; a truthful prompt for it would need a shoulder or d-pad glyph this path cannot draw, so that is deliberate. Only one game action can be put back: two off-face actions (each virtual action on a face button of its own, or one of them rebound to another face button) fall back to the complete original icon set.
 
 The item menu's OK/Back pair keeps the mapped buttons' relative directions while fitting the original menu area: unused vertical rows are removed, and a pair without the rightmost button shifts one position right. The top/bottom pair retains one-third of its empty middle row to give the labels more clearance. The pair stays compact throughout its exit animation; the separate gameplay guide retains the full diamond spacing.
 
@@ -49,7 +49,7 @@ In the settings overlay's **Controls** tab (and the Controls window on macOS), s
 |---|---|---|
 | **Button prompts** | Automatic, Original, Xbox, PlayStation, GameCube | Automatic: follows the connected pad; By label retains its Xbox fallback |
 | **Shoulder names** | Automatic, L / R / ZL / ZR, L1 / R1 / L2 / R2, LB / RB / LT / RT | Automatic: follows the button prompts |
-| **Coloured face buttons** | on, off | on; affects button icons only, leaving mapped action-text colours enabled |
+| **Face button colours** | Off, Xbox, GameCube | Xbox; GameCube: the Xbox letters and layout in the GameCube look's palette (green A, red B, grey X and Y), icons and action text; the PlayStation shapes keep their own colours; Off affects button icons only, leaving mapped action-text colours enabled |
 | **Coloured face button text** | on, off | on; off keeps the game's own text colours (white); no effect with Original prompts |
 
 A fixed **Shoulder names** choice applies with any face-buttons setting. Automatic shoulder
@@ -138,7 +138,8 @@ and shoulder marking, colour restoration, live switches, the untouched-until-use
 HUD positions including 21:9, font fallback, every option, the PlayStation shapes, CommandA sibling letters for all
 four faces in coloured/plain PS and Xbox/Original looks, and special A);
 `runtime/tools/input_map_test.cpp` covers the option resolution and the `controls.json` keys
-(`button_prompts`, `shoulder_names`, `button_colours`). The EU build maps these hooks. After a change to the
+(`button_prompts`, `shoulder_names`, `face_colours`: `"off"` / `"gamecube"`, written when not Xbox; the
+older `button_colours` bool still reads as Xbox (true) or Off (false), and Off also writes it for older builds). The EU build maps these hooks. After a change to the
 hook list, regenerate the game code (setup does this on update).
 ## SDL adapter coverage
 
@@ -152,12 +153,12 @@ never globally normalized or rewritten to fix an adapter.
 | --- | --- | --- |
 | Nintendo WUP-028, 057e:0337 | SDL HIDAPI: physical A/B/X/Y, right shoulder Z, trigger axes, misc3/misc4 clicks | Synthetic SDL raw-button fixture; no hardware |
 | Mayflash Wii U mode / compatible adapter presenting 057e:0337 | Same HIDAPI protocol if recognized by SDL | Database/driver only; no hardware |
-| PC-mode compatible adapters 0079:1843/1844/1846 | SDL's DragonRise/EVORETRO IDs and per-platform database; GameCube type or legacy PC face table | Detection/table unit tests; no hardware or PC-mode raw fixture |
+| PC-mode compatible adapters 0079:1843/1844/1846 | SDL's DragonRise/EVORETRO IDs and per-platform database; GameCube type or legacy PC face table. Native macOS host (#556): read through IOKit from the raw reports in SDL's HIDAPI PC-mode layout (`platform/gc_adapter_hid.cpp`), legacy ABXY table (`gamecube-apple`), GameController's copy left out | Detection/table unit tests; raw report fixtures for both firmware report formats (`gc_adapter_hid_test`); no hardware |
 | Cyber Gadget 0926:8888, HuiJia 1a34:f705, Austgame 05e3:0681 | SDL classification/database | Detection/table only; no hardware |
 | Nintendo Switch Online GameCube 057e:2073 | SDL Switch 2 HIDAPI and GameCube classification; axes and click convention | Driver only; no hardware |
 | PowerA 20d6:a711 / PDP 0e6f:0185 | SDL identifies GameCube-style controllers | Database only; no hardware |
 | 8BitDo / other receiver in Xbox or Switch mode | USB identity describes the receiver/emulated pad, not the attached GameCube pad | Manual selection only unless SDL explicitly reports GameCube type; no hardware |
-| Native macOS GameController host | No SDL VID/PID API here: explicit GameCube product category/vendor name; framework A/B/X/Y retain their letter identities; preset uses its ABXY table | Native UI/pure tests; no hardware; adapters not exposed by GameController require an SDL-host build |
+| Native macOS GameController host | No SDL VID/PID API here: explicit GameCube product category/vendor name; framework A/B/X/Y retain their letter identities; preset uses its ABXY table | Native UI/pure tests; no hardware; adapters not exposed by GameController require an SDL-host build, except the PC-mode adapters above (IOKit) |
 
 Sources inspected: SDL **release-3.4.10**
 [GameCube HIDAPI](https://github.com/libsdl-org/SDL/blob/release-3.4.10/src/joystick/hidapi/SDL_hidapi_gamecube.c),

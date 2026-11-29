@@ -60,7 +60,14 @@ std::atomic<float> g_bloom{[] {
 // horizon haze (the sky's haze band): 1 = the original game, 0 = removed; WWHD_HORIZON_HAZE, or the
 // research name WWHD_SKY_HAZE (the amount removed, 0..1)
 std::atomic<float> g_haze{sky::haze_from_env(std::getenv("WWHD_HORIZON_HAZE"), std::getenv("WWHD_SKY_HAZE"))};
+// tall grass draw distance from the camera (0 = the original game, every patch drawn); WWHD_GRASS_DISTANCE
+std::atomic<int> g_grass{[] {
+    const char* e = std::getenv("WWHD_GRASS_DISTANCE");
+    return e ? std::clamp(std::atoi(e), 0, 100000) : 0;
+}()};
 }  // namespace
+int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
+void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;
@@ -85,6 +92,34 @@ std::atomic<bool> g_full_light{[] {
 }()};
 bool full_light() { return g_full_light.load(std::memory_order_relaxed); }
 void set_full_light(bool on) { g_full_light.store(on, std::memory_order_relaxed); }
+// Sharper text: on by default; a saved choice or WWHD_SHARP_TEXT wins (gfx/sharp_text.h)
+std::atomic<bool> g_sharp_text{[] {
+    const char* e = std::getenv("WWHD_SHARP_TEXT");
+    return e ? std::strcmp(e, "0") != 0 : true;
+}()};
+bool sharp_text() { return g_sharp_text.load(std::memory_order_relaxed); }
+void set_sharp_text(bool on) { g_sharp_text.store(on, std::memory_order_relaxed); }
+std::atomic<bool> g_shadow_edges{[] {
+    const char* e = std::getenv("WWHD_SHADOW_EDGES");
+    return e && std::strcmp(e, "0") != 0;  // original by default
+}()};
+bool shadow_edges() { return g_shadow_edges.load(std::memory_order_relaxed); }
+void set_shadow_edges(bool on) { g_shadow_edges.store(on, std::memory_order_relaxed); }
+std::atomic<bool> g_shadow_rims{[] {
+    const char* e = std::getenv("WWHD_SHADOW_RIMS");
+    return !e || std::strcmp(e, "0") != 0;
+}()};
+bool shadow_rims() { return g_shadow_rims.load(std::memory_order_relaxed); }
+void set_shadow_rims(bool on) { g_shadow_rims.store(on, std::memory_order_relaxed); }
+float shadow_rims_weight() {
+    // WWHD_SHADOW_RIMS_WEIGHT (0 to 1) tries other weights
+    static const float weight = [] {
+        const char* e = std::getenv("WWHD_SHADOW_RIMS_WEIGHT");
+        const float v = e ? float(std::atof(e)) : 0.75f;
+        return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.75f;
+    }();
+    return shadow_edges() && shadow_rims() ? weight : 0.0f;
+}
 void set_cloud_shadows(bool on) { g_cloud_shadows.store(on, std::memory_order_relaxed); }
 float horizon_haze() { return g_haze.load(std::memory_order_relaxed); }
 void set_horizon_haze(float v) {
@@ -108,6 +143,16 @@ void scale_bloom_uniforms(void* remapped, size_t size) {
 }
 
 const Backend* g_backend = nullptr;
+
+bool fxaa_over_hud() {
+    static const bool on = [] {
+        const char* e = std::getenv("WWHD_FXAA_HUD");
+        const bool v = e && *e && std::atoi(e) != 0;
+        if (v) LOG("[gfx] WWHD_FXAA_HUD=1: FXAA smooths the whole picture, the HUD too");
+        return v;
+    }();
+    return on;
+}
 
 // ---------------------------------------------------------------- platform backend (renderer_ext.h)
 namespace ext {
@@ -172,7 +217,12 @@ const Backend* backend_for(Api a) {
 
 Api default_api() {
     if (const ext::PlatformBackend* p = ext::registered(); p && p->make_default) return Api::Platform;
-#ifdef WWHD_HAS_METAL
+#if defined(WWHD_HAS_METAL) && defined(WWHD_DECOMP) && defined(WWHD_HAS_VULKAN)
+    // the decomp version on the Mac (docs/decomp-build.md, user decision 2026-11-16): Vulkan (MoltenVK) by default, so
+    // fast mode's native draw packets (Vulkan only) are used; the normal build keeps Metal. A saved Graphics > Renderer
+    // choice, --renderer and WWHD_RENDERER_RUNTIME still win, and a Vulkan start-up failure falls back to Metal
+    return Api::Vulkan;
+#elif defined(WWHD_HAS_METAL)
     return Api::Metal;
 #else
     return Api::Vulkan;
@@ -302,12 +352,14 @@ void init() {
                 gfxvk::drivers::request_install(true);
                 for (;;) SDL_Delay(1000);  // WwhdActivity ends the app once the driver is installed
             }
+            log_flush();
             fflush(stderr);
             _Exit(1);
         }
 #endif
         if (!hidden || !*hidden || !strcmp(hidden, "0"))
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Wind Waker HD", text.c_str(), nullptr);
+        log_flush();
         fflush(stderr);
         _Exit(1);
 #else

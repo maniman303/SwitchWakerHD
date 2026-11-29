@@ -11,6 +11,10 @@ import sys
 import tempfile
 import unittest
 
+from unittest import mock
+
+import decomp_android
+import ondevice_setup
 from ondevice_setup import run, process_resources
 from setup_adapter import Adapter, digest
 
@@ -32,7 +36,8 @@ class SetupJobTests(unittest.TestCase):
             destination = "sdk/include" if name == "runtime/include" else name
             shutil.copytree(ROOT / name, self.package / destination)
         (self.package / "tools/installer").mkdir()
-        for sibling in ("setup.py", "code_mods.py", "decomp_setup.py", "shader_prebuild.py"):
+        for sibling in ("setup.py", "code_mods.py", "decomp_setup.py", "decomp_platform.py", "build_cache.py",
+                        "shader_prebuild.py"):
             shutil.copyfile(ROOT / "tools/installer" / sibling, self.package / "tools/installer" / sibling)
         shutil.copyfile(ROOT / "tools/rpx.py", self.package / "tools/rpx.py")
         link = (["-shared", "-Wl,-all_load", "{gamecode}", "-o", "{out}"] if sys.platform == "darwin" else
@@ -176,6 +181,154 @@ class SetupJobTests(unittest.TestCase):
         self.configuration.write_text(json.dumps({**self.value, "code_mods": "yes"}))
         with self.assertRaisesRegex(ValueError, "true or false"):
             run(self.configuration, self.package, self.native, adapter)
+
+    def test_randomized_game_is_translated_from_its_own_files(self):
+        """job "randomize": the in-app randomizer makes the seed first; its files are translated, the game stays"""
+        seen = []
+        overlay = self.job / "seed/out"
+
+        def adapter(*args):
+            value = self.adapter(*args)
+            translate = value.translate
+
+            def randomize(game, randomize, native_run):
+                seen.append(("randomize", Path(game), randomize["exe"]))
+                return overlay, {"id": "0123456789abcdef", "hash": "Kane Ankle", "permalink": "P"}
+            value.randomize = randomize
+
+            def recorded(game, hooks=False):
+                seen.append(("translate", Path(game)))
+                return translate(self.game)  # (the synthetic harness stands in for the seed's code)
+            value.translate = recorded
+            return value
+        self.configuration.write_text(json.dumps({**self.value, "randomize": {"exe": "x", "data": "d", "storage": "s"}}))
+        result = run(self.configuration, self.package, self.native, adapter)
+        self.assertEqual(seen, [("randomize", self.game, "x"), ("translate", overlay)])
+        self.assertEqual(result["game"], str(self.game))  # the installed game; the seed's files go over it
+        self.assertEqual(result["randomizer"], {"files": str(overlay), "seed": "0123456789abcdef",
+                                                "hash": "Kane Ankle", "permalink": "P"})
+
+    def test_installed_game_input_only_for_a_randomized_game_inside_storage(self):
+        def adapter(*args):
+            value = self.adapter(*args)
+            value.randomize = lambda game, randomize, native_run: (game, {"id": "0123456789abcdef"})
+            return value
+        installed = {**self.value, "input": {"kind": "installed", "path": str(self.game)}}
+        self.configuration.write_text(json.dumps(installed))
+        with self.assertRaisesRegex(ValueError, "Only a randomized game"):
+            run(self.configuration, self.package, self.native, adapter)
+        self.configuration.write_text(json.dumps({**installed, "randomize": {"exe": "x", "data": "d", "storage": str(self.root / "other")}}))
+        with self.assertRaisesRegex(ValueError, "outside setup storage"):
+            run(self.configuration, self.package, self.native, adapter)
+        self.configuration.write_text(json.dumps({**installed, "randomize": {"exe": "x", "data": "d", "storage": str(self.root)}}))
+        result = run(self.configuration, self.package, self.native, adapter)
+        self.assertEqual(result["game"], str(self.game))
+        self.assertEqual(result["randomizer"]["seed"], "0123456789abcdef")
+
+    def test_adapter_runs_the_randomizer_through_the_native_bridge(self):
+        sys.path.insert(0, str(ROOT / "tools/installer"))
+        import randomizer_seeds
+        adapter = self.adapter(self.package, self.root / "checkpoints", "fixture-v1")
+        commands = []
+
+        def native(command, env=None, cancel=lambda: False):
+            commands.append(command)
+            return 0, b'[rando] Randomizing...\n{"ok": true, "permalink": "P"}\n'
+
+        def make(setup, ctx, say, **k):
+            self.assertEqual(randomizer_seeds.call(setup, "w", "permalink")["permalink"], "P")
+            self.assertEqual(ctx.data_dir, str((self.root / "storage").resolve()))
+            return {"id": "fedcba9876543210"}
+        original = randomizer_seeds.make
+        randomizer_seeds.make = make
+        try:
+            out, entry = adapter.randomize(self.game, {"exe": "/apk/libwwhd-rando-driver.so", "data": "/data/rando",
+                                                       "storage": str(self.root / "storage")}, native)
+        finally:
+            randomizer_seeds.make, randomizer_seeds.RUNNER, randomizer_seeds.TOOL = original, None, None
+        self.assertEqual(commands, [["/apk/libwwhd-rando-driver.so", "--data", "/data/rando", "--work", "w", "permalink"]])
+        self.assertEqual(out, (self.root / "storage").resolve() / "randomizer/seeds/fedcba9876543210/out")
+        self.assertEqual(entry["id"], "fedcba9876543210")
+
+    def seed_import_job(self):
+        """an official randomizer output folder copied privately (input/game) and the installed game in storage"""
+        storage = self.root / "storage"
+        installed = storage / "game"
+        shutil.copytree(self.game, installed)
+        for name in ("code/app.xml", "meta/meta.xml"):
+            (self.game / name).write_text("<menu><title_id>0005000010143599</title_id></menu>")
+        return storage, installed, {**self.value, "input": {**self.value["input"], "seed_import": {"installed": str(installed)}},
+                                    "randomize": {"exe": "x", "data": "d", "storage": str(storage)}}
+
+    def test_imported_seed_is_built_beside_the_installed_game(self):
+        """Randomized game... > Import a seed...: the copied output folder goes beside the installed game (its changed
+        files in setup storage), the copy goes, and a resumed job builds from the kept files"""
+        storage, installed, job = self.seed_import_job()
+        overlay = storage / "randomizer/seeds/0123456789abcdef/out"
+        seen = []
+
+        def adapter(*args):
+            value = self.adapter(*args)
+            translate = value.translate
+
+            def import_seed(folder, game, randomize):
+                seen.append(("import", Path(folder), Path(game), randomize["storage"]))
+                (overlay / "code").mkdir(parents=True, exist_ok=True)
+                (overlay / "code/cking.rpx").write_bytes(b"seed")
+                return overlay, {"id": "0123456789abcdef", "hash": "", "permalink": ""}
+            value.import_seed = import_seed
+            value.randomize = lambda *a: self.fail("an imported seed is not randomized again")
+
+            def recorded(game, hooks=False):
+                seen.append(("translate", Path(game)))
+                return translate(installed)  # (the synthetic harness stands in for the seed's code)
+            value.translate = recorded
+            return value
+        self.configuration.write_text(json.dumps(job))
+        result = run(self.configuration, self.package, self.native, adapter)
+        self.assertEqual(seen, [("import", self.game, installed.resolve(), str(storage)), ("translate", overlay)])
+        self.assertEqual(result["game"], str(installed.resolve()))
+        self.assertEqual(result["randomizer"]["files"], str(overlay))
+        self.assertFalse(self.game.exists())  # the job's private copy of the output folder
+        self.assertEqual(json.loads((self.job / "seed-import.json").read_text())["id"], "0123456789abcdef")
+        seen.clear()
+        result = run(self.configuration, self.package, self.native, adapter)  # resumed: no copy, no new import
+        self.assertEqual(seen, [("translate", overlay)])
+        self.assertEqual(result["randomizer"]["seed"], "0123456789abcdef")
+
+    def test_seed_import_needs_the_installed_game_in_storage(self):
+        storage, installed, job = self.seed_import_job()
+        for broken, why in (({**job, "randomize": None}, "beside the installed game"),
+                            ({**job, "input": {**job["input"], "seed_import": {"installed": str(self.root / "elsewhere")}}},
+                             "outside setup storage")):
+            self.configuration.write_text(json.dumps(broken))
+            with self.assertRaisesRegex(ValueError, why):
+                run(self.configuration, self.package, self.native, self.adapter)
+
+    def test_randomized_folder_is_not_installed_as_the_game(self):
+        self.seed_import_job()
+        with self.assertRaisesRegex(ValueError, "Import a seed"):
+            self.execute()
+
+    def test_adapter_imports_with_the_desktop_import(self):
+        sys.path.insert(0, str(ROOT / "tools/installer"))
+        import randomizer_seeds
+        adapter = self.adapter(self.package, self.root / "checkpoints", "fixture-v1")
+        calls = []
+
+        def import_seed(setup, ctx, folder, say):
+            calls.append((ctx.data_dir, ctx.game_dir, folder))
+            say("  Imported")
+            return {"id": "fedcba9876543210"}
+        original = randomizer_seeds.import_seed
+        randomizer_seeds.import_seed = import_seed
+        try:
+            out, entry = adapter.import_seed(self.game, self.root / "storage/game", {"storage": str(self.root / "storage")})
+        finally:
+            randomizer_seeds.import_seed = original
+        self.assertEqual(calls, [(str((self.root / "storage").resolve()), str((self.root / "storage/game").resolve()),
+                                  str(self.game))])
+        self.assertEqual(out, (self.root / "storage").resolve() / "randomizer/seeds/fedcba9876543210/out")
 
     def test_rejects_outside_input_and_unsupported_manifest(self):
         self.value["input"]["path"] = "../outside"
@@ -322,6 +475,102 @@ class SetupJobTests(unittest.TestCase):
         self.assertGreaterEqual(state["resources_latest"]["reaped_children_cpu_seconds"],
                                 state["resources_before"]["reaped_children_cpu_seconds"])
         self.assertEqual(ctypes.CDLL(result["library"]).synthetic_check(), 0)
+
+
+class GameVersionJobTests(unittest.TestCase):
+    """setup's choice of game version (job "game_version"; ondevice_setup.GAME_VERSIONS): the decomp version alone, its
+    failure, the randomizer under it, and the install with both versions from before the choice"""
+    setUp, adapter, native, execute, state = (SetupJobTests.setUp, SetupJobTests.adapter, SetupJobTests.native,
+                                              SetupJobTests.execute, SetupJobTests.state)
+
+    def decomp_build(self, fail=None):
+        calls = []
+
+        def build(adapter, compiler, manifest, game, native_run, jobs=1, code_mods=False, mode="fast", whole=False,
+                  mod_hooks=None):
+            calls.append({"game": Path(game), "code_mods": code_mods, "mode": mode})
+            if fail:
+                raise fail
+            stage = adapter.storage / ("decomp-" + "d" * 64)
+            stage.mkdir(exist_ok=True)
+            (stage / "libgame.so").write_bytes(b"decomp library")
+            return stage / "libgame.so", {"units": 3}
+        return calls, mock.patch.object(decomp_android, "build", build)
+
+    def no_recompiled_build(self, *args):
+        adapter = self.adapter(*args)
+        for step in ("translate", "compile", "link"):
+            setattr(adapter, step, lambda *a, _step=step, **k: self.fail("the decomp version ran " + _step))
+        return adapter
+
+    def run_job(self, value, adapter=None):
+        self.configuration.write_text(json.dumps(value))
+        return run(self.configuration, self.package, self.native, adapter or self.adapter)
+
+    def test_decomp_version_alone_is_the_game(self):
+        calls, patch = self.decomp_build()
+        with patch:
+            result = self.run_job({**self.value, "game_version": "decomp", "decomp": True, "code_mods": True},
+                                  self.no_recompiled_build)
+        library = self.job / "checkpoints" / ("decomp-" + "d" * 64) / "libgame.so"
+        self.assertEqual(calls, [{"game": self.game, "code_mods": True, "mode": "fast"}])
+        self.assertEqual(result["library"], str(library))  # the decomp library is the game (ready "library")
+        self.assertEqual(result["decomp"]["library"], str(library))
+        self.assertIs(result["decomp_only"], True)
+        self.assertEqual(result["game_version"], "decomp")
+        self.assertEqual(self.state()["state"], "ready_to_activate")
+
+    def test_decomp_version_failure_fails_the_job_and_keeps_the_ready_build(self):
+        first = self.execute()  # the recompiled version, ready (the selection AndroidGame activated)
+        before = (self.job / "ready.json").read_text()
+        calls, patch = self.decomp_build(fail=RuntimeError("download failed: [SSL: CERTIFICATE_VERIFY_FAILED]"))
+        with patch, self.assertRaisesRegex(ondevice_setup.DecompFailed, "decomp version could not be built"):
+            self.run_job({**self.value, "game_version": "decomp", "decomp": True}, self.no_recompiled_build)
+        state = self.state()
+        self.assertEqual(state["state"], "failed")  # (SetupService activates only ready_to_activate)
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", state["error"])
+        self.assertEqual((self.job / "ready.json").read_text(), before)
+        self.assertTrue(Path(first["library"]).is_file())  # the recompiled game's stage stays
+
+    def test_randomized_game_refused_under_the_decomp_version(self):
+        calls, patch = self.decomp_build()
+        with patch:
+            with self.assertRaisesRegex(ValueError, "Randomized games play in the recompiled version"):
+                self.run_job({**self.value, "game_version": "decomp", "randomize": {"exe": "x", "data": "d",
+                                                                                     "storage": str(self.root)}})
+            with self.assertRaisesRegex(ValueError, "Randomized games play in the recompiled version"):
+                self.run_job({**self.value, "game_version": "decomp",
+                              "input": {"kind": "folder", "path": "input/game",
+                                        "seed_import": {"installed": str(self.game)}},
+                              "randomize": {"exe": "x", "data": "d", "storage": str(self.root)}})
+        self.assertEqual(calls, [])
+        with self.assertRaisesRegex(ValueError, "recomp, decomp or both"):
+            self.run_job({**self.value, "game_version": "native"})
+
+    def test_recompiled_version_builds_no_decomp_library(self):
+        calls, patch = self.decomp_build()
+        with patch:
+            result = self.run_job({**self.value, "game_version": "recomp", "decomp": False})
+        self.assertEqual(calls, [])
+        self.assertEqual(result["game_version"], "recomp")
+        self.assertNotIn("decomp", result)
+        self.assertNotIn("decomp_only", result)
+
+    def test_both_versions_from_before_the_choice(self):
+        """a job from an app before the choice ("decomp": true, no "game_version") is "both": the recompiled game,
+        then the decomp library; a decomp failure leaves the recompiled game ready"""
+        calls, patch = self.decomp_build()
+        with patch:
+            result = self.run_job({**self.value, "decomp": True})
+        self.assertEqual(result["game_version"], "both")
+        self.assertNotEqual(result["library"], result["decomp"]["library"])
+        self.assertEqual(len(calls), 1)
+        calls, patch = self.decomp_build(fail=RuntimeError("no network"))
+        with patch:
+            result = self.run_job({**self.value, "game_version": "both", "decomp": True})
+        self.assertEqual(result["decomp"], {"error": "no network", "mode": "fast"})
+        self.assertTrue(Path(result["library"]).is_file())
+        self.assertEqual(self.state()["state"], "ready_to_activate")
 
 
 class ResourceMetricsTests(unittest.TestCase):

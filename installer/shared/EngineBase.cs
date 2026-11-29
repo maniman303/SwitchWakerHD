@@ -118,7 +118,7 @@ abstract partial class EngineBase
             StepChanged?.Invoke(step, StepState.Failed);
             Log?.Invoke(e.ToString(), LogKind.Error);
             var key = e is HttpRequestException || e is OperationCanceledException ? "err_network" : "err_io";
-            throw new InstallException(Str.Get(key, Str.Get(StepKeys[step]), e.Message));
+            throw new InstallException(Str.Get(key, StepTitle(step), e.Message));
         }
         catch { StepChanged?.Invoke(step, StepState.Failed); throw; }
         StepChanged?.Invoke(step, StepState.Done);
@@ -164,6 +164,14 @@ abstract partial class EngineBase
     protected abstract double TotalRamGb();
     // What the system adds to make_sd.py's environment (macOS: the native devkitPro and the installer's Python).
     protected virtual void BuildEnv(Dictionary<string, string> env) { }
+
+    // Step title; the release step is suffixed " (local)" when a local source checkout is used, " (net)" otherwise.
+    public string StepTitle(int step)
+    {
+        string title = Str.Get(StepKeys[step]);
+        if (step == StepRelease) title += LocalRepo() != null ? " (local)" : " (net)";
+        return title;
+    }
 
     public static readonly string[] StepKeys = { "step_python", "step_release", "step_devkit", "step_build" };
 
@@ -302,9 +310,70 @@ abstract partial class EngineBase
         typeof(EngineBase).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
             .Cast<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WwhdRelease")?.Value ?? "";
 
+    // (this fork) Local source checkout location, or ""; WWHD_LOCAL_REPO env, else WwhdLocalRepo assembly metadata.
+    static string FixedLocalRepo() =>
+        Environment.GetEnvironmentVariable("WWHD_LOCAL_REPO") ??
+        typeof(EngineBase).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
+            .Cast<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WwhdLocalRepo")?.Value ?? "";
+
+    // Returns a local SwitchWakerHD repo (has tools/switch/make_sd.py) to use instead of downloading a release, or null.
+    string? LocalRepo()
+    {
+        bool IsRepo(string? dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return false;
+            string full;
+            try { full = Path.GetFullPath(dir); } catch { return false; }
+            if (File.Exists(MakeSd(full))) return true;
+            return Directory.Exists(full) && Directory.GetDirectories(full).Any(d => File.Exists(MakeSd(d)));
+        }
+
+        string[] explicitPaths = { FixedLocalRepo(), Environment.GetEnvironmentVariable("WWHD_LOCAL_REPO") ?? "" };
+        foreach (var p in explicitPaths)
+        {
+            if (string.IsNullOrEmpty(p)) continue;
+            if (IsRepo(p)) return Path.GetFullPath(p);
+            // a path to a folder that contains one repo directory
+            var inner = Directory.Exists(p) ? Directory.GetDirectories(p).FirstOrDefault(IsRepo) : null;
+            if (inner != null) return inner;
+        }
+
+        string appBase = AppContext.BaseDirectory;
+        string repoRoot = Path.GetFullPath(Path.Combine(appBase, "..", ".."));   // installer/bin -> repo root
+        if (IsRepo(repoRoot)) return repoRoot;
+        if (IsRepo(appBase)) return appBase;
+        string[] bases = { appBase, repoRoot, Environment.CurrentDirectory };
+        string[] rels = { Path.Combine("..", "smh", "smh"), Path.Combine("..", "SwitchWakerHD"), "smh" };
+        foreach (var b in bases)
+        foreach (var r in rels)
+        {
+            if (string.IsNullOrEmpty(b)) continue;
+            string candidate;
+            try { candidate = Path.GetFullPath(Path.Combine(b, r)); } catch { continue; }
+            if (IsRepo(candidate)) return candidate;
+            var inner = Directory.Exists(candidate) ? Directory.GetDirectories(candidate).FirstOrDefault(IsRepo) : null;
+            if (inner != null) return inner;
+        }
+        return null;
+    }
+
     void Release()
     {
         Say(Str.Get("rel_checking"));
+
+        // (this fork) A local SwitchWakerHD source checkout is used before any GitHub release download:
+        // explicit env/build-time path, else a repo-structure-relative sibling ("../smh/smh"). If none
+        // has tools/switch/make_sd.py, fall back to the GitHub release below.
+        string? localRepo = LocalRepo();
+        if (localRepo != null)
+        {
+            ReleaseDir = localRepo;
+            releaseVer = "repo";
+            Ok(Str.Get("rel_found", releaseVer));
+            ShaderTemplate();
+            return;
+        }
+
         releaseVer = FixedRelease();
         if (releaseVer == "") releaseVer = LatestRelease();
         if (releaseVer != "") Ok(Str.Get("rel_found", releaseVer));

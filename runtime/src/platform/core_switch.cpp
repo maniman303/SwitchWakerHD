@@ -136,9 +136,11 @@ extern "C" int __wrap_thrd_create(void* thread, int (*fn)(void*), void* arg) {
 // ---------------------------------------------------------------- guest memory
 // Horizon commits every mapping, so only the guest ranges the game and the runtime use are backed:
 // heap pages are aliased into a reserved 4 GiB window (code-memory region, read/write). Everything the
-// desktop builds can touch (all of it is mapped there) except the large gaps is backed.
+// desktop builds can touch (all of it is mapped there) except the large gaps is backed. Eden rejects the
+// code-memory SVC: there the same ranges use ordinary mappings in a general ASLR window instead.
 namespace {
 struct GuestRange { uint32_t start, size; };
+bool g_emulatedGuestMemory = false;
 constexpr GuestRange kGuestRanges[] = {
     {0x00010000, 0x04000000 - 0x00010000},  // low memory and .text / .rodata of cking.rpx
     {mem::kMem2Start, mem::kMem2End - mem::kMem2Start},
@@ -155,12 +157,14 @@ void core_switch::init_memory() {
     Handle self = envGetOwnProcessHandle();
     virtmemLock();
     void* window = virtmemFindCodeMemory(0x100000000ull, 0x10000);
-    if (!window || !virtmemAddReservation(window, 0x100000000ull)) {
+    VirtmemReservation* reservation = window ? virtmemAddReservation(window, 0x100000000ull) : nullptr;
+    if (!window || !reservation) {
         virtmemUnlock();
         fatal("cannot reserve a 4 GiB guest address window");
     }
     virtmemUnlock();
     uint64_t total = 0;
+    bool codeMemory = true;  // hardware path; Eden currently rejects svcMapProcessCodeMemory's process handle
     // the guest memory of the guest mods built into the NRO (mods/guest_builtin.h), when it has any
     GuestRange ranges[std::size(kGuestRanges) + 1];
     size_t n = 0;
@@ -168,19 +172,45 @@ void core_switch::init_memory() {
     if (const guestbuiltin::Region mods = guestbuiltin::memory(); mods.size) ranges[n++] = {mods.start, mods.size};
     for (size_t i = 0; i < n; i++) {
         const GuestRange& r = ranges[i];
+        uint8_t* dst = (uint8_t*)window + r.start;
         void* backing = aligned_alloc(0x1000, r.size);
         if (!backing)
             fatal("out of memory backing guest range %08X (+%X); start the game with full RAM (hold R on a title)",
                   r.start, r.size);
         memset(backing, 0, r.size);
-        uint8_t* dst = (uint8_t*)window + r.start;
-        Result rc = svcMapProcessCodeMemory(self, (u64)dst, (u64)backing, r.size);
-        if (R_FAILED(rc)) fatal("svcMapProcessCodeMemory %08X failed (0x%X)", r.start, rc);
-        rc = svcSetProcessMemoryPermission(self, (u64)dst, r.size, Perm_Rw);
-        if (R_FAILED(rc)) fatal("svcSetProcessMemoryPermission %08X failed (0x%X)", r.start, rc);
+        if (codeMemory) {
+            Result rc = svcMapProcessCodeMemory(self, (u64)dst, (u64)backing, r.size);
+            if (R_SUCCEEDED(rc)) {
+                rc = svcSetProcessMemoryPermission(self, (u64)dst, r.size, Perm_Rw);
+                if (R_FAILED(rc)) fatal("svcSetProcessMemoryPermission %08X failed (0x%X)", r.start, rc);
+                total += r.size;
+                continue;
+            }
+            // Emulators may reserve the address window but not implement code-memory mapping. The
+            // recompiled program never executes guest pages, so ordinary mapped memory is enough.
+            codeMemory = false;
+            g_emulatedGuestMemory = true;
+            LOG("[mem] svcMapProcessCodeMemory unavailable (0x%X); using svcMapMemory guest mappings", rc);
+            // Ordinary mappings do not belong in Horizon's code-memory region. Eden sometimes accepts
+            // them there and sometimes returns 0xD401, so move the reservation to general ASLR space.
+            virtmemLock();
+            virtmemRemoveReservation(reservation);
+            window = virtmemFindAslr(0x100000000ull, 0x10000);
+            reservation = window ? virtmemAddReservation(window, 0x100000000ull) : nullptr;
+            virtmemUnlock();
+            if (!reservation) fatal("cannot reserve a 4 GiB emulator guest address window");
+            dst = (uint8_t*)window + r.start;
+            LOG("[mem] emulator guest window at %p (general ASLR)", window);
+        }
+        Result rc = svcMapMemory(dst, backing, r.size);
+        if (R_FAILED(rc)) fatal("svcMapMemory %08X failed (0x%X)", r.start, rc);
+        // svcMapMemory preserves the RW heap backing's permissions; Eden does not implement
+        // svcSetMemoryPermission for these ordinary mappings (the hardware path above still uses it).
         total += r.size;
     }
     ppc_mem_base_var = (uint8_t*)window;
     LOG("[mem] guest window at %p, %llu MiB backed", window, (unsigned long long)(total >> 20));
     log_heap("after the guest memory");
 }
+
+bool core_switch::emulated_guest_memory() { return g_emulatedGuestMemory; }

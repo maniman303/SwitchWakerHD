@@ -52,7 +52,18 @@ typedef struct Cpu {
     /* the game's main thread (the runtime-call marker of the main-thread sampler reads it here: a
      * thread_local is a function call per access on the Switch) */
     uint8_t main_thread;
-    uint8_t pad_[2];
+    /* decomp build, host-side (a state save writes 0, a load keeps the live value):
+       native_depth: native calls of decompiled code now running on this Cpu (the park guard: a thread must not park
+       inside one), saturating at 255 (gabi.h NativeScope restores the caller's value on exit);
+       decomp_running: the decompiled function whose code runs on this Cpu, slot index + 1 (0: none): the LR of its
+       guest calls (decomp.cpp call_lr). On the Cpu instead of a thread_local: Android dlopens libmain.so, where
+       every thread_local access goes through bionic's dynamic TLSDESC resolver. Upstream has no Cpu::preempt and
+       fits these in its padding; this fork has one more byte, so a decomp build extends Cpu and compiles the game
+       code with the same WWHD_DECOMP definition. The normal build keeps its original layout. */
+#if defined(WWHD_DECOMP) || defined(GABI_GAME_BUILD)
+    uint8_t native_depth;
+    uint16_t decomp_running;
+#endif
     struct { double ps0, ps1; } f[32];
     uint32_t fpscr;
     uint32_t gqr[8];
@@ -124,7 +135,7 @@ double ppc_frsqrte(double x);
 extern int g_ppc_trace;
 void ppc_trace_enter(uint32_t addr);
 /* per-core scheduling: a higher-priority thread on this core is ready, yield at the next function entry */
-
+extern volatile int g_core_preempt[3];
 void ppc_preempt(Cpu* c);
 #ifdef __SWITCH__
 /* no guest trace on the console: saves a load and a branch on every guest function call */
@@ -141,10 +152,17 @@ void ppc_preempt_again(Cpu* c, PpcFunc self);
 #define PPC_ENTER_FN(a, self) do {                                            \
         if (__builtin_expect(c->preempt, 0)) MUSTTAIL return ppc_preempt_again(c, self); \
     } while (0)
+#elif defined(PPC_NO_TRACE)
+/* PPC_NO_TRACE (CMake -DWWHD_PPC_TRACE=OFF): game code without the trace check, one load and branch
+   less per guest call; the WWHD_* trace and watch switches then see no function entries */
+#define PPC_ENTER(a) do {                                                     \
+        if (__builtin_expect(g_core_preempt[c->core], 0)) ppc_preempt(c);     \
+    } while (0)
+#define PPC_ENTER_FN(a, self) PPC_ENTER(a)
 #else
 #define PPC_ENTER(a) do {                                                     \
         if (__builtin_expect(g_ppc_trace, 0)) ppc_trace_enter(a);             \
-        if (__builtin_expect(c->preempt, 0)) ppc_preempt(c);                  \
+        if (__builtin_expect(g_core_preempt[c->core], 0)) ppc_preempt(c);     \
     } while (0)
 #define PPC_ENTER_FN(a, self) PPC_ENTER(a)
 #endif

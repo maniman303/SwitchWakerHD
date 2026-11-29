@@ -24,10 +24,18 @@
 #include <vector>
 #ifdef __SWITCH__
 #include "platform/core_switch.h"  // (this fork)
+#elif defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #include "recomp_table.h"
 #include "runtime.h"
+#include "log_queue.h"
+#include "rpx_relocs.h"
+#include "guest_module_entry.h"
+#include "mods/guest_mods.h"
 #include "native_text_startup_seal.h"
 
 bool g_trace_hle = false;
@@ -36,51 +44,125 @@ std::string game_dir = "game";
 std::string save_dir = "save";
 }  // namespace config
 
-static std::mutex g_log_mutex;
+static std::mutex g_log_mutex;  // WWHD_LOG_SYNC=1: lines written on the calling thread, under this lock
 
 // the last log lines, kept for crash logs (crash handlers read them without the lock)
 static constexpr int kLogRing = 200, kLogLine = 240;
 static char g_log_ring[kLogRing][kLogLine];
 static std::atomic<uint32_t> g_log_next{0};
-// the log file (main.cpp, captures/wwhd.log): every line in full, under the log lock
+// the log file (main.cpp, captures/wwhd.log): every line in full; called by the writer (under the sink lock)
 static void (*g_log_sink)(const char*, size_t) = nullptr;
+static std::mutex& log_sink_mutex() {
+    static auto* m = new std::mutex;  // never destroyed: the writer thread may still write while the process exits
+    return *m;
+}
+
+static void ring_put(const char* s, size_t n) {
+    char* line = g_log_ring[g_log_next.load() % kLogRing];
+    const size_t k = std::min(n, (size_t)kLogLine - 1);
+    memcpy(line, s, k);
+    line[k] = 0;
+    g_log_next++;
+}
+// one batch of lines (log_queue.h records) to the file sink and stderr, in order; the writer thread, or the caller with
+// WWHD_LOG_SYNC=1. stderr gets the batch in one write (unbuffered on Windows: one console write instead of two a line).
+static void log_write_records(const std::string& rec) {
+#if defined(__ANDROID__) || defined(__SWITCH__)
+    std::lock_guard<std::mutex> lk(log_sink_mutex());
+    logq::Queue::each(rec, [](const char* s, size_t n) {
+        if (g_log_sink) g_log_sink(s, n);
+#ifdef __ANDROID__
+        __android_log_write(ANDROID_LOG_INFO, "wwhd", s);  // adb logcat -s wwhd
+#endif
+    });
+#else
+    static thread_local std::string out;
+    out.clear();
+    {
+        std::lock_guard<std::mutex> lk(log_sink_mutex());
+        logq::Queue::each(rec, [](const char* s, size_t n) {
+            if (g_log_sink) g_log_sink(s, n);
+            out.append(s, n);
+            out.push_back('\n');
+        });
+    }
+    if (!out.empty()) fwrite(out.data(), 1, out.size(), stderr);
+#endif
+}
+static bool log_sync() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_LOG_SYNC");
+        return e && *e && strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+static logq::Queue& log_queue() {
+    static auto* q = [] {
+        auto* made = new logq::Queue(log_write_records);  // never destroyed (lines logged at exit)
+        atexit([] { log_flush(); });
+        return made;
+    }();
+    return *q;
+}
+
 void log_set_sink(void (*sink)(const char*, size_t)) {
-    std::lock_guard<std::mutex> lk(g_log_mutex);
+    log_flush();  // the lines queued before go where they went before (main.cpp wrote them from the ring already)
+    std::lock_guard<std::mutex> lk(log_sink_mutex());
     g_log_sink = sink;
 }
 
+void log_msg(const char* fmt, ...) {
+    char buf[4096];
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    va_copy(ap2, ap);
+    const int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    const char* full = buf;
+    std::string big;  // (a longer line: in full, as stderr got it before)
+    if (n >= (int)sizeof buf) {
+        big.resize((size_t)n);
+        vsnprintf(big.data(), (size_t)n + 1, fmt, ap2);
+        full = big.data();
+    }
+    va_end(ap2);
+    const size_t len = n > 0 ? (size_t)n : 0;
+    if (log_sync()) {
+        std::lock_guard<std::mutex> lk(g_log_mutex);
+        ring_put(full, len);
+        std::string rec;
+        logq::Queue::append(rec, full, len);
+        log_write_records(rec);
+        return;
+    }
+    log_queue().push(full, len, [&] { ring_put(full, len); });
+}
+
 #ifndef __SWITCH__
-void log_flush() { fflush(stderr); }  // (this fork) the Switch's buffers lines: platform/core_switch.cpp
+bool log_flush() {
+    if (log_sync()) return true;
+    return log_queue().flush();
+}
 #endif
 
-void log_msg(const char* fmt, ...) {
-    std::lock_guard<std::mutex> lk(g_log_mutex);
-    va_list ap;
-    va_start(ap, fmt);
-    char* line = g_log_ring[g_log_next.load() % kLogRing];
-    va_list ap2;
-    va_copy(ap2, ap);
-    vsnprintf(line, kLogLine, fmt, ap2);
-    va_end(ap2);
-    g_log_next++;
-    if (g_log_sink) {
-        char full[4096];
-        va_list ap3;
-        va_copy(ap3, ap);
-        int n = vsnprintf(full, sizeof full, fmt, ap3);
-        va_end(ap3);
-        if (n > 0) g_log_sink(full, std::min((size_t)n, sizeof full - 1));
-    }
+void log_crash_flush() {
+    if (log_sync()) return;
+    std::string rec;
+    if (!log_queue().try_take(rec) || rec.empty()) return;
+    std::unique_lock<std::mutex> lk(log_sink_mutex(), std::try_to_lock);
+    logq::Queue::each(rec, [&](const char* s, size_t n) {
+        if (lk.owns_lock() && g_log_sink) g_log_sink(s, n);
 #ifdef __ANDROID__
-    __android_log_vprint(ANDROID_LOG_INFO, "wwhd", fmt, ap);  // adb logcat -s wwhd
-    va_end(ap);
+        __android_log_write(ANDROID_LOG_INFO, "wwhd", s);
 #elif defined(__SWITCH__)
-    va_end(ap);  // (this fork) the sink has the line: platform/core_switch.cpp buffers it for the SD card
+        (void)s; (void)n;  // (this fork) the sink has the line: platform/core_switch.cpp buffers it for the SD card
+#elif defined(_WIN32)
+        _write(2, s, (unsigned)n);
+        _write(2, "\n", 1);
 #else
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
+        if (write(2, s, n) < 0 || write(2, "\n", 1) < 0) {}
 #endif
+    });
 }
 
 void log_ring_write(int fd, void (*out)(int, const char*, size_t)) {
@@ -214,21 +296,35 @@ bool load_rpx(const std::string& path, LoadedModule& out) {
     uint16_t shentsize = be16(&d[0x2E]), shnum = be16(&d[0x30]);
     out.entry = be32(&d[0x18]);
     out.data_end = 0;
+    std::vector<rpx_relocs::Section> sections(shnum);
+    std::vector<uint32_t> sizes(shnum);
+    for (int i = 0; i < shnum; i++) {
+        const uint8_t* sh = &d[shoff + i * shentsize];
+        rpx_relocs::Section& s = sections[i];
+        s.type = be32(sh + 4); s.flags = be32(sh + 8); s.addr = be32(sh + 12);
+        uint32_t off = be32(sh + 16), size = be32(sh + 20);
+        s.link = be32(sh + 24); s.info = be32(sh + 28);
+        sizes[i] = size;
+        if (s.type != 8 && size) {
+            if (s.flags & 0x08000000) {
+                uLongf dlen = be32(&d[off]);
+                s.data.resize(dlen);
+                if (uncompress(s.data.data(), &dlen, &d[off + 4], size - 4) != Z_OK) fatal("zlib error in section %d", i);
+            } else {
+                s.data.assign(d.begin() + off, d.begin() + off + size);
+            }
+        }
+    }
+    // what the system loader writes: relocations to the module's own symbols (issue #383, rpx_relocs.h)
+    long relocated = rpx_relocs::apply(sections);
+    if (relocated < 0) fatal("%s has a relocation outside its section", path.c_str());
+    out.relocated = (uint32_t)relocated;
     std::vector<crash_memory::Section> diagnostic_sections;
     size_t diagnostic_bytes = 0;
     for (int i = 0; i < shnum; i++) {
-        const uint8_t* sh = &d[shoff + i * shentsize];
-        uint32_t type = be32(sh + 4), flags = be32(sh + 8), addr = be32(sh + 12), off = be32(sh + 16), size = be32(sh + 20);
-        std::vector<uint8_t> data;
-        if (type != 8 && size) {
-            if (flags & 0x08000000) {
-                uLongf dlen = be32(&d[off]);
-                data.resize(dlen);
-                if (uncompress(data.data(), &dlen, &d[off + 4], size - 4) != Z_OK) fatal("zlib error in section %d", i);
-            } else {
-                data.assign(d.begin() + off, d.begin() + off + size);
-            }
-        }
+        const rpx_relocs::Section& s = sections[i];
+        uint32_t type = s.type, flags = s.flags, addr = s.addr, size = sizes[i];
+        const std::vector<uint8_t>& data = s.data;
         if (type == 0x80000004 && data.size() >= 0x30) {  // RPL file info
             out.sda_base = be32(&data[0x24]);
             out.sda2_base = be32(&data[0x28]);
@@ -343,10 +439,33 @@ extern "C" void ppc_keep_failed(Cpu* c, int reg, uint32_t fn) {
 extern "C" void ppc_dispatch(Cpu* c) {
     if (mainprof::on(c)) mainprof::bump(mainprof::g_dispatches);
     PpcFunc f = dispatch::lookup(c->pc);
-    if (!f) fatal("indirect branch to unknown address %08X (lr=%08X ctr=%08X)", c->pc, c->lr, c->ctr);
+    if (!f) {
+        // a call through a vtable or function pointer: r3 is usually the object; its first words and, when one
+        // of them points into guest memory, the words there (the vtable) say which object and slot was null
+        const auto rd = [](uint32_t a) {
+            if (a < mem::kMem2Start || a > mem::kMem2End - 4) return 0u;
+            uint32_t v;
+            std::memcpy(&v, mem::ptr(a), 4);
+            return uint32_t(__builtin_bswap32(v));
+        };
+        const uint32_t o = c->r[3];
+        LOG("[runtime error] branch to %08X: r1 %08X r3 %08X r4 %08X r5 %08X r31 %08X; r3 words %08X %08X %08X %08X",
+            c->pc, c->r[1], o, c->r[4], c->r[5], c->r[31], rd(o), rd(o + 4), rd(o + 8), rd(o + 12));
+        for (uint32_t k = 0; k < 4; ++k) {
+            const uint32_t vt = rd(o + 4 * k);
+            if (rd(vt) || rd(vt + 4))
+                LOG("[runtime error]   at r3+%u -> %08X: %08X %08X %08X %08X %08X %08X %08X %08X", 4 * k, vt, rd(vt),
+                    rd(vt + 4), rd(vt + 8), rd(vt + 12), rd(vt + 16), rd(vt + 20), rd(vt + 24), rd(vt + 28));
+        }
+        fatal("indirect branch to unknown address %08X (lr=%08X ctr=%08X)", c->pc, c->lr, c->ctr);
+    }
     if (c->pc - dispatch::kSlotBase < dispatch::kSlotSize ||
         c->pc - mem::kHleFuncBase < dispatch::kHostSize) {
         ppc_host_call(c, f);
+        return;
+    }
+    if (c->pc - guestmods::kRegionStart < guestmods::kRegionSize) {
+        guestmods::invoke_module_entry(c, f);
         return;
     }
     MUSTTAIL return f(c);

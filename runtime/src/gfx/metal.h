@@ -52,6 +52,7 @@ struct Surface {
     // dynamic resolution (dynres.h): the factor of the internal resolution the texture was made at (1: off),
     // and textures of other recent scales kept for the next change (metal_surfaces.mm rescale)
     float dyn = 1.0f;
+    uint64_t smoothedFrame = ~0ull;  // FXAA before the HUD (display.mm hud_layout): the frame its scene was smoothed in
     bool artisticMips = false;  // hand-drawn mip levels (artistic_mips.h): resolution-aware bias, no forced anisotropy
     struct Kept { id<MTLTexture> tex; float scale, dyn, ax, ay, sx, sy; };
     std::vector<Kept> spares;
@@ -60,10 +61,12 @@ struct Surface {
 // A display output: the TV or the GamePad screen, each in its own window.
 struct Screen {
     id<MTLTexture> tex = nil;          // last image copied to the scan buffer
+    id<MTLTexture> backdrop = nil;     // isolated pane paired with this DRC scan
     float dyn = 1.0f;                  // dynamic resolution factor of that image (the layout uses tex / dyn)
     std::vector<id<MTLTexture>> scanSpares;  // dynamic resolution: scan textures of other sizes
     CAMetalLayer* layer = nil;
     std::atomic<bool> srgb{false};     // scan buffer is sRGB: the display applies the encoding
+    bool smoothed = false;             // FXAA before the HUD (display.mm hud_layout): tex's scene smoothed already
     std::atomic<bool> visible{true};   // nextDrawable blocks while the window is covered
 };
 
@@ -108,6 +111,12 @@ extern Renderer R;
 // command buffer / encoder management
 id<MTLCommandBuffer> command_buffer();
 void end_encoder();
+void gamepad_backdrop_scope(const uint32_t*, bool begin);
+void gamepad_backdrop_scan(Surface*);
+void gamepad_backdrop_clear(Surface*);
+void gamepad_backdrop_reset();
+void gamepad_backdrop_maintain(); // once per presentation: release idle captures
+
 
 // guest memory -> (buffer, offset); returns nil if the address is not GPU-visible
 id<MTLBuffer> guest_buffer(uint32_t addr, uint32_t* offset);

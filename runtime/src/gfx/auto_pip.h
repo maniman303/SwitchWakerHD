@@ -10,6 +10,7 @@ struct GamePadUiState {
     bool off_tv = false;
     bool switching = false;
     bool baton = false; // Wind Waker conducting: the game lists the songs on the GamePad
+    bool touch_menu = false; // a game menu on the GamePad's touch screen, in TV play or Off-TV Play
 };
 // Descriptors are data pointers in the running regional build, never canonical IDs.
 // Map every entry separately: a regional map may split the descriptor range.
@@ -76,9 +77,20 @@ inline GamePadSceneKind gamepad_scene_kind(uint32_t descriptor) {
         if (entry.descriptor == descriptor) return entry.kind;
     return GamePadSceneKind::Unknown;
 }
+// Game Over reuses the save/options window with routing 4: the TV shows it (the GamePad is black).
+inline bool gameover_save_window(uint32_t descriptor, uint32_t routing) {
+    return routing == 4 && (descriptor == GD(0x1049ED08) || descriptor == GD(0x1049ED34));
+}
 inline bool gamepad_menu_state(uint32_t descriptor, uint32_t routing, uint32_t controller, bool bag_open = false) {
     // 2 routes the pause/menu overlay to DRC; 4 also occurs during ordinary cutscenes.
+    if (gameover_save_window(descriptor, routing)) return false;  // the TV shows it: no picture-in-picture
     return controller == 1 && (routing == 2 || bag_open || gamepad_scene_kind(descriptor) == GamePadSceneKind::Menu);
+}
+// A game menu on the GamePad's touch screen (the item menu with its drags onto X / Y / R, the map, the bottles...),
+// in TV play (1) or in Off-TV Play (2), where the GamePad picture is the only one: the menus gamepad_menu_state
+// finds in TV play. One screen mode's touches and clicks on that picture ask it (one_screen.h).
+inline bool gamepad_touch_menu_state(uint32_t descriptor, uint32_t routing, uint32_t controller, bool bag_open = false) {
+    return (controller == 1 || controller == 2) && gamepad_menu_state(descriptor, routing, 1, bag_open);
 }
 // Wind Waker: the metronome flag is on while Link conducts, the scene's song-list states
 // while the GamePad shows the songs (they open a few frames after the flag and close after it).
@@ -89,15 +101,31 @@ inline bool gamepad_baton_state(uint32_t descriptor, bool metronome, uint32_t co
 inline bool gamepad_switch_state(uint32_t descriptor) {
     return gamepad_scene_kind(descriptor) == GamePadSceneKind::Switch;
 }
+// Display > GamePad screen > Song list while conducting (#694): with Show (song_list, the default) the song list
+// opens picture-in-picture like a menu; with Hide only the menus do, and the PiP shortcut peeks at the song list
+// (peek): shown until the shortcut hides it again or Link stops conducting. A pin set before conducting stays a pin.
+inline bool auto_pip_peek_lasts(GamePadUiState state) {
+    return state.available && state.baton && !state.off_tv && !state.switching;
+}
 struct AutoPipDecision {
     double until = 0;
-    void update(GamePadUiState state, double now) {
+    void update(GamePadUiState state, double now, bool song_list = true) {
         if (!state.available || state.off_tv || state.switching) until = 0;
-        else if (state.menu || state.baton) until = now + 0.25;
+        else if (state.menu || (song_list && state.baton)) until = now + 0.25;
     }
-    bool shown(GamePadUiState state, bool pin, double now) const {
+    bool shown(GamePadUiState state, bool pin, double now, bool song_list = true, bool peek = false) const {
         return !state.off_tv && !state.switching &&
-            (pin || (state.available && (state.menu || state.baton || now < until)));
+            (pin || (peek && auto_pip_peek_lasts(state)) ||
+             (state.available && (state.menu || (song_list && state.baton) || now < until)));
     }
 };
+// The PiP shortcut in auto: the control's state (pinned or peeking) and what pressing it does. With Hide, a press
+// while Link conducts and nothing is pinned starts a peek instead of a pin, so the picture does not stay up
+// after the song; any press while pinned or peeking clears both.
+struct AutoPipToggle { bool pin, peek; };
+inline AutoPipToggle auto_pip_show(bool on, bool pin, GamePadUiState state, bool song_list) {
+    if (!on) return {false, false};
+    if (!song_list && !pin && auto_pip_peek_lasts(state)) return {false, true};
+    return {true, false};
+}
 } // namespace gfx

@@ -40,6 +40,8 @@
 
 #include "gfx/renderer.h"
 #include "gfx/shader_prebuild.h"
+#include "gfx/gamepad_backdrop_options.h"
+#include "gfx/auto_pip_options.h"
 #if defined(__APPLE__) && defined(WWHD_HAS_METAL)
 #include "gfx/player_question.h"
 #endif
@@ -53,6 +55,8 @@
 #include "report_header.h"
 #include "crash_addr.h"
 #include "build_info.h"
+#include "pipeline_runtime_identity.h"
+extern "C" unsigned g_mod_hook_count;  // mods/guest_mods.cpp: set by a game-code build with code-mod support
 #ifdef WWHD_DECOMP
 #include "decomp/decomp.h"
 #endif
@@ -65,12 +69,17 @@
 #include "mods/mods.h"
 #include "platform/https.h"
 #include "mods/packages.h"
+#include "mods/player_models.h"
+#ifdef __ANDROID__
+#include "platform/android_code_mods.h"
+#endif
 #include "mods/save_backup.h"
 #include "mods/save_folder.h"
 #include "runtime.h"
 #include "mods/mods.h"
 #include "mods/story_world_arrival.h"
 #include "overlay/editor_panel.h"
+#include "overlay/randomizer_tab.h"
 #include "editor/editor_game.h"
 #include "editor/mcp_game.h"
 #if defined(WWHD_SDL_HOST) && !defined(__ANDROID__)
@@ -115,7 +124,16 @@ static void crash_log_raw(int fd, const char* s, size_t n) {
 }
 static void crash_out(int fd, const char* s, size_t n) { crash_context::redact(fd, {s,n}, crash_raw); }
 static void crash_log_only(int fd, const char* s, size_t n) { crash_context::redact(fd, {s,n}, crash_log_raw); }
+#ifdef WWHD_HAS_VULKAN
+extern "C" void wwhd_compile_journal_on_crash() __attribute__((weak));  // gfx/vulkan/compile_journal.cpp
+#endif
+
 static void crash_handler(int sig, siginfo_t* si, void* uctx) {
+    // a crash while compiling a shader or pipeline: noted so the next start leaves it out (compile_journal.h)
+#ifdef WWHD_HAS_VULKAN
+    if (wwhd_compile_journal_on_crash) wwhd_compile_journal_on_crash();
+#endif
+    log_crash_flush();  // the lines still queued for the log file and stderr (the crash log gets the ring below)
     uintptr_t a = (uintptr_t)si->si_addr;
     uintptr_t base = (uintptr_t)PPC_MEM_BASE;
     char path[96];
@@ -219,6 +237,7 @@ static void win_crash_out(int fd, const char* s, size_t n) { crash_context::reda
 static void win_crash_log_only(int fd, const char* s, size_t n) { crash_context::redact(fd, {s,n}, win_crash_log_raw); }
 static LONG WINAPI crash_handler(EXCEPTION_POINTERS* ex) {
     auto code=ex->ExceptionRecord->ExceptionCode;
+    log_crash_flush();  // the lines still queued for the log file and stderr (the crash log gets the ring below)
     std::error_code ec; std::filesystem::create_directories("captures",ec);
     char path[96]; time_t t=time(nullptr); struct tm tmv; localtime_s(&tmv,&t);
     strftime(path,sizeof path,"captures/crash-%Y%m%d-%H%M%S.log",&tmv);
@@ -479,6 +498,16 @@ static void enter_data_folder(int argc, char** argv) {
 extern "C" void synthetic_game_frame(Cpu*, PpcFunc);
 
 int main(int argc, char** argv) {
+    // setup's start check of a newly built game, before it replaces the one before (tools/installer/setup.py
+    // build_identity): proves the binary starts here (its libraries load) and says what it is, then exits.
+    // The pipeline identity keys the prepared shaders (pipeline_runtime_identity.h).
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--build-identity")) {
+            std::printf("{\"version\": \"%s\", \"commit\": \"%s\", \"variant\": \"%s\", \"pipeline\": \"%s\"}\n",
+                        build::version(), build::commit(), build::variant(), wwhd::pipeline_runtime_identity());
+            std::fflush(stdout);
+            return 0;
+        }
 #ifdef __SWITCH__
     main_switch::start();  // (this fork) session log, debug server, boot lines, saved settings
 #else
@@ -501,7 +530,8 @@ int main(int argc, char** argv) {
 #ifdef __SWITCH__
     // (code mods rebuild and replace the executable: desktop only)
 #elif defined(WWHD_DECOMP)
-    mods::code::startup(argc, argv, true);  // the decomp version: never swapped for the normal game's code-mod build
+    // the decomp version: never swapped for the normal game's code-mod build (g_mod_hook_count: its own code-mod support)
+    mods::code::startup(argc, argv, true, g_mod_hook_count != 0);
 #else
     mods::code::startup(argc, argv);
 #endif
@@ -559,6 +589,8 @@ int main(int argc, char** argv) {
 #endif
     bool warm_shaders = false;
     bool save_arg = false;  // --save: the command line wins over a save folder chosen in the Saves tab
+                            // (except the install's own folder: save_override below)
+    std::string randomizer_files;  // --randomizer-files
     bool install_story_notebook = false;
     bool start_mcp = false;
 #ifdef WWHD_HAS_VULKAN
@@ -573,6 +605,8 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--game") && i + 1 < argc) config::game_dir = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) config::save_dir = argv[++i], save_arg = true;
+        // an in-app randomized game's changed files (Android passes its seed folder; the desktop finds it itself)
+        else if (!strcmp(argv[i], "--randomizer-files") && i + 1 < argc) randomizer_files = argv[++i];
         else if (!strcmp(argv[i], "--trace")) g_trace_hle = true;
         else if (!strcmp(argv[i], "--warm-shaders")) warm_shaders = true;
         else if (!strcmp(argv[i], "--install-story-notebook")) install_story_notebook = true;  // setup's step (mods/required.h)
@@ -605,7 +639,7 @@ int main(int argc, char** argv) {
     }
     crash_context::initialize();
     editor_ui::register_tab();  // the world editor's Editor tab (only with --editor)
-    editor_mcp::launch(start_mcp);  // --editor --mcp: Claude / MCP access on now; --mcp alone says it needs --editor
+    randomizer_tab::register_tab();  // Settings > Randomizer (randomized games made in setup)
     index_game_functions();
     install_crash_handler();
     start_log_file();
@@ -613,6 +647,8 @@ int main(int argc, char** argv) {
         // Settings > Graphics > Detailed performance profiling (render_prof.h; WWHD_PROFILE wins)
         std::string saved;
         rprof::start(hostui::get(rprof::kSettingKey, saved) && saved == "1");
+        gfx::gamepad_backdrop::load_options();
+        gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)
         // Settings > Graphics > Shader compile: off (default) / fast (background_shaders.h;
         // WWHD_BG_SHADERS wins)
         bgshaders::start(bgshaders::parse_level(hostui::get(bgshaders::kSettingKey, saved) ? saved.c_str() : nullptr));
@@ -684,9 +720,43 @@ int main(int argc, char** argv) {
         return result;
     }
 #endif
+#ifdef WWHD_DECOMP
+    // the decomp version plays only the game as it is (decomp_mods.cpp): a seed chosen on the Randomizer page needs the
+    // normal game (setup starts that one for it); started anyway, it says so and plays the unrandomized game
+    if (const std::string seed = decomp::mods::randomizer_conflict(); !seed.empty()) {
+        LOG("[randomizer] randomized game %s is selected; the decomp version plays the game as it is", seed.c_str());
+        if (ask_player("Wind Waker HD: randomized game",
+                       "The randomized game " + seed + " is selected, but the decomp version plays only the game as it "
+                       "is. To play the randomized game, start Wind Waker HD without the decomp version.",
+                       {"Play the game as it is", "Quit"}) == 1)
+            return 1;
+    }
+#endif
     if (randomizer::compiled_seed()) {
+        // An in-app seed plays its changed files over the installed game (setup --randomize); a seed
+        // installed as a whole output folder is the game folder itself.
+        // (the install folder: a code-mod build's WWHD_INSTALL_DIR, the macOS app's data folder it starts in,
+        // or the folder holding the game)
+        std::vector<std::filesystem::path> installs;
+        if (const char* install = std::getenv("WWHD_INSTALL_DIR")) installs.emplace_back(install);
+        std::error_code ec;
+        installs.push_back(std::filesystem::current_path(ec));
+        installs.push_back(std::filesystem::absolute(config::game_dir, ec).parent_path());
+        if (!randomizer_files.empty() && std::filesystem::is_regular_file(std::filesystem::path(randomizer_files) / "code" / "cking.rpx", ec)) {
+            randomizer::overlay_root() = randomizer_files;  // (checked against the build's identity below)
+            LOG("[randomizer] seed files: %s over %s", randomizer_files.c_str(), config::game_dir.c_str());
+            installs.clear();
+        }
+        for (const auto& install : installs) {
+            const auto overlay = randomizer::overlay_directory(install);
+            if (!overlay.empty() && std::filesystem::is_regular_file(overlay / "code" / "cking.rpx", ec)) {
+                randomizer::overlay_root() = overlay.string();
+                LOG("[randomizer] seed files: %s over %s", randomizer::overlay_root().c_str(), config::game_dir.c_str());
+                break;
+            }
+        }
         // The generator can replace a seed in place. Check before touching any save files.
-        const std::string rpx = config::game_dir + "/code/cking.rpx";
+        const std::string rpx = randomizer::game_rpx(config::game_dir);
         bool matches = false;
         try {
             matches = randomizer::valid_identity() && mods::hash::sha256_file(rpx) == g_guest_build_rpx_sha256;
@@ -701,26 +771,102 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    if (randomizer_paths::legacy_preflight_required(randomizer::compiled_seed(), warm_shaders)) {
-        std::string why;
-        if (!save_folder::legacy_randomizer_preflight(config::save_dir, host::config_dir(), save_arg, why)) {
-            LOG("[save-folder] %s", why.c_str());
-            ask_player("Wind Waker HD: separate randomized saves", why, {"Quit"});
-            return 1;
-        }
-    }
-    config::save_dir = randomizer::save_directory(config::save_dir, save_arg);
     const std::string seed_namespace = randomizer::compiled_seed() ?
         std::string("randomizer-") + g_guest_build_rpx_sha256 : std::string();
+    // Freeze declarative package metadata before recovery, cloud choices,
+    // backups or native/guest package activation can touch a save.
+    mods::manager::load_saved();
+    mods::cemu::set_vulkan(render::requested()==render::Api::Vulkan);
+    mods::content::set_game_root(config::game_dir);
+    mods::packages::set_code_mod_support(guestmods::hooks_built() && mods::code::enabled());
+#ifdef __ANDROID__
+    mods::packages::set_save_profile_support(host::android::save_profile_preparation_available(),
+        "Update the Android app before activating a mod with a separate save profile");
+#endif
+
+#ifdef __ANDROID__
+    constexpr const char* mod_recovery = "To recover from a failed launch, return to setup, turn code mods off and rebuild. Then disable the problematic mod in Settings > Mods before turning code mods on again.";
+#else
+    constexpr const char* mod_recovery = "To recover, launch with WWHD_CODE_MODS=0, disable the problematic mod in Settings > Mods, then restart.";
+#endif
+    // --save with the install's own folder is how every launcher starts the game: that is the default
+    // folder, not an override. Decided on the folder as given, before a randomized game or a save
+    // profile moves it, so those start the same way from a launcher as without --save.
+    bool save_override = save_arg;
+#ifndef __ANDROID__
+    if (save_arg) {
+        std::error_code ec;
+        std::vector<std::filesystem::path> installs{std::filesystem::path(host::exe_dir()).parent_path(),
+                                                    std::filesystem::current_path(ec)};
+        if (const char* install = std::getenv("WWHD_INSTALL_DIR")) installs.emplace_back(install);
+        save_override = !save_folder::install_default(config::save_dir, installs);
+    }
+#endif
+    mods::save_profile::Selection save_profile;
+    mods::save_profile::Paths save_paths;
+    save_folder::Policy save_policy;
+    try {
+        save_profile=mods::packages::startup_save_profile();
+        if (randomizer::compiled_seed() && !save_profile.empty())
+            throw std::runtime_error("A randomized executable cannot also activate a mod with a separate save profile. Use the original game executable for this mod.");
+        if (randomizer_paths::legacy_preflight_required(randomizer::compiled_seed(), warm_shaders)) {
+            std::string why;
+            if (!save_folder::legacy_randomizer_preflight(config::save_dir, host::config_dir(), save_override, why)) {
+                LOG("[save-folder] %s", why.c_str());
+                ask_player("Wind Waker HD: separate randomized saves", why, {"Quit"});
+                return 1;
+            }
+        }
+        // Setup and launchers pass --save with the install's default folder: that is no
+        // choice of the player, so a randomized game still gets its own per-seed folder.
+        config::save_dir = randomizer::save_directory(config::save_dir, randomizer::explicit_save_folder(save_override, config::save_dir));
+        save_paths=mods::save_profile::paths(save_profile,config::save_dir,host::config_dir(),save_override);
+        if (randomizer::compiled_seed()) {
+            save_paths.preferences = randomizer::config_directory(host::config_dir());
+            save_paths.backups = randomizer_paths::backups(config::save_dir, seed_namespace);
+        }
+        save_policy.namespace_key=save_paths.namespace_key;
+        save_policy.backups=save_paths.backups;
+        save_policy.protected_roots=save_paths.protected_roots;
+        if(!save_profile.empty()) {
+            save_policy.actual_save_roots.push_back(config::save_dir);
+            // The ordinary cloud target is an actual save, not a newly chosen
+            // cloud container. Keep profile saves outside that existing tree.
+            if(auto normal=save_folder::read_choice(save_folder::choice_file(host::config_dir()))) {
+                if(!normal->folder.empty()) {
+                    save_policy.protected_roots.push_back(normal->folder);
+                    save_policy.actual_save_roots.push_back(normal->folder);
+                }
+                if(!normal->copy_from.empty())save_policy.protected_roots.push_back(normal->copy_from);
+            }
+#ifdef _WIN32
+            save_policy.windows_budget=true;
+#endif
+            mods::save_profile::check_budget(save_paths,save_policy.windows_budget);
+            // Launchers also pass --save: it selects the ordinary root, never
+            // permission for a profile mod to use the player's normal save.
+            config::save_dir=save_paths.save.string();
+        }
+        save_paths.protected_roots=save_policy.protected_roots;
+        ss::set_save_profile(save_profile,save_paths);
+#ifdef __ANDROID__
+        if(!warm_shaders&&!getenv("WWHD_DSWEEP")&&host::android::save_profile_preparation_available())
+            host::android::prepare_game_save(std::filesystem::absolute(config::save_dir).string());
+#endif
+    } catch(const std::exception& e) {
+        fatal("Cannot select save profile: %s\n%s",e.what(),mod_recovery);
+    }
+
     // Save backups (Mods tab): a restore chosen there is applied now, before the game reads saves.
     // A shader warm-up run (setup, Android's preparation activity) never touches saves.
 #ifndef __ANDROID__
     // A save folder chosen in Settings > Saves (save_folder.h), for example inside a cloud folder:
     // a change made there is applied now, and the folder is checked before the game reads its save.
-    if (!save_arg && !warm_shaders) {
-        const auto chosen = save_folder::startup(config::save_dir, randomizer::config_directory(host::config_dir()), ask_player,
-                                                 [](const std::string& line) { LOG("%s", line.c_str()); }, seed_namespace);
+    if (!save_override && !warm_shaders) {
+        const auto chosen = save_folder::startup(config::save_dir, save_paths.preferences, ask_player,
+                                                 [](const std::string& line) { LOG("%s", line.c_str()); }, save_policy, seed_namespace);
         if (chosen.quit) {
+            log_flush();
             fflush(stderr);
             _Exit(0);
         }
@@ -731,16 +877,21 @@ int main(int argc, char** argv) {
     if (randomizer::compiled_seed() && backup_dir.empty())
         backup_dir = randomizer_paths::backups(config::save_dir, seed_namespace);
     mods::saves::startup(config::save_dir, [](const std::string& line) { LOG("%s", line.c_str()); }, !warm_shaders,
-                         backup_dir);
-    mods::manager::load_saved();  // player choices, before the game starts
-    mods::cemu::set_vulkan(render::requested()==render::Api::Vulkan);
-    mods::content::set_game_root(config::game_dir);  // loose imports (fan translations) find their game path
-    mods::packages::set_code_mod_support(guestmods::hooks_built() && mods::code::enabled());
+                         backup_dir.empty() ? save_paths.backups : backup_dir);
     // game code with mod hooks while the code-mod setting is off: guest code mods stay unloaded, the port's own
     // hooked services (story mods, the editor's live edits) still run; without hooks guestmods::init says so
     if (guestmods::hooks_built() && !mods::code::enabled())
         LOG("[code mods] off (setting or WWHD_CODE_MODS): guest code mods are not loaded; the port's own services keep their hooks");
-    mods::packages::initialize();
+    try { mods::packages::initialize(); }
+    catch(const std::exception& e) { fatal("Cannot start mods: %s\n%s",e.what(),mod_recovery); }
+    // GameCube player models: the save files' choices (mod manager) to the runtime, live (mods/player_models.h)
+    player_models::set_resolver([](const std::string& id) { return mods::packages::player_model_szs(id); });
+    player_models::set_new_game_listener([](int file) { mods::packages::player_model_new_game(file); });
+    mods::packages::set_player_model_sink([](const std::vector<std::pair<std::string, std::string>>& files) {
+        std::array<player_models::Choice, player_models::kFiles> c;
+        for (size_t i = 0; i < c.size() && i < files.size(); i++) c[i] = {files[i].first, files[i].second};
+        player_models::set_choices(c);
+    });
 #ifdef __SWITCH__
     main_switch::after_mods();  // (this fork) env.txt's mods through the mod manager
 #endif
@@ -765,11 +916,12 @@ int main(int argc, char** argv) {
         });
 
     LoadedModule m{};
-    std::string rpx = config::game_dir + "/code/cking.rpx";
+    std::string rpx = randomizer::game_rpx(config::game_dir);
     if (!load_rpx(rpx, m)) fatal("cannot load %s", rpx.c_str());
     if (m.entry != g_recomp_entry_point) fatal("%s does not match the recompiled code", rpx.c_str());
     LOG("[boot] loaded %s (%s build, title %s): entry %08X sda %08X sda2 %08X data end %08X", rpx.c_str(),
         g_guest_build_name, g_guest_build_title_id, m.entry, m.sda_base, m.sda2_base, m.data_end);
+    if (m.relocated) LOG("[boot] relocations changed %u places of the loaded game code and data", m.relocated);
 
     dispatch::init();
     // the story system's required package (mods/required.h): what is installed, no network at the start.
@@ -793,13 +945,19 @@ int main(int argc, char** argv) {
         }
         printf("{\"ok\": %s, \"message\": \"%s\"}\n", ok ? "true" : "false", quoted.c_str());
         fflush(stdout);
+        log_flush();
         _exit(ok ? 0 : 1);
     }
     if (mods::packages::has_code_mod_support() && mods::required::check_local()) mods::packages::refresh_guest_startup();
     // the world editor's inspector: only with --editor (or WWHD_EDITOR=1), so a normal start copies no manifest
     // into an editor session; set_launch_mode ran in the argument loop above, before any package loads
     if (editor::enabled()) guestmods::set_package_observer(editor::register_package);
-    guestmods::init();  // trusted manager packages, before guest threads start
+    try { guestmods::init(); }  // trusted manager packages, before guest threads start
+    catch(const std::exception& e) { fatal("Cannot load code mods: %s\n%s",e.what(),mod_recovery); }
+    // MCP reads live game globals. Publish its listener only after the RPX is mapped
+    // and package initialization is finished, so an early read_state cannot access
+    // unmapped memory or observe a partially initialized package registry.
+    editor_mcp::launch(start_mcp);  // --mcp still requires --editor
     // mods skipped because a requirement can't be met (the GameCube game for mods is gone, ...): the rest started
     for (const auto& line : mods::packages::startup_problems()) LOG("[mods] skipped: %s", line.c_str());
     // the island arrival notice (story_world_arrival.h): an overlay layer only when a loaded package

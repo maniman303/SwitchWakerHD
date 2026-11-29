@@ -43,6 +43,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "input.h"
 #include "overlay/hostui.h"
 #include "overlay/overlay.h"
+#include "platform/core_switch.h"
 #include "platform/debug_switch.h"
 #include "platform/host.h"
 #include "platform/input_switch.h"
@@ -1623,7 +1624,11 @@ void init() {
     window_wanted(g_winW, g_winH);  // the first swapchain at the current mode's size
     init_swapchain();
     frame_pacing::start();  // (this fork, #23)
-    shaders_init(shader_cache_progress);  // the game shaders' worker and caches (dk_shaders.h)
+    // Eden's release deko3d aborts when the start-up bar presents before the first game frame. The
+    // ordinary-memory fallback has no progress bar there; hardware keeps the cached start-up bar.
+    const bool emulated = core_switch::emulated_guest_memory();
+    if (emulated) LOG("[dk] start-up shader progress bar off (emulated guest memory)");
+    shaders_init(emulated ? nullptr : shader_cache_progress);  // the game shaders' worker and caches (dk_shaders.h)
     log_heap("after the deko3d setup");
     input::init();
 }

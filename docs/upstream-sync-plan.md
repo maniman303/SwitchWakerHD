@@ -1,5 +1,43 @@
 # Upstream sync to devel (after v0.2.11): plan
 
+Status (2026-11-28): **fourth sync, to upstream `devel` ef322bb2**, from `bfd7dd6f`
+(1,095 commits; 1,410 files in the upstream diff). The decomp submodule moved from `2c1deae` to
+`78fc1fc0`. The next sync starts from `ef322bb2` / `78fc1fc0`.
+
+Switch-side choices in this sync:
+
+- kept the fork's hot paths: direct `Cpu::preempt` on Switch, host float conversions, GX2 command
+  staging/register-pair merging, deko3d HUD marks and late-flip counters, deferred message wakes and
+  the waiter-aware queue, inline render-profiler toggles, translated overlay rows, single-screen mode,
+  and no native guest libraries on Horizon;
+- took upstream's game/runtime fixes and features: regional/randomizer data, sound-fade timing, moon-jump
+  policy, achievements/game progress, player models and Link colours, shop-ship return, new camera/input
+  options, save-profile checks, test aids, rendering improvements and the current recompiler hooks; the
+  Switch settings bridge now lists all 27 built-in mod variables (the Eden start-up check found the old
+  13-entry list), and the Miiverse data constructors return `this` rather than the generic stub's null;
+- the old normal-build `true60.cpp` implementation is retired upstream. The decomp build has the new
+  `runtime/src/t60` implementation; normal Switch builds use frame interpolation as upstream does;
+- decomp on Switch defaults to fast mode, but ThinLTO and Vulkan native draw packets are off. GNU
+  `ld -r` plus `elf_localize.py` keeps units isolated. Because this fork's `Cpu::preempt` uses the byte
+  upstream leaves free, decomp builds use one explicit larger `Cpu` layout for both gamecode and runtime;
+- `core_switch.cpp` keeps Horizon's code-memory mapping and falls back to ordinary `svcMapMemory`
+  mappings only when that SVC is unavailable (Eden), moving the reservation to general ASLR space because
+  Eden rejects code-region mappings intermittently. The deko3d start-up progress bar is skipped only on that
+  fallback (Eden aborts when it presents before the first game frame); the hardware path is unchanged;
+- machine-specific paths, commands, artifacts and the USA-dump requirement are in ignored
+  `build/UPDATE-NOTES.md`.
+
+Verification for this sync: 172 recompiler/decomp tests passed (5 platform skips), including the
+native-call rules and host compiler probes with the pinned Zig compiler; a full `gen.py --no-game` pass glued
+2,251/2,253 sources for 999 game units;
+the Switch decomp runtime/flags compile probe passes, and the focused Switch settings parser test passes
+with all 27 mod variables. The normal EU NRO builds. In Eden it maps all guest memory, loads all 24,453
+current DKSH shaders, starts deko3d and starts the guest main thread; Eden then exits with
+`STATUS_FATAL_APP_EXIT` before the first game frame. The exact logs and remaining emulator boundary are in
+`build/UPDATE-NOTES.md`; hardware performance and gameplay remain unverified.
+
+Previous syncs:
+
 Status (2026-11-03): **third sync, to upstream `devel` bfd7dd6f (v0.5.0 + 248 commits)**, on
 feature/upstream-sync-bfd7dd6 (worktree `~/Documents/SwitchWakerHD-sync`; the same method: `git diff 909337f7 bfd7dd6f
 | git apply -3`, 751 upstream commits, 760 files); **the next sync starts from bfd7dd6f**. 26 files conflicted; the

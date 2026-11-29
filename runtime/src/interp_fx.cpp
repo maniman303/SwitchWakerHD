@@ -1,14 +1,12 @@
 // Frame interpolation of effects. See interp.cpp for the pass structure: logic pass (logic
 // S -> S+1, everything drawn at t = 1/(N+1)) and hold passes (no logic; hold pass k drawn at
 // t = (k+1)/(N+1), the last one, the record pass, at S+1). At 60 fps (N = 1) the logic pass is
-// drawn halfway and the one hold pass is the record pass. In true 60 (true60.cpp) the full passes
-// are the logic passes and the half passes the hold passes for every 30 Hz process; things driven
-// by 60 Hz processes (Link, the follow camera) are not blended.
+// drawn halfway and the one hold pass is the record pass.
 //
 // Per-step work in drawing code is held back on hold passes (it ran twice per step before):
 // particle calc, J3DFrameCtrl::update from Draw, the sea's scroll counter, bush calc; the world
 // systems in dScnPly_Draw (grass/tree/wood/flower calc, g_Counter.mTimer, ...) are held back by
-// true60.cpp (site_025B00B0).
+// game_hooks.cpp (site_025B00B0).
 // On blended passes these are drawn between the previous step and this one at the pass's fraction
 // (the exact values are back at the start of the next pass, after the painter has drawn the pass).
 // Values that only logic computes (particles, sprites, sway, waves) are blended on the logic pass,
@@ -23,7 +21,7 @@
 //   - material animations (btk, brk, ...): the frame they are evaluated at,
 //   - grass/tree/flower sway slots, bush animation matrices, cloth (flags, sails) vertices.
 // Billboards need nothing here: they are J3D models (viewCalc blending) drawn with the blended
-// camera. The attention arrow too, except in true 60 (see hook_024EC1C8).
+// camera. The attention arrow too.
 //
 // debug: WWHD_INTERP_FX=mask turns parts off (1 particles, 2 sea, 4 material animations, 8 hold
 // back per-step work on hold passes, 16 grass/tree/flower/bush/cloth, 32 weather and sky sprites,
@@ -51,7 +49,14 @@
 #include "interp_slots.h"
 #include "interp_trail.h"
 #include "runtime.h"
-#include "true60.h"
+#ifdef WWHD_DECOMP_FAST
+#include "cheapib/cheapib_s2.h"  // (stage 2: material animations noted on the logic pass)
+#endif
+#if WWHD_DECOMP
+#include "t60/t60_particles.h"  // (true 60: the particle calc on every step)
+#include "t60/t60.h"  // (t60::tick30: WWHD_T60_PTCL_TRACE)
+#include "t60/t60_draw.h"  // (t60::draw::words_owns)
+#endif
 
 namespace interp {
 bool enabled();
@@ -75,6 +80,7 @@ uint64_t record_stamp();
 bool display_record_blended();    // (the pass being drawn or painted)
 uint64_t display_record_stamp();
 void exact_after_pass(uint32_t ea, uint32_t value, int size);  // (blended record pass: put back before the next logic)
+void keep_draw_side(uint32_t ea);  // a draw's GPU buffer selector: a kept actor's put-back leaves it (interp_keep.h)
 }  // namespace interp
 
 extern "C" {
@@ -209,9 +215,58 @@ void for_each_ptcl(uint32_t mgr, uint32_t group, F&& f) {
     }
 }
 
+// debug: WWHD_T60_PTCL_TRACE=FILE: the particles at each 30 Hz frame end (the calc of the frame's tick30 step, before
+// any drawing blend or history state is written), one line per group with particles: frame tag (g_Counter.mCounter0
+// 101FF558), group, count, mean age, centroid x y z, mean size, mean alpha (particle trajectory runs: B at N steps
+// against A at 30 Hz, tools/ptcltraj.py)
+void ptcl_trace(uint32_t mgr, uint32_t group) {
+    static FILE* f = [] {
+        const char* e = getenv("WWHD_T60_PTCL_TRACE");
+        FILE* o = e ? fopen(e, "w") : nullptr;
+        if (o) setvbuf(o, nullptr, _IOLBF, 0);
+        return o;
+    }();
+    if (!f) return;
+    unsigned n = 0;
+    double age = 0, c[3] = {0, 0, 0}, sz = 0, al = 0;
+    for_each_ptcl(mgr, group, [&](uint32_t p, uint32_t) {
+        const PtclState s = read_ptcl(p);
+        n++;
+        age += s.age;
+        for (int k = 0; k < 3; k++) c[k] += wf(s.w[kWPos + k]);
+        sz += wf(s.w[kWSize]);
+        al += wf(s.w[kWAlpha]);
+    });
+    if (!n) return;
+    fprintf(f, "%u %u %u %.4f %.3f %.3f %.3f %.4f %.4f\n", ld32(GD(0x101FF558)), group, n, age / n, c[0] / n, c[1] / n,
+            c[2] / n, sz / n, al / n);
+}
+
+// true 60 (decomp build): emitter translations (+0x22C) drawn at W. The bow wave's draw (dPa_waveEcallBack::draw
+// 025A9508, its executeAfter 025A92F4 in the callback's slot 0x24) builds its head vertex from the emitter translation, the
+// newest step's, while its particles and the hull are drawn at W (draw_lag steps back): the head ran one step ahead of the
+// hull (22 units while sailing). t60_ptcl_step keeps a short per-step history of such an emitter's translation and writes
+// W's for the pass; it is put back at the next pass start (fx_pass_start / ptcl_restore) when the words are still the
+// drawn ones (an execute that set them since keeps its value). Draw only. WWHD_T60_EMTR_DRAW=0: off (the negative control).
+struct EmtrApplied {
+    uint32_t emtr;
+    uint32_t exact[3], drawn[3];
+};
+std::vector<EmtrApplied> g_emtr_applied;
+constexpr uint32_t kEmtrTrans = 0x22C;
+void emtr_restore() {
+    for (const EmtrApplied& a : g_emtr_applied) {
+        uint32_t* w = (uint32_t*)ppc_ptr(a.emtr + kEmtrTrans);
+        if (w[0] == a.drawn[0] && w[1] == a.drawn[1] && w[2] == a.drawn[2])
+            for (int i = 0; i < 3; i++) w[i] = a.exact[i];
+    }
+    g_emtr_applied.clear();
+}
+
 void ptcl_restore() {
     for (const Applied& a : g_ptcl_applied) write_ptcl(a.ptcl, a.w);
     g_ptcl_applied.clear();
+    emtr_restore();
 }
 // a particle's drawn values at t (from its exact values and what the logic pass recorded)
 void ptcl_mid(const Applied& ap, float t, uint32_t* mid) {
@@ -378,12 +433,34 @@ void temp_reapply(float t) {  // blended hold pass, after temp_restore at the pa
     g_temp.swap(g_temp_keep);
     g_temp_keep.clear();
 }
+// Logic about to compute the words in [lo, lo + len) (a world system's calc on a pass where it steps): the exact values
+// of the ones still shown blended are put back (in reverse order: an s16 entry keeps its whole word) and their entries
+// dropped, also those kept for a later blended hold pass, so the calc starts from the exact state and neither the pass
+// start's put-back nor a later re-apply writes the old values over what it computes. Frame interpolation alone: never
+// (the world block runs on logic passes, after the pass start put everything back); true 60 (decomp build): the steps
+// before the tick30 step are blended hold passes that run converted world systems.
+// Decomp build only (the normal build: no change).
+void temp_put_back(uint32_t lo, uint32_t len) {
+#if !WWHD_DECOMP
+    (void)lo, (void)len;
+    return;
+#else
+    auto in = [&](const Temp& e) { return e.addr - lo < len; };
+    int n = 0;
+    for (auto it = g_temp.rbegin(); it != g_temp.rend(); ++it)
+        if (in(*it)) st32(it->addr, it->exact), n++;
+    static uint64_t calls = 0;  // (the log: the 1st, 2nd, 4th, 8th, ... time; never without true 60)
+    if (n && (++calls, !(calls & (calls - 1)))) LOG("[interp-fx] %d blended words put back before a world system's calc at %08X (%llu times)", n, lo, (unsigned long long)calls);
+    g_temp.erase(std::remove_if(g_temp.begin(), g_temp.end(), in), g_temp.end());
+    g_temp_keep.erase(std::remove_if(g_temp_keep.begin(), g_temp_keep.end(), in), g_temp_keep.end());
+#endif
+}
 bool plausible(float v) { return v == 0.0f || (std::fabs(v) > 1e-12f && std::fabs(v) < 1e9f); }
 
 // ---------------------------------------------------------------------------------------------
 // Grass, trees and flowers (and other drawing effects: cloth, hookshot chain, Link's sparkles) use
 // g_Counter.mTimer (101FF560) as their clock; dScnPly_Draw increments it in its world-system
-// block, which true60.cpp (site_025B00B0) runs on full passes only. Each kind keeps animation slots
+// block, which game_hooks.cpp (site_025B00B0) runs on logic passes only. Each kind keeps animation slots
 // (interp_slots.h) written by its calc (in that block): 8 shared wind sway slots as a function of
 // mTimer, and slots of their own for plants that are hit, cut or walked through (bent grass and
 // flowers, shaking trees, the falling top of a cut tree). Layout per kind: slot array (packet
@@ -424,6 +501,7 @@ struct SwayRec {
 void sway_calc(Cpu* c, int k, void (*orig)(Cpu*)) {
     const SwayKind& sk = kSway[k];
     uint32_t pk = c->r[3];
+    temp_put_back(pk + sk.base, sk.stride * sk.slots);  // (the calc reads its slots: exact values only)
     orig(c);
     if (!on(16) || !halfway()) return;
     SwayRec& r = g_sway[k];
@@ -737,6 +815,10 @@ no_dump:
 
 // particle calc of groups 7-8 in dScnPly_Draw, followed by g_Counter.mTimer++
 extern "C" void hook_025A8148(Cpu* c) {
+#if WWHD_DECOMP
+    // (true 60 step passes: the calc runs; the decompilation counts mTimer once per 30 Hz frame, t60/t60_particles.h)
+    if (t60::particles::steps_here()) return f_025A8148_orig(c);
+#endif
     if (hold_back()) {
         st32(kCounterTimer, ld32(kCounterTimer) - 1);  // cancels the increment that follows
         return;  // particles are held back on hold passes anyway
@@ -747,6 +829,7 @@ extern "C" void hook_025A8148(Cpu* c) {
 extern "C" void hook_025D0994(Cpu* c) {
     if (hold_back()) return;
     uint32_t pk = c->r[3];
+    temp_put_back(pk + kWoodAnm, kWoodAnmStride * kWoodAnms);  // (as sway_calc)
     f_025D0994_orig(c);
     if (!on(16) || !halfway()) return;
     bool valid = g_wood.pkt == pk && g_wood.step + 1 == interp::hold_pass_count() && g_wood.w.size() == kWoodAnms * kWoodWords;
@@ -781,8 +864,88 @@ extern "C" void hook_025D0994(Cpu* c) {
 // frame interpolation. Advanced once per logic step, shown at the pass's fraction
 // (interp_fade.h bytes_call). Tree data: packet +0x9C, 0xA8 apart, alpha at +3.
 extern "C" void f_025CA6EC_orig(Cpu* c);
+// The game reads one of update's matrices: animation (025C6D40, logic) copies the cut top's mTopMtx (slot +0x24) into
+// the tree's mFallenTopMtx (data +0x70) when it lands, and places the smoke with it. update builds the matrices from
+// the slots' angles and the top's offset, which a blended pass shows blended (sway_calc); the step's record pass
+// builds them exactly again before the next logic pass. When pacing drops the rest of a step (its record pass
+// included), the next logic pass found the blended matrices, and a top landing then rested at a blended pose. After
+// update on a blended pass the exact matrices of the slots shown blended are built as update builds them (the game's
+// matrix functions, the exact angles and offsets) and put in when the next pass starts (fx_pass_start); the pass draws
+// what update built. (debug: WWHD_INTERP_TREE_MTX=0 leaves them as before.)
+namespace {
+constexpr uint32_t kTreeAnm = 0x2A9C, kTreeAnmStride = 0x84, kTreeData = 0x9C, kTreeDataStride = 0xA8;
+constexpr int kTreeAnms = 72, kTreeDatas = 64, kTreeMtxWords = 24;  // mTopMtx +0x24, mTrunkMtx +0x54 (3x4 each)
+struct TreeMtxExact { uint32_t ea; uint32_t w[kTreeMtxWords]; };
+std::vector<TreeMtxExact> g_tree_exact;  // put in at the next pass start
+void tree_exact_matrices(Cpu* c, uint32_t pk) {
+    static const bool off = getenv("WWHD_INTERP_TREE_MTX") && atoi(getenv("WWHD_INTERP_TREE_MTX")) == 0;  // debug: 0 = old
+    if (off) return;
+    const uint32_t lo = pk + kTreeAnm, len = kTreeAnmStride * kTreeAnms;
+    bool blended[kTreeAnms] = {};
+    int n = 0;
+    for (const Temp& e : g_temp)
+        if (e.addr - lo < len) n += !blended[(e.addr - lo) / kTreeAnmStride], blended[(e.addr - lo) / kTreeAnmStride] = true;
+    if (!n) return;
+    static const uint32_t kStack = GD(0x1048D0CC);  // update's work matrix
+    static const uint32_t kRotY = GC(0x025F1884), kConcatX = GC(0x025F1BF4), kConcatY = GC(0x025F1C28), kCopy = GC(0x028E90D4);
+    uint32_t stack[12], drawn[kTreeAnms][0x84 / 4];
+    for (int k = 0; k < 12; k++) stack[k] = ld32(kStack + 4 * k);
+    for (int i = 0; i < kTreeAnms; i++)
+        if (blended[i]) for (int k = 0; k < 0x84 / 4; k++) drawn[i][k] = ld32(lo + kTreeAnmStride * i + 4 * k);
+    for (auto it = g_temp.rbegin(); it != g_temp.rend(); ++it)  // the exact slot values (an s16 entry: its whole word)
+        if (it->addr - lo < len) st32(it->addr, it->exact);
+    const uint32_t sp = c->r[1], lr = c->lr, r3 = c->r[3], r4 = c->r[4], r5 = c->r[5];
+    auto rot = [&](uint32_t a, uint32_t ax, uint32_t ay, uint32_t to) {  // update's rotateY, concatenate X, Y; copy
+        const int16_t cut = (int16_t)ld16(a + 0xA);
+        guest_call(c, kRotY, {kStack, (uint32_t)(int32_t)cut});
+        guest_call(c, kConcatX, {kStack, (uint32_t)(int32_t)(int16_t)ld16(a + ax)});
+        guest_call(c, kConcatY, {kStack, (uint32_t)(int32_t)(int16_t)((int16_t)ld16(a + ay) - cut)});
+        guest_call(c, kCopy, {kStack, a + to});
+    };
+    for (int i = 0; i < kTreeAnms; i++)
+        if (blended[i]) {
+            const uint32_t a = lo + kTreeAnmStride * i;
+            rot(a, 0x4, 0x6, 0x24);  // mTopMtx: mTopAngleX, mTopAngleY
+            rot(a, 0x8, 0x2, 0x54);  // mTrunkMtx: mTrunkAngleX, mTrunkAngleY
+        }
+    c->r[1] = sp, c->lr = lr, c->r[3] = r3, c->r[4] = r4, c->r[5] = r5;
+    // the translations, as update's loop over the trees sets them (active, not clipped this pass; the top of a tree
+    // that has not landed: its position + the top's offset; the trunk: its position)
+    for (int t = 0; t < kTreeDatas; t++) {
+        const uint32_t d = pk + kTreeData + kTreeDataStride * t;
+        const uint8_t state = ld8(d);
+        const int i = (int8_t)ld8(d + 2);
+        if (!(state & 2) || (state & 4) || i < 0 || i >= kTreeAnms || !blended[i]) continue;
+        const uint32_t a = lo + kTreeAnmStride * i;
+        for (int k = 0; k < 3; k++) {
+            const float p = u32_as_f32(ld32(d + 4 + 4 * k));
+            if (!(state & 8)) st32(a + 0x24 + 4 * (3 + 4 * k), f32_as_u32(p + u32_as_f32(ld32(a + 0x18 + 4 * k))));
+            st32(a + 0x54 + 4 * (3 + 4 * k), ld32(d + 4 + 4 * k));
+        }
+    }
+    for (int i = 0; i < kTreeAnms; i++)
+        if (blended[i]) {
+            const uint32_t a = lo + kTreeAnmStride * i;
+            TreeMtxExact x{a + 0x24, {}};
+            for (int k = 0; k < kTreeMtxWords; k++) x.w[k] = ld32(a + 0x24 + 4 * k);
+            g_tree_exact.push_back(x);
+            for (int k = 0; k < 0x84 / 4; k++) st32(a + 4 * k, drawn[i][k]);  // the pass draws what update built
+        }
+    for (int k = 0; k < 12; k++) st32(kStack + 4 * k, stack[k]);
+    static int tr = trace_left(4);
+    if (tr) {
+        tr--;
+        LOG("[interp-fx] trees: exact matrices of %d blended slots kept for the next pass (t %.3f)", n, interp::pass_t());
+    }
+}
+}  // namespace
 extern "C" void hook_025CA6EC(Cpu* c) {
-    if (!on(8) || true60::enabled() || interp::in_execute()) { f_025CA6EC_orig(c); return; }
+    if (!on(8) || interp::in_execute()) {
+        const uint32_t pk = c->r[3];
+        f_025CA6EC_orig(c);
+        if (on(16) && halfway()) tree_exact_matrices(c, pk);
+        return;
+    }
     const uint32_t pk = c->r[3];
     static interp::fade::BytesGate<64> gate;
     uint8_t v[64];
@@ -801,6 +964,7 @@ extern "C" void hook_025CA6EC(Cpu* c) {
         st8(pk + 0x9C + 0xA8 * i + 3, v[i]);
         if (v[i] != gate.after[i]) interp::exact_after_pass(pk + 0x9C + 0xA8 * i + 3, gate.after[i], 1);
     }
+    if (on(16) && halfway()) tree_exact_matrices(c, pk);
 }
 extern "C" void hook_0254C6C4(Cpu* c) { sway_calc(c, 0, f_0254C6C4_orig); }
 extern "C" void hook_025C9948(Cpu* c) { sway_calc(c, 1, f_025C9948_orig); }
@@ -989,6 +1153,17 @@ void cloth_packet_fields(Cpu* c, ClothPacketKind kind, void (*original)(Cpu*), c
 void cloth_packet(Cpu* c, ClothPacketKind kind, void (*original)(Cpu*), std::initializer_list<PacketField> fields) {
     cloth_packet_fields(c, kind, original, fields);
 }
+// The custom cloth packets' GPU buffer sets: two sets of GX2 buffers (0x254 bytes each) and the word
+// after them, flipped by every upload (issue #446, interp_keep.h). Registered on every upload, so
+// that a kept actor's put-back leaves the word as the upload left it. Offsets from the packet (r3),
+// read from each upload's code: the sets' base register + 0x950 (2 x 2 buffers) or + 0x4A8 (2 x 1).
+constexpr uint32_t kGpuSetGridSail = 0xCE8 + 0x950, kGpuSetPirateSail = 0xA4 + 0x950, kGpuSetFortressFlag = 0xA4 + 0x950,
+                   kGpuSetBuoyFlag = 0xD24 + 0x950, kGpuSetBuoyPole = 0x1F1C + 0x4A8, kGpuSetPirateFlag = 0x914 + 0x950,
+                   kGpuSetMantle = 0x8BC + 0x4A8, kGpuSetSandFloor = 0x18CF0 + 0x4A8, kGpuSetTapestry = 0xA4 + 0x950,
+                   kGpuSetGoalFlag = 0xA8 + 0x950;
+void gpu_set(Cpu* c, uint32_t offset) {
+    if (interp::enabled()) interp::keep_draw_side(c->r[3] + offset);
+}
 
 // mDoExt_3DlineMat1 (textured: ropes, grapple, bridges) and mDoExt_3DlineMat0 (plain: Ganondorf's
 // hair, Puppet Ganon's strings, Moblin and Stalfos weapon ropes, chained items) generate their GPU
@@ -1001,9 +1176,13 @@ struct LineLayout { uint32_t count, points, lines; };
 constexpr LineLayout kLineMat1Layout{0x17C, 0x17E, 0x184}, kLineMat0Layout{0x13C, 0x13E, 0x144};
 std::unordered_map<uint64_t, std::vector<uint32_t>> g_line_layouts;  // (kind << 32 | packet) -> layout seen
 void line_packet(Cpu* c, void (*original)(Cpu*), ClothPacketKind kind, const LineLayout& lay) {
-    if (!on(16) || true60::enabled() || interp::in_execute()) { original(c); return; }
+    if (!on(16) || interp::in_execute()) { original(c); return; }
     static const bool off = getenv("WWHD_INTERP_LINES") && !atoi(getenv("WWHD_INTERP_LINES")); // diagnostic ablation
     if (off) { original(c); return; }
+#if WWHD_DECOMP
+    // (true 60: a converted owner's lines are drawn at the world's time by t60_draw's words history)
+    if (t60::draw::words_owns(t60::draw::drawing())) { original(c); return; }
+#endif
     const uint32_t packet = c->r[3];
     const uint32_t count = ld16(packet+lay.count);
     const uint32_t points = std::min(c->r[4] & 0xFFFFu, uint32_t(ld16(packet+lay.points)));
@@ -1036,11 +1215,13 @@ extern "C" void hook_025EA548(Cpu* c) { line_packet(c, f_025EA548_orig, kLineMat
 extern "C" void hook_025EAF58(Cpu* c) { line_packet(c, f_025EAF58_orig, kLineMat0, kLineMat0Layout); }
 extern "C" void f_021625DC_orig(Cpu*); // daHo_packet_c upload (KoRL sail)
 extern "C" void hook_021625DC(Cpu* c) {
+    gpu_set(c, kGpuSetGridSail);
     const uint32_t p = c->r[3];
     cloth_packet(c, kGridSail, f_021625DC_orig, {{p+0xAC, 12, true}, {p+0xE0, 85*3*3}});
 }
 extern "C" void f_0245F638_orig(Cpu*); // pirate ship sail upload
 extern "C" void hook_0245F638(Cpu* c) {
+    gpu_set(c, kGpuSetPirateSail);
     const uint32_t p = c->r[3], i = ld8(p+0x2EBE);
     if (i > 1 || !on(16)) { f_0245F638_orig(c); return; }
     cloth_packet(c, kPirateSail, f_0245F638_orig, {{p+0x1294, 12, true},
@@ -1048,6 +1229,7 @@ extern "C" void hook_0245F638(Cpu* c) {
 }
 extern "C" void f_021B89B4_orig(Cpu*); // Forsaken Fortress flag upload
 extern "C" void hook_021B89B4(Cpu* c) {
+    gpu_set(c, kGpuSetFortressFlag);
     const uint32_t p = c->r[3], i = ld8(p+0x1A2E);
     if (i > 1 || !on(16)) { f_021B89B4_orig(c); return; }
     cloth_packet(c, kFortressFlag, f_021B89B4_orig, {{p+0x1290, 12, true},
@@ -1055,16 +1237,19 @@ extern "C" void hook_021B89B4(Cpu* c) {
 }
 extern "C" void f_0232B624_orig(Cpu*); // buoy flag upload
 extern "C" void hook_0232B624(Cpu* c) {
+    gpu_set(c, kGpuSetBuoyFlag);
     const uint32_t p = c->r[3], i = ld32(p+0xC18);
     if (i > 1 || !on(16)) { f_0232B624_orig(c); return; }
     cloth_packet(c, kBuoyFlag, f_0232B624_orig, {{p+0xC4C, 12, true}, {p+0x9C+i*0x4EC, 35*3*3}});
 }
 extern "C" void f_0232B984_orig(Cpu*); // buoy pole: keep the flag's attachment at the same fraction
 extern "C" void hook_0232B984(Cpu* c) {
+    gpu_set(c, kGpuSetBuoyPole);
     cloth_packet(c, kBuoyPole, f_0232B984_orig, {{c->r[3]+0xC1C, 12, true}});
 }
 extern "C" void f_023D0E68_orig(Cpu*); // pirate ship skull flag upload
 extern "C" void hook_023D0E68(Cpu* c) {
+    gpu_set(c, kGpuSetPirateFlag);
     const uint32_t p = c->r[3], i = ld8(p+0x906);
     if (i > 1 || !on(16)) { f_023D0E68_orig(c); return; }
     cloth_packet(c, kPirateFlag, f_023D0E68_orig, {{p+0x98, 12, true},
@@ -1072,6 +1257,7 @@ extern "C" void hook_023D0E68(Cpu* c) {
 }
 extern "C" void f_021BBC34_orig(Cpu*); // mantle/cape vertex fill and uniforms
 extern "C" void hook_021BBC34(Cpu* c) {
+    gpu_set(c, kGpuSetMantle);
     const uint32_t p = c->r[3];
     cloth_packet(c, kMantle, f_021BBC34_orig,
         {{p+0x98, 12, true}, {p+0xC8, 12, true}, {p+0xFC, 81*3*2}});
@@ -1081,6 +1267,7 @@ extern "C" void hook_021BBC34(Cpu* c) {
 // 02103FA4) moves once per step
 extern "C" void f_02103B30_orig(Cpu*);
 extern "C" void hook_02103B30(Cpu* c) {
+    gpu_set(c, kGpuSetSandFloor);
     const uint32_t p = c->r[3];
     cloth_packet(c, kSandFloor, f_02103B30_orig, {{p+0xCC, 0x1081*3}, {p+0xC6D8, 0x1081*3}});
 }
@@ -1089,6 +1276,7 @@ extern "C" void hook_02103B30(Cpu* c) {
 // and its world matrix (+0x2390)
 extern "C" void f_0239DD2C_orig(Cpu*);
 extern "C" void hook_0239DD2C(Cpu* c) {
+    gpu_set(c, kGpuSetTapestry);
     const uint32_t p = c->r[3], i = ld32(p+0x20BC);
     if (i > 1 || !on(16)) { f_0239DD2C_orig(c); return; }
     cloth_packet(c, kTapestry, f_0239DD2C_orig, {{p+0x2390, 12, true}, {p+0x106C+i*0x6C0, 48*3*3}});
@@ -1098,6 +1286,7 @@ extern "C" void hook_0239DD2C(Cpu* c) {
 // and the flag's matrix (+0x1318)
 extern "C" void f_0215F9E4_orig(Cpu*);
 extern "C" void hook_0215F9E4(Cpu* c) {
+    gpu_set(c, kGpuSetGoalFlag);
     const uint32_t p = c->r[3], i = ld8(p+0x2648);
     if (i > 1 || !on(16)) { f_0215F9E4_orig(c); return; }
     cloth_packet(c, kGoalFlag, f_0215F9E4_orig, {{p+0x1318, 12, true},
@@ -1105,12 +1294,19 @@ extern "C" void hook_0215F9E4(Cpu* c) {
 }
 
 namespace { void fx_step_stats(); }
+namespace { float g_deferred_t = -1.0f; }  // (fx_hold_blend_deferred: the fraction; -1 none)
 // start of every pass (interp.cpp, per-frame function): the blended values only live until the
 // pass has been painted (the painter runs after the per-frame function, before the next one). What
 // was blended is kept for the pass: a blended hold pass applies it again at its fraction.
 namespace interp {
 void light_trace_flush();
 void fx_pass_start() {
+    if (g_deferred_t >= 0.0f) {  // (a pass without the play scene's draw: its deferred blends never went in)
+        g_deferred_t = -1.0f;
+        g_temp.swap(g_temp_keep);  // (kept as if applied, so that this pass start keeps them for the step's later passes)
+        g_ptcl_applied.swap(g_ptcl_keep);
+        if (g_wave_keep) g_wave.pkt = g_wave_keep, g_wave_keep = 0;
+    }
     light_trace_flush();
     g_passes++;
     if (!g_packet_before.empty()) g_packet_before.clear();  // (records a 40 fps blended record pass replaced: its own blends only)
@@ -1118,9 +1314,13 @@ void fx_pass_start() {
     for (const Applied& a : g_ptcl_applied) write_ptcl(a.ptcl, a.w);
     g_ptcl_keep = std::move(g_ptcl_applied);
     g_ptcl_applied.clear();
+    emtr_restore();  // (the emitter translations drawn at W, back before the pass's executes)
     g_wave_keep = 0;
     wave_restore();
     temp_restore();
+    for (const TreeMtxExact& x : g_tree_exact)
+        for (int k = 0; k < kTreeMtxWords; k++) st32(x.ea + 4 * k, x.w[k]);
+    g_tree_exact.clear();
 }
 // blended hold pass (after fx_pass_start and the save-state service, which want the exact values):
 // particles, wave crests, sprites, sway and bush animations at this pass's fraction. (Values that
@@ -1131,7 +1331,19 @@ void fx_hold_blend(float t) {
     wave_reapply(t);
     temp_reapply(t);
 }
+// True 60 (decomp build): a blended hold pass that is a step before the tick30 step runs the converted processes'
+// executes, which must see the game's exact values (the blends are drawing only). Its blends go in when the play
+// scene's draw starts (hook_025AF8A0: after every execute of the pass, before the drawing).
+void fx_hold_blend_deferred(float t) { g_deferred_t = t; }
 }  // namespace interp
+namespace {
+void deferred_hold_blend() {
+    if (g_deferred_t < 0.0f) return;
+    const float t = g_deferred_t;
+    g_deferred_t = -1.0f;
+    interp::fx_hold_blend(t);
+}
+}  // namespace
 
 // dScnPly_Draw: start of drawing on every pass
 // The grey-scale screen (mDoGph_calcMonotone 025F0840, from the environment's execute: once per
@@ -1147,10 +1359,11 @@ void fx_monotone_step(int16_t before, int16_t after) {
 }
 }  // namespace interp
 extern "C" void hook_025AF8A0(Cpu* c) {
+    deferred_hold_blend();  // (true 60 steps: the blends after the pass's executes)
     // (already done at the pass start; a blended hold pass has its particles re-applied by now)
     if (!(interp::hold_pass() && !interp::record_pass())) ptcl_restore();
     if (interp::logic_pass()) fx_step_stats();
-    if (interp::logic_pass() && on(32) && !true60::enabled() && g_mono.step == interp::logic_steps() && g_mono.before != g_mono.after &&
+    if (interp::logic_pass() && on(32) && g_mono.step == interp::logic_steps() && g_mono.before != g_mono.after &&
         (int16_t)ld16(GD(0x101F4808) + 0x18) == g_mono.after) {
         temp_blend_s16(GD(0x101F4808) + 0x18, g_mono.before, interp::pass_t());
         static int tr = trace_left(14);
@@ -1162,12 +1375,403 @@ extern "C" void hook_025AF8A0(Cpu* c) {
     f_025AF8A0_orig(c);
 }
 
+#if WWHD_DECOMP
+// true 60 (t60/t60_particles.h): on a step pass the decompiled calc steps at dt; the particles are drawn at
+// the step the picture shows (W, draw_lag steps behind the newest) from a short per-step history, and put back to the
+// exact state at the next pass start (g_ptcl_applied, restored by fx_pass_start / ptcl_restore)
+namespace {
+struct PtclHist {
+    uint64_t stamp[4] = {0, 0, 0, 0};
+    uint32_t w[4][kPW];
+    float age = -1e30f;
+    int n = 0;  // entries used (newest at (n - 1) % 4)
+};
+std::unordered_map<uint32_t, PtclHist> g_ptcl_hist;
+uint64_t g_ptcl_hist_sweep = 0;
+// (see emtr_restore): the translation history of the emitters whose draw reads it
+struct EmtrHist {
+    uint64_t stamp[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    uint32_t w[8][3];
+    bool t30[8];
+    int n = 0;
+};
+std::unordered_map<uint32_t, EmtrHist> g_emtr_hist;
+uint64_t g_emtr_hist_sweep = 0;
+bool emtr_draw_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_T60_EMTR_DRAW");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+// The weather wind lines and other tick30-only emitters (2026-11-23: kankyo wether_move_windline 0257836C -> dKyr_wind_move
+// 025642AC places its emitters, no callback, once per 30 Hz frame; extended 2026-11-24 to every emitter): an
+// emitter whose translation changes on tick30 steps only is drawn between its frame-end translations at W's place in the
+// frame, as the interpolated world (not across a jump of kEmtrBlendJump);
+// one that moves on the earlier steps too is drawn at W's step. WWHD_T60_EMTR_BLEND=0: the frame-end blend off (W's step
+// only; the negative control for the wind lines)
+bool emtr_blend_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_T60_EMTR_BLEND");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+bool emtr_follow_ptcl_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_T60_EMTR_FOLLOWPTCL");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+// the FollowEmtr particles of an emitter drawn blended: their drawn place shifted by d (restored with the particles' exact
+// values at the next pass start: an entry in g_ptcl_applied, the existing one when the history already drew it at W)
+bool frame30_kind(uint32_t p);  // (below: the decomp's 30 Hz particles, drawn between their own frame ends)
+void emtr_shift_followers(uint32_t emtr, const float* d) {
+    for (uint32_t list : {kEmtrPtcls, kEmtrChildren}) {
+        int guard = 0;
+        for (uint32_t pl = ld32(emtr + list); pl && guard < 100000; pl = ld32(pl + 0xC), guard++) {
+            const uint32_t p = ld32(pl);
+            if (!p || !(ld32(p + 0xCC) & 0x20u)) continue;
+            if (frame30_kind(p)) continue;  // (their frame-end places carry the emitter's: not shifted twice)
+            bool listed = false;
+            for (size_t i = g_ptcl_applied.size(); i-- > 0;)
+                if (g_ptcl_applied[i].ptcl == p) { listed = true; break; }
+            if (!listed) {
+                Applied ap{p};
+                const PtclState st = read_ptcl(p);
+                memcpy(ap.w, st.w, sizeof ap.w);
+                memcpy(ap.a, st.w, sizeof ap.a);
+                ap.is_born = false;
+                ap.extras = false;
+                g_ptcl_applied.push_back(ap);
+            }
+            for (int c = 0; c < 3; c++) {
+                uint32_t* wc = (uint32_t*)ppc_ptr(p + kPtclWord[kWPos + c]);
+                *wc = fw(wf(*wc) + d[c]);
+            }
+        }
+    }
+}
+bool ptcl_bornback_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_T60_PTCL_BORNBACK");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+constexpr uint32_t kEmtrDynScale = 0x220;  // (JPABaseEmitter::mGlobalDynamicsScale: global = local x it + offset)
+// follow-up (2026-11-24, swim WATER_MARK): the decomp's 30 Hz particles (JPA_particle_t60.h frame30:
+// a callback that creates actors from the particle's place, Link's water drop daPy_waterDropPcallBack_c 02414048) move only
+// on the tick30 step; held over the earlier steps they would be drawn as a 30 Hz staircase. Drawn instead between their
+// last two frame-end places at W's time (lag steps behind the newest step: on the tick30 step (N - lag) / N of the way from
+// the previous frame end to the new one, on the earlier step k (N + k - lag) / N), restored at the next pass start like the
+// history's values. A particle's first frame: the previous frame end taken one frame back along its velocity (x the
+// emitter's dynamics scale). WWHD_T60_PTCL_FRAME30=0 (the decomp's switch): off here too.
+struct Frame30 { uint64_t stamp; float age; uint32_t prev[3], cur[3]; bool have_prev; };
+std::unordered_map<uint32_t, Frame30> g_frame30;
+uint64_t g_frame30_sweep = 0;
+bool frame30_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_T60_PTCL_FRAME30");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+// the decomp's kFrame30Execs (JPA_particle_t60.h): the particle callbacks that create actors from the particle's place
+//   02414048 daPy_waterDropPcallBack_c::execute (Link's water drops: WATER_MARK)
+constexpr uint32_t kFrame30Execs[] = {0x02414048u};
+bool frame30_kind(uint32_t p) {
+    const uint32_t cb = ld32(p + 0xC8);
+    if (!cb) return false;
+    const uint32_t vt = ld32(cb);
+    if (!vt) return false;
+    const uint32_t ex = ld32(vt + 0x1C);  // (JPAParticleCallbackVtable::execute)
+    for (uint32_t k : kFrame30Execs)
+        if (ex == k) return true;
+    return false;
+}
+bool frame30_picture(uint32_t p, const PtclState& cur, uint32_t emtr, uint64_t stamp, int lag) {
+    if (!frame30_on() || !frame30_kind(p)) return false;
+    const int N = (int)(wwhd_t60_steps ? wwhd_t60_steps : 1), k = (int)wwhd_t60_stepk;
+    Frame30& f = g_frame30[p];
+    if (f.stamp == 0 || cur.age < f.age || f.stamp + (uint64_t)(2 * N) < stamp) {  // (a new particle in this slot)
+        f = Frame30{};
+        memcpy(f.cur, &cur.w[kWPos], sizeof f.cur);
+        if (emtr) {  // (one frame back along its velocity: the previous frame end it would have had)
+            for (int c = 0; c < 3; c++)
+                f.prev[c] = fw(wf(cur.w[kWPos + c]) - wf(*(const uint32_t*)ppc_ptr(p + kPtclVel + 4 * c)) * (float)ldf32(emtr + kEmtrDynScale + 4 * c));
+            f.have_prev = true;
+        }
+    } else if (t60::tick30() && memcmp(f.cur, &cur.w[kWPos], sizeof f.cur)) {  // (the frame's update: a new frame end)
+        memcpy(f.prev, f.cur, sizeof f.prev);
+        memcpy(f.cur, &cur.w[kWPos], sizeof f.cur);
+        f.have_prev = true;
+    }
+    f.stamp = stamp;
+    f.age = cur.age;
+    if (lag <= 0 || !f.have_prev) return true;
+    const float t = (float)((k >= N ? 0 : N) + k - lag) / (float)N;
+    if (!(t >= 0.0f && t < 1.0f)) return true;
+    uint32_t drawn[kPW];
+    memcpy(drawn, cur.w, sizeof drawn);
+    for (int c = 0; c < 3; c++) drawn[kWPos + c] = fw(lerp_f(wf(f.prev[c]), wf(f.cur[c]), t));
+    Applied ap{p};
+    memcpy(ap.w, cur.w, sizeof ap.w);
+    memcpy(ap.a, cur.w, sizeof ap.a);
+    ap.is_born = false;
+    ap.extras = false;
+    g_ptcl_applied.push_back(ap);
+    write_ptcl(p, drawn);
+    if (stamp >= g_frame30_sweep + 64) {
+        g_frame30_sweep = stamp;
+        for (auto it = g_frame30.begin(); it != g_frame30.end();)
+            it = it->second.stamp + 16 < stamp ? g_frame30.erase(it) : std::next(it);
+    }
+    return true;
+}
+constexpr float kEmtrBlendJump = 1500.0f;  // (sum of |dx|, |dy|, |dz| over a frame: the fastest movers seen ~100)
+// the group's emitters after the step's calc: record the translation; with a lag, draw W's
+void emtr_step(uint32_t mgr, uint32_t group, uint64_t stamp, int lag) {
+    int guard = 0;
+    const bool t30 = t60::tick30();
+    for (uint32_t el = ld32(mgr + kMgrGroups + 12 * group); el && guard < 100000; el = ld32(el + 0xC), guard++) {
+        const uint32_t emtr = ld32(el);
+        if (!emtr) continue;
+        const uint32_t cb = ld32(emtr + 0x1E4), vt = cb ? ld32(cb) : 0;
+        const bool wave = vt && ld32(vt + 0x24) == 0x025A92F4u;  // (the bow wave's executeAfter: its draw reads the translation)
+        // (every emitter, 2026-11-24 from a sweep of the drawn emitters: emitters with callbacks or placed by their owner
+        // that move on tick30 only are blended between frame ends too; one moved per step is drawn at W's step)
+        // (not dPa_simpleEcallBack's emitters, executeAfter 025A4AE0: one emitter emits at every queued place of the frame,
+        // its translation is the last of them, no place of its own: a blend between two of them is nowhere (sweep gm, P7))
+        if (vt && ld32(vt + 0x24) == 0x025A4AE0u) continue;
+        const uint32_t* cur = (const uint32_t*)ppc_ptr(emtr + kEmtrTrans);
+        EmtrHist& h = g_emtr_hist[emtr];
+        if (h.n && h.stamp[(h.n - 1) % 8] + 8 < stamp) h = EmtrHist{};
+        if (!h.n || h.stamp[(h.n - 1) % 8] != stamp) h.n++;
+        const int i = (h.n - 1) % 8;
+        h.stamp[i] = stamp;
+        h.t30[i] = t30;
+        memcpy(h.w[i], cur, sizeof h.w[i]);
+        if (lag > 0) {
+            const uint64_t want = stamp - (uint64_t)lag;
+            // the entries newest first: W's step, the frame end at or before it (e0) and the one after it (e1)
+            int jw = -1, j0 = -1, j1 = -1;
+            bool steady = true;  // (no change between e0 and W's step: a tick30-only mover so far)
+            for (int k = 0; k < 8 && k < h.n; k++) {
+                const int j = (h.n - 1 - k) % 8;
+                if (h.stamp[j] != stamp - (uint64_t)k) break;  // (a gap: no history over it)
+                if (h.stamp[j] > want && h.t30[j]) j1 = j;      // (the last one found going back: the first after W)
+                if (h.stamp[j] == want) jw = j;
+                if (h.stamp[j] <= want && h.t30[j]) { j0 = j; break; }
+            }
+            uint32_t drawn[3];
+            bool have = false;
+            if (jw >= 0) {
+                memcpy(drawn, h.w[jw], sizeof drawn);
+                have = true;
+                if (!wave && emtr_blend_on() && j0 >= 0 && j1 >= 0 && !h.t30[jw]) {
+                    for (int k = 0; k < 8 && k < h.n; k++) {  // (the earlier steps from e0 up to W's step held e0's value)
+                        const int j = (h.n - 1 - k) % 8;
+                        if (h.stamp[j] > want || h.stamp[j] <= h.stamp[j0]) continue;
+                        if (memcmp(h.w[j], h.w[j0], sizeof h.w[j])) steady = false;
+                    }
+                    float jump = 0;  // (a teleport between the frame ends, e.g. a pooled emitter re-placed: no blend)
+                    for (int c = 0; c < 3; c++) jump += std::fabs(wf(h.w[j1][c]) - wf(h.w[j0][c]));
+                    if (steady && jump < kEmtrBlendJump) {
+                        const float f = (float)(want - h.stamp[j0]) / (float)(h.stamp[j1] - h.stamp[j0]);
+                        for (int c = 0; c < 3; c++) drawn[c] = fw(lerp_f(wf(h.w[j0][c]), wf(h.w[j1][c]), f));
+                        // (sweep mt, Magtail: the particles that follow the emitter (FollowEmtr: status 0x20, their offset is the
+                        // emitter centre on every calc) move with the drawn translation: shifted by the blend's offset)
+                        if (emtr_follow_ptcl_on()) {
+                            float d[3];
+                            for (int c = 0; c < 3; c++) d[c] = wf(drawn[c]) - wf(h.w[jw][c]);
+                            if (d[0] != 0.0f || d[1] != 0.0f || d[2] != 0.0f) emtr_shift_followers(emtr, d);
+                        }
+                    }
+                }
+            }
+            if (have && memcmp(drawn, cur, sizeof drawn)) {
+                EmtrApplied ap{emtr};
+                memcpy(ap.exact, cur, sizeof ap.exact);
+                memcpy(ap.drawn, drawn, sizeof ap.drawn);
+                g_emtr_applied.push_back(ap);
+                memcpy((uint32_t*)ppc_ptr(emtr + kEmtrTrans), drawn, sizeof drawn);
+            }
+        }
+        // debug: WWHD_T60_EMTRDRAWLOG=path: the step stamp, the emitter and the translation its draw reads on this pass
+        static FILE* dl = [] {
+            const char* e = getenv("WWHD_T60_EMTRDRAWLOG");
+            FILE* o = e ? fopen(e, "w") : nullptr;
+            if (o) setvbuf(o, nullptr, _IOFBF, 1 << 16);
+            return o;
+        }();
+        if (dl) {
+            fprintf(dl, "%llu %08X %.3f %.3f %.3f\n", (unsigned long long)stamp, emtr, (double)ldf32(emtr + kEmtrTrans),
+                    (double)ldf32(emtr + kEmtrTrans + 4), (double)ldf32(emtr + kEmtrTrans + 8));
+        }
+    }
+    if (stamp >= g_emtr_hist_sweep + 64) {
+        g_emtr_hist_sweep = stamp;
+        for (auto it = g_emtr_hist.begin(); it != g_emtr_hist.end();)
+            it = it->second.n && it->second.stamp[(it->second.n - 1) % 8] + 16 < stamp ? g_emtr_hist.erase(it) : std::next(it);
+    }
+}
+uint64_t g_ptcl_step_pass = ~0ull;
+void t60_ptcl_step(Cpu* c) {
+    if (g_ptcl_step_pass != interp::pass_count()) {  // (once per pass: every group's calc of the pass comes after it)
+        g_ptcl_step_pass = interp::pass_count();
+        ptcl_restore();  // (a blended re-apply of an earlier pass: the calc starts from the exact state)
+        t60::particles::count(0);
+    }
+    uint32_t mgr = c->r[3], group = c->r[4];
+    f_0282167C_orig(c);
+    if (group >= 16) return;
+    if (t60::tick30()) ptcl_trace(mgr, group);  // (WWHD_T60_PTCL_TRACE: the frame end)
+    const uint64_t stamp = t60::particles::step_stamp();
+    const int lag = t60::particles::draw_lag();
+    for_each_ptcl(mgr, group, [&](uint32_t p, uint32_t emtr) {
+        PtclState cur = read_ptcl(p);
+        if (frame30_picture(p, cur, emtr, stamp, lag)) return;  // (a 30 Hz particle, drawn between its frame ends)
+        PtclHist& h = g_ptcl_hist[p];
+        if (cur.age < h.age || (h.n && h.stamp[(h.n - 1) % 4] + 4 < stamp)) h = PtclHist{};  // (a new particle in this slot)
+        if (!h.n || h.stamp[(h.n - 1) % 4] != stamp) h.n++;
+        const int i = (h.n - 1) % 4;
+        h.stamp[i] = stamp;
+        memcpy(h.w[i], cur.w, sizeof cur.w);
+        h.age = cur.age;
+        if (lag <= 0) return;
+        const uint64_t want = stamp - (uint64_t)lag;
+        for (int k = 0; k < 4 && k < h.n; k++) {
+            const int j = (h.n - 1 - k) % 4;
+            if (h.stamp[j] != want) continue;
+            if (memcmp(h.w[j], cur.w, sizeof cur.w)) {
+                Applied ap{p};
+                memcpy(ap.w, cur.w, sizeof ap.w);
+                memcpy(ap.a, h.w[j], sizeof ap.a);
+                ap.is_born = false;
+                ap.extras = true;
+                g_ptcl_applied.push_back(ap);
+                write_ptcl(p, h.w[j]);
+                t60::particles::count(1);
+            }
+            return;
+        }
+        t60::particles::count(2);  // born after W: drawn at its newest state
+        // follow-up (sweep rerun17 bk3, the exec-0 short-life particles): drawn at its newest state, a particle
+        // born after W showed the same place again on the next pass (W's step is then its birth step): every new particle
+        // held one pass (fracT 0.75). Drawn instead `lag` steps back along its own step move (velocity x dt x the emitter's
+        // dynamics scale), as the interp path draws a born particle; restored at the next pass start like the history's.
+        // WWHD_T60_PTCL_BORNBACK=0: off
+        // (every particle without a history entry at W, not only on its first pass: at N 4 (W = 3 steps back) one born after
+        // W has no W entry for 3 passes; drawn at its newest state on its 2nd / 3rd passes it ran ahead, then jumped back
+        // to its birth state when W reached it (jalh N 4 flames: 20 / 4 / 12 per pass, then 4): drawn back lag steps on
+        // every such pass, the next pass with a W entry continues smoothly)
+        if (ptcl_bornback_on() && emtr) {
+            const float back = (float)lag / (float)(wwhd_t60_steps ? wwhd_t60_steps : 1);  // (lag steps of 1 / N frames)
+            float d[3], d2 = 0;
+            for (int k = 0; k < 3; k++) {
+                d[k] = wf(*(const uint32_t*)ppc_ptr(p + kPtclVel + 4 * k)) * (float)ldf32(emtr + kEmtrDynScale + 4 * k) * back;
+                d2 += d[k] * d[k];
+            }
+            // (a FollowEmtr particle, status 0x20: its offset is the emitter centre on every calc: back along the emitter's
+            // move over the lag steps too (the translation history of emtr_step, not yet holding this step; the dynamics
+            // scale as the emitter matrix applies it, rotation left out); sweep sail, the wake / splash particles)
+            if (ld32(p + 0xCC) & 0x20u) {
+                auto eh = g_emtr_hist.find(emtr);
+                if (eh != g_emtr_hist.end() && eh->second.n) {
+                    const EmtrHist& h2 = eh->second;
+                    for (int k = 0; k < 8 && k < h2.n; k++) {
+                        const int j = (h2.n - 1 - k) % 8;
+                        if (h2.stamp[j] != stamp - 1 - (uint64_t)k) break;  // (a gap: no move known)
+                        if (h2.stamp[j] != stamp - (uint64_t)lag) continue;
+                        d2 = 0;
+                        for (int c = 0; c < 3; c++) {
+                            d[c] += (wf(*(const uint32_t*)ppc_ptr(emtr + kEmtrTrans + 4 * c)) - wf(h2.w[j][c])) *
+                                    (float)ldf32(emtr + kEmtrDynScale + 4 * c);
+                            d2 += d[c] * d[c];
+                        }
+                        break;
+                    }
+                }
+            }
+            if (d2 > 1e-8f && d2 < 600.0f * 600.0f) {
+                Applied ap{p};
+                memcpy(ap.w, cur.w, sizeof ap.w);
+                memcpy(ap.a, cur.w, sizeof ap.a);
+                ap.is_born = false;
+                ap.extras = false;
+                uint32_t drawn[kPW];
+                memcpy(drawn, cur.w, sizeof drawn);
+                for (int k = 0; k < 3; k++) drawn[kWPos + k] = fw(wf(cur.w[kWPos + k]) - d[k]);
+                g_ptcl_applied.push_back(ap);
+                write_ptcl(p, drawn);
+            }
+        }
+    });
+    if (emtr_draw_on()) emtr_step(mgr, group, stamp, lag);  // (the bow wave's head, the wind lines at W)
+    if (stamp >= g_ptcl_hist_sweep + 64) {
+        g_ptcl_hist_sweep = stamp;
+        for (auto it = g_ptcl_hist.begin(); it != g_ptcl_hist.end();)
+            it = it->second.n && it->second.stamp[(it->second.n - 1) % 4] + 8 < stamp ? g_ptcl_hist.erase(it) : std::next(it);
+    }
+}
+}  // namespace
+#endif
+
+namespace { uint32_t g_jl_mgr = 0; }  // (WWHD_T60_JOINTLOG: the emitter manager its calc saw last)
+// debug (interp.cpp passlog::end_pass): WWHD_T60_JOINTLOG's emitter records, the world groups
+// 0-8 as drawn on this pass (the blended / aligned values are in place until the next pass start); returns their count
+namespace interp {
+uint32_t fx_jointlog_particles(std::vector<uint8_t>& buf) {
+    const uint32_t mgr = g_jl_mgr;
+    if (!mgr) return 0;
+    auto put = [&](const auto& v) {
+        const uint8_t* p = (const uint8_t*)&v;
+        buf.insert(buf.end(), p, p + sizeof v);
+    };
+    uint32_t recs = 0;
+    int guard = 0;
+    for (uint32_t group = 0; group < 9; group++)
+        for (uint32_t el = ld32(mgr + kMgrGroups + 12 * group); el && guard < 100000; el = ld32(el + 0xC), guard++) {
+            const uint32_t emtr = ld32(el);
+            if (!emtr) continue;
+            uint32_t np = 0;
+            for (uint32_t list : {kEmtrPtcls, kEmtrChildren})
+                for (uint32_t pl = ld32(emtr + list); pl && np < 100000; pl = ld32(pl + 0xC)) np += ld32(pl) ? 1 : 0;
+            const uint32_t cb = ld32(emtr + 0x1E4), vt = cb ? ld32(cb) : 0;
+            put((uint8_t)'E'), put(emtr), put(group);
+            for (int k = 0; k < 3; k++) put((float)ldf32(emtr + 0x22C + 4 * k));
+            put(cb), put(vt ? ld32(vt + 0x24) : 0u), put(np);
+            uint32_t m = 0;
+            for (uint32_t list : {kEmtrPtcls, kEmtrChildren})
+                for (uint32_t pl = ld32(emtr + list); pl && m < np; pl = ld32(pl + 0xC)) {
+                    const uint32_t p = ld32(pl);
+                    if (!p) continue;
+                    put(p);
+                    for (int k = 0; k < 3; k++) put((float)ldf32(p + 0x28 + 4 * k));
+                    m++;
+                }
+            recs++;
+        }
+    return recs;
+}
+}  // namespace interp
+
 // JPAEmitterManager::calc(mgr, group)
 extern "C" void hook_0282167C(Cpu* c) {
+    g_jl_mgr = c->r[3];
+#if WWHD_DECOMP
+    // (the world block's groups 0-8 only: the menu groups 9-12 are calculated by dPa_control_c::calcMenu 025A81F8,
+    // which dScnPly_Draw calls outside the world block on every pass, at dt 1 (menu open or not): they stay a 30 Hz
+    // system under frame interpolation's rules below, held on the earlier steps, once per 30 Hz frame on the tick30 step)
+    if (c->r[4] < t60::particles::kMenuGroupFirst && t60::particles::steps_here()) return t60_ptcl_step(c);
+#endif
     if (hold_back()) return;  // no logic on hold passes (it ran twice per step: double speed)
     uint32_t mgr = c->r[3], group = c->r[4];
     if (!on(1) || !halfway() || group >= 16) {
         f_0282167C_orig(c);
+        if (group < 16) ptcl_trace(mgr, group);  // (WWHD_T60_PTCL_TRACE: a logic pass = the frame end)
         return;
     }
     g_ptcl_before.clear();
@@ -1175,6 +1779,7 @@ extern "C" void hook_0282167C(Cpu* c) {
     static int tr = trace_left(0);
     PtclTrace trace;
     f_0282167C_orig(c);
+    ptcl_trace(mgr, group);  // (WWHD_T60_PTCL_TRACE, before the halfway values)
     static const float kCut = 600.0f;
     static int tr_born = trace_left(5);
     const uint64_t step = interp::hold_pass_count();
@@ -1258,11 +1863,19 @@ extern "C" void hook_0281FE40(Cpu* c) {
 
 // key animator evaluation (btk texture SRT, brk TEV colours, ...)
 extern "C" void hook_027DF40C(Cpu* c) {
-    if (!on(4) || true60::drawing_60()) {  // (60 Hz processes advance their animations every pass)
+    if (!on(4)) {
         f_027DF40C_orig(c);
         return;
     }
     uint32_t anm = c->r[3];
+#ifdef WWHD_DECOMP_FAST
+    {  // debug (cheapib stage 2): WWHD_CHEAPIB_S2_MATLOG=STEP logs every evaluation of that logic step
+        static const uint64_t at = getenv("WWHD_CHEAPIB_S2_MATLOG") ? strtoull(getenv("WWHD_CHEAPIB_S2_MATLOG"), nullptr, 10) : 0;
+        if (at && interp::logic_steps() == at && interp::logic_pass())
+            LOG("[cheapib] s2 material eval: %08X ts %08X frame %.3f exec %d halfway %d lr %08X", anm, ld32(anm),
+                ld32(anm) ? (float)ldf32(ld32(anm)) : 0.0f, (int)interp::in_execute(), (int)halfway(), c->lr);
+    }
+#endif
     uint32_t ts = ld32(anm);
     if (!ts) {
         f_027DF40C_orig(c);
@@ -1286,6 +1899,10 @@ extern "C" void hook_027DF40C(Cpu* c) {
         auto it = g_anm.find(anm);
         if (it != g_anm.end()) from = &it->second;
     }
+#ifdef WWHD_DECOMP_FAST
+    if (interp::logic_pass() && halfway() && cheapib::s2_mat_on())  // (cheapib stage 2: noted for the replayed passes)
+        cheapib::s2_mat_eval(anm, ts, from && from->ts == ts && from->pass == interp::hold_pass_count() ? from->frame : cur, cur);
+#endif
     if (!from || from->ts != ts || from->pass != interp::hold_pass_count() || from->frame == cur) {
         f_027DF40C_orig(c);
         return;
@@ -1307,6 +1924,27 @@ extern "C" void hook_027DF40C(Cpu* c) {
     stf32(ts, cur);  // the evaluator's cache (+0x28) keeps mid, so the next exact frame re-evaluates
     if (g_anm_blended.size() < 4096) g_anm_blended.push_back(anm);
 }
+#ifdef WWHD_DECOMP_FAST
+// cheapib stage 2's material animations (cheapib/cheapib_s2_material.cpp): the same blend and records on replayed passes
+namespace interp {
+float fx_anm_mid(float a, float b, float start, float end, bool loop, float t) {
+    const auto s = g_astats;
+    const float m = anm_mid(a, b, start, end, loop, t);
+    g_astats = s;
+    return m;
+}
+bool fx_anm_loop(uint32_t ts) { return ld32(ts + 0x10) == kLoopFn; }
+void fx_anm_record(uint32_t anm, uint32_t ts, float frame) {
+    AnmRec& r = g_anm[anm];
+    r.ts = ts;
+    r.frame = frame;
+    r.pass = interp::hold_pass_count();
+}
+void fx_anm_blended(uint32_t anm) {
+    if (g_anm_blended.size() < 4096) g_anm_blended.push_back(anm);
+}
+}  // namespace interp
+#endif
 // Before the next step's logic (interp.cpp, start of a logic pass): animators whose last evaluation
 // in the step was a blended one (no exact evaluation followed: their caller evaluates only when it
 // sees the frame change) are evaluated at the step's exact frame, so their values and their cache
@@ -1318,7 +1956,7 @@ void fx_anm_settle(Cpu* c) {
     if (g_anm_blended.empty()) return;
     std::vector<uint32_t> list;
     list.swap(g_anm_blended);
-    if (off || true60::enabled()) return;
+    if (off) return;
     std::sort(list.begin(), list.end());
     list.erase(std::unique(list.begin(), list.end()), list.end());
     const Cpu saved = *c;
@@ -1341,7 +1979,7 @@ void fx_anm_settle(Cpu* c) {
 }  // namespace interp
 
 // J3DFrameCtrl::update: animation frames advanced from Draw (e.g. daSalvage_c::_draw) are logic too
-// (the hook itself is in true60.cpp, which also scales the step for 60 Hz processes)
+// (the hook itself is in game_hooks.cpp)
 namespace interp {
 bool fx_hold_anim() { return hold_back() && !in_execute(); }
 }
@@ -1445,6 +2083,10 @@ void rnd_trace(Cpu* c, char fn, bool replayed) {
     n.clear();
     hits = 0;
 }
+#if WWHD_DECOMP
+void t60_rnd_log_extra(FILE* f, unsigned long long logic_step);
+bool t60_test_rng(char fn, uint32_t lr, float max, float* out);  // (t60/t60_test_rng.cpp: WWHD_TEST_RNG_CONST, tests)
+#endif
 // fn: ' ' cM_rnd (fraction), 'F' cM_rndF(max), 'X' cM_rndFX(max) = (fraction - 0.5) * 2 * max
 static void rnd_call(Cpu* c, char fn, void (*orig)(Cpu*)) {
     static int depth = 0;  // cM_rndF / cM_rndFX call cM_rnd: only the outer call counts
@@ -1457,11 +2099,26 @@ static void rnd_call(Cpu* c, char fn, void (*orig)(Cpu*)) {
         for (int k = 0; k < 10 && sp >= 0x10000000; k++) { sp = ld32(sp); if (sp < 0x10000000) break; fprintf(lf, " %08X", ld32(sp + 4)); }
         fprintf(lf, "\n");
     }
-    if (lf && !depth && (c->lr == GC(0x025616CCu) || getenv("WWHD_RND_REGS_ALL")))
+    if (lf && !depth && (c->lr == GC(0x025616CCu) || getenv("WWHD_RND_REGS_ALL")) && c->r[24] >= 0x10000000u)  // (r24 a guest pointer only there)
         fprintf(lf, "REGS %08X %08X %08X %08X %08X %08X %08X L %08X %08X %08X %08X %08X\n", c->r[24], c->r[26], c->r[27], c->r[28], c->r[29], c->r[30], c->r[31],
                 ld32(c->r[24] + 0x14), ld32(c->r[24] + 0x18), ld32(c->r[24] + 0x1C), ld32(c->r[24] + 0x28), ld32(c->r[24] + 0x2C));
-    if (lf && !depth) fprintf(lf, "%llu %d %d %c %08X %08X\n", (unsigned long long)interp::logic_steps(), (int)interp::hold_pass(),
-                               (int)interp::in_execute(), fn, c->lr, ld32(GD(0x101FF9D4)));
+    if (lf && !depth) {
+        fprintf(lf, "%llu %d %d %c %08X %08X", (unsigned long long)interp::logic_steps(), (int)interp::hold_pass(),
+                (int)interp::in_execute(), fn, c->lr, ld32(GD(0x101FF9D4)));
+#if WWHD_DECOMP
+        t60_rnd_log_extra(lf, (unsigned long long)interp::logic_steps());  // (t60/t60_rnd_debug.cpp: step state, WWHD_RND_HBT host chain)
+#endif
+        fprintf(lf, "\n");
+    }
+#if WWHD_DECOMP
+    if (!depth) {  // test aid: random numbers that do not depend on the draw count (default off)
+        float v;
+        if (t60_test_rng(fn, c->lr, fn == ' ' ? 1.0f : (float)c->f[1].ps0, &v)) {
+            c->f[1].ps0 = v;
+            return;
+        }
+    }
+#endif
     if (!on(8) || interp::in_execute() || depth) {
         orig(c);
         return;
@@ -1482,8 +2139,7 @@ static void rnd_call(Cpu* c, char fn, void (*orig)(Cpu*)) {
             c->f[1].ps0 = (float)from_frac(it->second[i]);
             return;
         }
-        // A draw on a pass without logic must not consume random numbers (frame interpolation and
-        // true 60): the logic keeps the 30 fps sequence (drops, AI choices, effects). It gets the next
+        // A draw on a pass without logic must not consume random numbers (frame interpolation): the logic keeps the 30 fps sequence (drops, AI choices, effects). It gets the next
         // value without using it. (With frame interpolation this was missing: a draw that called
         // cM_rnd more often on a hold pass than on its logic pass, or only there, advanced the
         // game's seeds once per extra drawn frame, and from then on the game drew other random
@@ -1491,7 +2147,7 @@ static void rnd_call(Cpu* c, char fn, void (*orig)(Cpu*)) {
         // debug: WWHD_INTERP_RND_KEEP=0 lets those calls consume the seeds again
         static const bool consume = getenv("WWHD_INTERP_RND_KEEP") && !atoi(getenv("WWHD_INTERP_RND_KEEP"));
         uint32_t seeds[3];
-        const bool keep = true60::enabled() || !consume;
+        const bool keep = !consume;
         if (keep)
             for (int k = 0; k < 3; k++) seeds[k] = ld32(GD(0x101FF9D4) + 4 * k);
         orig(c);
@@ -1520,6 +2176,9 @@ extern "C" void hook_02019918(Cpu* c) { rnd_call(c, 'X', f_02019918_orig); }
 // sea vertex grid from the height table
 extern "C" void hook_0246C5E8(Cpu* c) {
     uint32_t pk = c->r[3];
+#ifdef WWHD_DECOMP_FAST
+    cheapib::s2_sea_fill(pk);  // (cheapib stage 2: the logic pass's buffer noted for the replayed passes)
+#endif
     uint32_t tab = ld32(pk + kSeaHeights);
     if (!on(2) || !tab) {
         f_0246C5E8_orig(c);
@@ -1584,6 +2243,18 @@ extern "C" void hook_0246C7C8(Cpu* c) {
     f_0246C7C8_orig(c);
     g_sea_scroll_half = false;
 }
+#ifdef WWHD_DECOMP_FAST
+// cheapib stage 2 (cheapib/cheapib_s2_vertex.cpp): the sea scroll translation a full pass draws now (hook_0246C7C8 keeps
+// the counter on hold passes; the PSMTXTrans hook's halfway rule on blended passes); false: these rules are off
+namespace interp {
+bool fx_sea_scroll(uint32_t pk, bool blended, float t, float& y) {
+    if (!on(2) || !on(8)) return false;
+    const float f = (float)(int16_t)ld16(pk + kSeaScroll) / 300.0f;
+    y = blended ? (float)((double)f - (1.0 - (double)t) / 300.0) : f;
+    return true;
+}
+}  // namespace interp
+#endif
 
 // daSea_packet_c::CalcFlatInter: wave strength (+0x130, 0 = flat near islands, 1 = open sea)
 // test aid: WWHD_SEA_WAVES=1 forces full waves everywhere (to check the wave blending on Outset)
@@ -1637,69 +2308,9 @@ void fx_step_stats() {
 }
 }  // namespace
 
-// The attention arrow (dAttDraw_c::draw 024EC1C8, from dAttention_c::Draw in the play scene's draw,
-// every pass): model base = translate(target's attention position) x inverse camera rotation (it
-// faces the camera); its animation (mDoExt_McaMorf at dAttDraw_c +0, frame control +0x98: rate,
-// +0x9C frame) is played by dAttention_c::Run in the play scene's execute (30 Hz).
-// In true 60 the camera runs at 60 Hz: blending the arrow's model matrices between the half pass and
-// the full pass also blended its facing between the camera of the half pass and the current one (a
-// quarter step behind the drawn camera). There, the full pass draws it unblended, built from the
-// halfway target position and animation frame (the 30 Hz convention) and the current camera.
-// Frame interpolation (no 60 Hz camera) keeps the model blending.
-namespace {
-constexpr uint32_t kMorfFrameCtrl = 0x98;
-struct AttRec {
-    float pos[3], frame;
-    uint64_t pass;  // hold pass count when recorded
-};
-std::unordered_map<uint32_t, AttRec> g_att;
-}  // namespace
-extern "C" void hook_024EC1C8(Cpu* c) {
-    uint32_t self = c->r[3], pos = c->r[4];
-    uint32_t morf = ld32(self);
-    if (!true60::enabled() || !interp::enabled() || !on(16) || morf < 0x10000000 || morf >= 0x50000000) {
-        f_024EC1C8_orig(c);
-        return;
-    }
-    const uint32_t fc = morf + kMorfFrameCtrl;
-    if (interp::record_pass()) {  // half pass: exact; remembered for the next full pass
-        AttRec& r = g_att[self];
-        for (int i = 0; i < 3; i++) r.pos[i] = (float)ldf32(pos + 4 * i);
-        r.frame = (float)ldf32(fc + 4);
-        r.pass = interp::hold_pass_count();
-        f_024EC1C8_orig(c);
-        return;
-    }
-    if (!halfway()) {
-        f_024EC1C8_orig(c);
-        return;
-    }
-    const uint32_t mid_pos = mem::fixed_slot(mem::kFixFxMidPos);
-    auto it = g_att.find(self);
-    bool valid = it != g_att.end() && it->second.pass == interp::hold_pass_count();
-    float d2 = 0, mp[3];
-    for (int i = 0; i < 3; i++) {
-        float cur = (float)ldf32(pos + 4 * i);
-        mp[i] = valid ? lerp_f(it->second.pos[i], cur, interp::pass_t()) : cur;
-        d2 += (mp[i] - cur) * (mp[i] - cur);
-    }
-    if (!(d2 < 200.0f * 200.0f)) for (int i = 0; i < 3; i++) mp[i] = (float)ldf32(pos + 4 * i);  // new target
-    for (int i = 0; i < 3; i++) stf32(mid_pos + 4 * i, mp[i]);
-    float frame = (float)ldf32(fc + 4);
-    float mf = valid ? anm_mid(it->second.frame, frame, (float)(int16_t)ld16(fc + 8), (float)(int16_t)ld16(fc + 0xA), true, interp::pass_t()) : frame;
-    static int tr = trace_left(6);
-    if (tr) {
-        tr--;
-        LOG("[interp-fx] attention arrow (true 60, full pass): target %.2f %.2f %.2f -> drawn at %.2f %.2f %.2f, frame %.2f -> %.2f",
-            ldf32(pos), ldf32(pos + 4), ldf32(pos + 8), mp[0], mp[1], mp[2], frame, mf);
-    }
-    stf32(fc + 4, mf);
-    c->r[4] = mid_pos;
-    true60::force_draw_60(true);  // no model blending: built from halfway values and the current camera
-    f_024EC1C8_orig(c);
-    true60::force_draw_60(false);
-    stf32(fc + 4, frame);
-}
+// The attention arrow (dAttDraw_c::draw 024EC1C8): drawn as the game draws it; frame interpolation
+// blends its model matrices like any J3D model (the hook served the retired True 60)
+extern "C" void hook_024EC1C8(Cpu* c) { f_024EC1C8_orig(c); }
 
 // ---------------------------------------------------------------------------------------------
 // Swing trails (interp_trail.h): the sword (daPy_swBlur_c::draw 024142F0: segments +0x9C, blade
@@ -1799,8 +2410,8 @@ interp::ChainCount g_chain_drawn;
 extern "C" void f_021768B0_orig(Cpu*);
 extern "C" void hook_021768B0(Cpu* c) {
     const uint32_t hs = ld32(c->r[3] + 0x18);
-    const uint32_t link = ld32(GD(0x1046F0B0) + 0x5B34);
-    if (!on(16) || !hs || !link || true60::enabled()) { f_021768B0_orig(c); return; }
+    const uint32_t link = ld32(GD(0x1046F0B0) + GI(0x5B34));
+    if (!on(16) || !hs || !link) { f_021768B0_orig(c); return; }
     const uint32_t root = link + 0x72F0, tip = hs + 0x314, ang = hs + 0x328, cnt = hs + 0xD504;
     float r[3], p[3];
     for (int i = 0; i < 3; i++) { r[i] = (float)ldf32(root + 4 * i); p[i] = (float)ldf32(tip + 4 * i); }
@@ -1907,7 +2518,7 @@ ShipRec g_ship;
 extern "C" void f_0247255C_orig(Cpu*);
 extern "C" void hook_0247255C(Cpu* c) {
     const uint32_t ship = c->r[3];
-    if (!on(16) || true60::enabled()) { f_0247255C_orig(c); return; }
+    if (!on(16)) { f_0247255C_orig(c); return; }
     const uint32_t scroll_a = ship + 0x6B8, segs = ld32(ship + 0x1B54 + 0xA0), phase_a = GD(0x101D0348), reset = GD(0x104A03EC);
     const float scroll = (float)ldf32(scroll_a), phase = (float)ldf32(phase_a);
     // (40 fps blended record pass: recorded, then drawn blended from the record before it)
@@ -1992,7 +2603,7 @@ std::unordered_map<uint32_t, SkyRec> g_sky_rec;
 extern "C" void f_024D1D44_orig(Cpu*);
 extern "C" void f_024D1C44_orig(Cpu*);
 extern "C" void hook_024D1D44(Cpu* c) {
-    if (!on(32) || true60::enabled() || interp::in_execute()) { f_024D1D44_orig(c); return; }
+    if (!on(32) || interp::in_execute()) { f_024D1D44_orig(c); return; }
     g_sky.active = true;
     g_sky.speed = (float)ldf32(c->r[3] + 0x3C8);
     g_sky.touched.clear();
@@ -2060,7 +2671,7 @@ void magma_balls(uint32_t pk, F&& f) {
 extern "C" void f_0258CA60_orig(Cpu*);
 extern "C" void hook_0258CA60(Cpu* c) {
     const uint32_t pk = c->r[3], kuro = GD(0x104776E4);
-    if (!on(16) || true60::enabled()) { f_0258CA60_orig(c); return; }
+    if (!on(16)) { f_0258CA60_orig(c); return; }
     const float scroll[2] = {(float)ldf32(kuro + 0x0C), (float)ldf32(kuro + 0x1C)};
     if (interp::record_pass()) {
         g_magma.record = interp::hold_pass_count();
@@ -2122,7 +2733,7 @@ WipeRec g_wipe;
 extern "C" void f_025A1D10_orig(Cpu*);
 extern "C" void hook_025A1D10(Cpu* c) {
     const uint32_t self = c->r[3];
-    if (!on(32) || true60::enabled() || !self) { f_025A1D10_orig(c); return; }
+    if (!on(32) || !self) { f_025A1D10_orig(c); return; }
     const int16_t rot = (int16_t)ld16(self + 0x114);
     const float scale = (float)ldf32(self + 0x118);
     if (interp::record_pass()) {
@@ -2197,7 +2808,7 @@ std::unordered_map<uint32_t, EyeCopyRec> g_eye_copies;
 extern "C" void f_02413E80_orig(Cpu*);
 extern "C" void hook_02413E80(Cpu* c) {
     const uint32_t self = c->r[3], mat = c->r[4];
-    if (!on(4) || true60::enabled()) { f_02413E80_orig(c); return; }
+    if (!on(4)) { f_02413E80_orig(c); return; }
     if (g_eyes.size() > 16) g_eyes.clear();
     EyeRec& r = g_eyes[self];
     if (r.mat != mat) {
@@ -2257,7 +2868,7 @@ extern "C" void hook_02413E80(Cpu* c) {
 }
 static void eye_copy(Cpu* c, void (*orig)(Cpu*)) {
     const uint32_t self = c->r[3];
-    if (!on(4) || true60::enabled()) { orig(c); return; }
+    if (!on(4)) { orig(c); return; }
     const float off[2] = {(float)ldf32(self + 0x6C), (float)ldf32(self + 0x70)};
     if (interp::record_pass()) {
         if (g_eye_copies.size() > 32) g_eye_copies.clear();
@@ -2287,7 +2898,7 @@ extern "C" void hook_02281564(Cpu* c) { eye_copy(c, f_02281564_orig); }
 extern "C" void hook_023086FC(Cpu* c) { eye_copy(c, f_023086FC_orig); }
 
 // ---------------------------------------------------------------------------------------------
-// Actor draws that advance their own state (fpcM_Draw, true60.cpp hook_025DF904, calls these around
+// Actor draws that advance their own state (fpcM_Draw, game_hooks.cpp hook_025DF904, calls these around
 // every process draw). At 30 fps an actor's Draw runs once per logic step; with frame interpolation
 // it runs on every drawn pass, so state a Draw advances ran 2x/4x/8x per step. On the passes without
 // logic (hold passes) these fields are put back after the draw, so they advance once per step, as at
@@ -2404,7 +3015,7 @@ void fx_actor_draw(uint32_t proc, uint32_t exec, bool begin) {
     static const bool replay_on = !(getenv("WWHD_INTERP_DRAW_REPLAY") && !atoi(getenv("WWHD_INTERP_DRAW_REPLAY")));
     static const bool blend_on = !(getenv("WWHD_INTERP_DRAW_BLEND") && !atoi(getenv("WWHD_INTERP_DRAW_BLEND")));
     if (begin) {
-        const DrawKeepSpec* spec = off || !on(8) || true60::enabled() ? nullptr : draw_keep_spec(exec);
+        const DrawKeepSpec* spec = off || !on(8) ? nullptr : draw_keep_spec(exec);
         DrawKept k{proc, spec, {}, {}, {}};
         if (!spec) { g_draw_kept.push_back(std::move(k)); return; }
         for (const auto& f : spec->keep) k.addrs.push_back(field_addr(proc, f));
@@ -2481,7 +3092,7 @@ std::unordered_map<uint32_t, ChainRec> g_chains;
 extern "C" void f_0251AE90_orig(Cpu*);
 extern "C" void hook_0251AE90(Cpu* c) {
     const uint32_t pk = c->r[3];
-    if (!on(16) || true60::enabled()) { f_0251AE90_orig(c); return; }
+    if (!on(16)) { f_0251AE90_orig(c); return; }
     const uint32_t n = ld32(pk + 0xA8), pt = ld32(pk + 0xAC);
     if (!n || n > 256 || pt < 0x10000000 || pt >= 0x50000000) { f_0251AE90_orig(c); return; }
     std::vector<float> cur(3 * n);
@@ -2521,6 +3132,10 @@ namespace interp {
 void fx_ss_reset() {
     g_ptcl_before.clear();
     g_ptcl_applied.clear();
+#if WWHD_DECOMP
+    g_emtr_applied.clear();
+    g_emtr_hist.clear();
+#endif
     g_ptcl_keep.clear();
     g_emtr.clear();
     g_anm.clear();
@@ -2533,7 +3148,6 @@ void fx_ss_reset() {
     g_cloth_cur.clear();
     g_packet_poses.clear();
     g_line_layouts.clear();
-    g_att.clear();
     g_trails.clear();
     g_hook = HookRec{};
     g_ship = ShipRec{};
@@ -2565,7 +3179,7 @@ extern "C" void f_02732D3C_orig(Cpu*);
 extern "C" void hook_02732D3C(Cpu* c) {
     static const bool off = getenv("WWHD_INTERP_BLUR") && !atoi(getenv("WWHD_INTERP_BLUR"));
     const uint32_t enabled = GD(0x101F4825), alpha_a = GD(0x101F4826), mtx = GD(0x1048CF84);
-    const float n = interp::enabled() && !true60::enabled() ? interp::output_fps() / 30.0f : 1.0f;
+    const float n = interp::enabled() ? interp::output_fps() / 30.0f : 1.0f;
     if (off || !on(32) || !(n > 1.0f) || !ld8(enabled)) { f_02732D3C_orig(c); return; }
     const uint8_t alpha = ld8(alpha_a);
     uint32_t saved[12];
@@ -2621,7 +3235,7 @@ std::unordered_map<uint32_t, BeamRec> g_beams;
 extern "C" void f_0252DA64_orig(Cpu*);
 extern "C" void hook_0252DA64(Cpu* c) {
     const uint32_t pkt = c->r[3], mtx = c->r[4];
-    if (!on(16) || true60::enabled() || mtx < 0x10000000 || mtx >= 0x50000000) { f_0252DA64_orig(c); return; }
+    if (!on(16) || mtx < 0x10000000 || mtx >= 0x50000000) { f_0252DA64_orig(c); return; }
     float cur[12];
     for (int k = 0; k < 12; k++) cur[k] = (float)ldf32(mtx + 4 * k);
     if (interp::record_pass()) {
@@ -2665,7 +3279,7 @@ extern "C" void hook_0252DA64(Cpu* c) {
 // not run: once per logic step, as at 30 fps. debug: WWHD_INTERP_FX bit 8
 extern "C" void f_02466578_orig(Cpu*);
 extern "C" void hook_02466578(Cpu* c) {
-    if (interp::fx_hold_anim() && !true60::enabled()) return;
+    if (interp::fx_hold_anim()) return;
     f_02466578_orig(c);
 }
 
@@ -2680,7 +3294,7 @@ std::unordered_map<uint32_t, SearchRec> g_search;
 extern "C" void f_0238B258_orig(Cpu*);
 extern "C" void hook_0238B258(Cpu* c) {
     const uint32_t a = c->r[3], base = a + 0x740;
-    if (!on(16) || true60::enabled()) { f_0238B258_orig(c); return; }
+    if (!on(16)) { f_0238B258_orig(c); return; }
     float cur[12];
     for (int k = 0; k < 12; k++) cur[k] = (float)ldf32(base + 4 * k);
     if (interp::record_pass()) {
@@ -2746,7 +3360,7 @@ extern "C" void hook_025D39A8(Cpu* c) {
     float view[12], inv[12], m[12];
     for (int k = 0; k < 12; k++) view[k] = (float)ldf32(GD(0x104B45F8) + 4 * k);
     f_025D39A8_orig(c);
-    if (!interp::enabled() || true60::enabled()) return;
+    if (!interp::enabled()) return;
     if (g_wpot.size() > 32) g_wpot.clear();
     for (int k = 0; k < 12; k++) m[k] = (float)ldf32(self + 0x198 + 4 * k);
     if (!mtx_inverse(view, inv)) { g_wpot.erase(self); return; }
@@ -2758,7 +3372,7 @@ extern "C" void f_025D3968_orig(Cpu*);
 extern "C" void hook_025D3968(Cpu* c) {
     const uint32_t self = c->r[3];
     auto it = g_wpot.find(self);
-    if (!on(16) || true60::enabled() || it == g_wpot.end() || it->second.step != interp::logic_steps() || !interp::view_drawn_this_pass()) {
+    if (!on(16) || it == g_wpot.end() || it->second.step != interp::logic_steps() || !interp::view_drawn_this_pass()) {
         f_025D3968_orig(c);
         return;
     }
@@ -2798,7 +3412,7 @@ thread_local bool g_in_shadow_pass = false;
 thread_local std::vector<std::pair<uint32_t, uint32_t>> g_split_put_back;
 bool split_blend_on() {
     static const bool off = getenv("WWHD_INTERP_SHADOW_SPLIT") && !atoi(getenv("WWHD_INTERP_SHADOW_SPLIT"));
-    return !off && on(16) && !true60::enabled() && g_in_shadow_pass;
+    return !off && on(16) && g_in_shadow_pass;
 }
 // the step's exact values `cur` (recorded); true and `out` the drawn ones when this frame blends
 bool split_blend(SplitRec& r, const std::vector<float>& cur, std::vector<float>& out, bool fade) {

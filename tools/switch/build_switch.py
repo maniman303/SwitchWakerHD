@@ -178,8 +178,10 @@ def main(argv=None):
     ap.add_argument("--name", default=os.environ.get("WWHD_NACP_NAME", "") or "Wind Waker HD")
     a = ap.parse_args(argv)
     os.chdir(ROOT)
-    if not glob.glob(os.path.join("build", "gen", "code_*.c")):
-        fail("build/gen is missing: run python3 tools/recomp/recomp.py game/code/cking.rpx build/gen first")
+    gen_dir = os.environ.get("WWHD_GEN_DIR") or os.path.join("build", "gen")
+    decomp = os.environ.get("WWHD_DECOMP", "OFF").upper() in ("1", "ON", "TRUE", "YES")
+    if not decomp and not glob.glob(os.path.join(gen_dir, "code_*.c")):
+        fail("%s is missing: run python3 tools/recomp/recomp.py game/code/cking.rpx %s first" % (gen_dir, gen_dir))
     if a.icon and not os.path.exists(a.icon):
         fail("icon file not found: " + a.icon)
     dkp = pinned_toolchain(a.devkitpro)
@@ -215,7 +217,16 @@ def main(argv=None):
                  "-DWWHD_PGO=" + pgo_mode(),
                  "-DWWHD_NACP_NAME=" + a.name,
                  "-DWWHD_NRO_ICON=" + icon.replace("\\", "/"),
-                 "-DPython3_EXECUTABLE=" + sys.executable.replace("\\", "/")]
+                 "-DPython3_EXECUTABLE=" + sys.executable.replace("\\", "/"),
+                 "-DGEN_DIR=" + os.path.abspath(gen_dir).replace("\\", "/")]
+    if decomp:
+        game_dir = os.environ.get("WWHD_DECOMP_GAME") or os.path.join(ROOT, "game")
+        if not os.path.isfile(os.path.join(game_dir, "code", "cking.rpx")):
+            fail("WWHD_DECOMP=ON needs a USA version-0 game folder in WWHD_DECOMP_GAME (code/cking.rpx)")
+        configure += ["-DWWHD_DECOMP=ON",
+                      "-DWWHD_DECOMP_GAME=" + os.path.abspath(game_dir).replace("\\", "/")]
+        if os.environ.get("WWHD_DECOMP_FAST"):
+            configure.append("-DWWHD_DECOMP_FAST=" + os.environ["WWHD_DECOMP_FAST"])
     if pgo_mode() == "USE":
         configure.append("-DWWHD_PGO_DIR=" + os.path.abspath(os.environ["WWHD_PGO_DIR"]).replace("\\", "/"))
     if WINDOWS:

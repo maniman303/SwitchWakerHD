@@ -76,6 +76,7 @@ inline Result build(const input_map::Mapping& m, const std::string& guid, const 
     const int i = ensure_profile(r.mapping, guid, name);
     Mapping v = view_for(r.mapping, i);
     v.pad = Mapping::defaults().pad;
+    v.preset = {};  // Generic setup replaces the complete layout and its preset state.
     apply_face(v, face, labels);
     if (layout != Layout::kOriginal && jump_pad > kPadNone && jump_pad < kPadCount) {
         r.jump_on = true;
@@ -97,7 +98,7 @@ inline const char* action_use(int a) {
     case kA: return "action, talk";
     case kB: return "sword, back";
     case kX: case kY: case kR: return "item button";
-    case kL: return "turns the GamePad page (menus)";
+    case kL: return "turns the GamePad page";
     case kZL: return "target, shield";
     case kZR: return "crouch, Picto Box";
     case kPlus: return "item menu";
@@ -110,6 +111,7 @@ inline const char* action_use(int a) {
     case kStickRClick: return "first person";
     case kJump: return "jumps (Jump anywhere)";
     case kMoonJump: return "moon jump (when on)";
+    case kSlowWalk: return "slow walk (held)";
     default: return "";
     }
 }
@@ -123,7 +125,8 @@ inline std::vector<std::string> describe(const std::array<int, input_map::kActio
         if (pad[a] != input || a == kScreenshot) continue;
         if (a >= kLUp && a <= kRRight) continue;  // the sticks: shown as sticks
         const char* use = action_use(a);
-        if (is_virtual(a)) out.push_back(std::string("Jump: ") + use);
+        if (is_jump(a)) out.push_back(std::string("Jump: ") + use);
+        else if (a == kSlowWalk) out.push_back("Slow walk (held)");
         else out.push_back(std::string("Wii U ") + action_label(a) + (*use ? std::string(": ") + use : std::string()));
     }
     if (out.empty()) out.push_back("nothing in the game");

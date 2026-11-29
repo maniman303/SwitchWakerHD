@@ -17,7 +17,7 @@ namespace {
 // g_dComIfG_gameInfo.play (prepare_graphics_switch.cpp's fields)
 const uint32_t kPlay = GD(0x1046F0B0);
 const uint32_t kEventRun = kPlay + 0x5292;  // dComIfGp_event_runCheck
-const uint32_t kLinkPtr = kPlay + 0x5B34;   // daPy_lk_c
+const uint32_t kLinkPtr = kPlay + GI(0x5B34);   // daPy_lk_c
 constexpr uint32_t kCurProc = 0x65F0;       // daPy_lk_c::mCurProc (decomp tools/verify/units/d_a_player_main.txt)
 // d_a_player_main_05.h link05demo: the procedures that show an item
 // (scripted ones: the story's gifts, e.g. Grandma's Hero's Clothes, run in DEMO_TOOL, Link acting on an event's "tool"

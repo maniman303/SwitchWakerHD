@@ -124,7 +124,7 @@ const MenuVariable* menu_variable(const std::string& name) {
 
 }  // namespace
 
-constexpr ModVariable kModVariables[13] = {
+constexpr ModVariable kModVariables[27] = {
     {"direct-camera", "WWHD_MOD_DIRECT_CAMERA"}, {"mouse-camera", "WWHD_MOD_MOUSE_CAMERA"},
     {"first-person", "WWHD_MOD_FIRST_PERSON"},   {"wall-climb", "WWHD_CLIMB"},
     {"quick-doors", "WWHD_MOD_QUICK_DOORS"},     {"move-speed", "WWHD_MOD_MOVE_SPEED"},
@@ -132,6 +132,14 @@ constexpr ModVariable kModVariables[13] = {
     {"sail-speed", "WWHD_MOD_SAIL_SPEED"},       {"auto-wind", "WWHD_MOD_AUTO_WIND"},
     {"fast-forward", "WWHD_MOD_FAST_FORWARD"},   {"story-system", "WWHD_STORY_SYSTEM"},
     {"fast-scenes", "WWHD_MOD_FAST_SCENES"},
+    {"target-letterbox", "WWHD_TARGET_LETTERBOX"},
+    {"camera-directed-items", "WWHD_MOD_CAMERA_DIRECTED_ITEMS"},
+    {"lock-on", "WWHD_MOD_LOCK_ON"},             {"quick-use", "WWHD_MOD_QUICK_USE"},
+    {"ivy-speed", "WWHD_MOD_IVY_SPEED"},         {"hang-speed", "WWHD_MOD_HANG_SPEED"},
+    {"jump-anywhere", "WWHD_MOD_JUMP"},          {"leaf-rise", "WWHD_MOD_LEAF_RISE"},
+    {"game-progress", "WWHD_MOD_GAME_PROGRESS"}, {"achievements", "WWHD_MOD_ACHIEVEMENTS"},
+    {"instant-text", "WWHD_MOD_INSTANT_TEXT"},   {"no-text-pauses", "WWHD_MOD_NO_TEXT_PAUSES"},
+    {"fix-game-bugs", "WWHD_MOD_FIX_GAME_BUGS"}, {"classic-wind-waker", "WWHD_MOD_CLASSIC_TACT"},
 };
 
 File parse(const std::string& text) {

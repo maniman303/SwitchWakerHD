@@ -22,9 +22,13 @@
 #include "ppc.h"
 #include <cstddef>
 
-// main_thread sits in former padding: the layout save states store is unchanged
-// (this fork: Cpu::preempt is the first padding byte, main_thread the second; ppc.h)
+// Normal builds keep the original layout. A decomp build adds native_depth/decomp_running after
+// main_thread; CMake gives gamecode the same definition, so generated code and runtime agree.
+#if defined(WWHD_DECOMP) || defined(GABI_GAME_BUILD)
+static_assert(offsetof(Cpu, main_thread) == 173 && offsetof(Cpu, f) == 184, "Cpu decomp layout changed");
+#else
 static_assert(offsetof(Cpu, main_thread) == 173 && offsetof(Cpu, f) == 176, "Cpu layout changed");
+#endif
 
 namespace mainprof {
 

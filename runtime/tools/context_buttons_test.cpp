@@ -83,19 +83,52 @@ static void carrying_a_pot() {
     PlayContext c = walking();
     c.a_action = kActLift;
     c.attention_type = kAttnCarry;
+    c.lift_kind = kThingRock;
     action(context_buttons(c), kA, kActLift);
+    assert(context_buttons(c)[kA].variant == kThingRock);  // the picture: Link lifting the rock
     // lifted: A throws, ZR sets it down, and B (the game says sword) throws too
     c.a_action = kActThrow;
     c.zr_action = kActDrop;
     assert(carrying(c));
+    c.held_kind = kThingBigPot;
     const Buttons b = context_buttons(c);
     action(b, kA, kActThrow);
     action(b, kB, kActThrow);
     action(b, kZR, kActDrop);
+    // the pictures: Link with the big pot he holds (Throw, Drop), whatever A would lift no longer counts
+    assert(b[kA].variant == kThingBigPot && b[kB].variant == kThingBigPot && b[kZR].variant == kThingBigPot);
     // a Bokoblin's club is no pot: B keeps the club
     c.b_action = kActBokoStick;
     assert(!carrying(c));
     action(context_buttons(c), kB, kActBokoStick);
+    assert(context_buttons(c)[kB].variant == 0);  // (no variant for other actions)
+}
+
+// the save question after a game over: A takes the button the cursor is on; the taps go to the question itself
+static void game_over_question() {
+    PlayContext c = walking();
+    c.flags = kInGame | kLink | kQuestion;
+    c.question_shown = 3;
+    const Buttons b = context_buttons(c);
+    action(b, kA, kActChoose);
+    for (int i = kB; i < kCount; i++) assert(!b[Button(i)].shown);
+    c.question_shown = 0;  // (the flag without a drawn button: the usual rules)
+    assert(context_buttons(c)[kZL].shown);
+    // as the game runs it: dGameover_c sets dMenu_flag while it asks (kMenu); the question's rule still holds
+    // (the menu's full pad showed on the phone, and the taps weren't the question's)
+    c.flags = kInGame | kMenu | kQuestion;
+    c.question_shown = 3;
+    const Buttons m = context_buttons(c);
+    assert(m.active);
+    action(m, kA, kActChoose);
+    for (int i = kB; i < kCount; i++) assert(!m[Button(i)].shown);
+    // the window closed, the menu flag alone: the full pad
+    c.question_shown = 0;
+    for (int i = 0; i < kCount; i++) assert(context_buttons(c)[Button(i)].shown);
+    // no Quest Log: the full pad, question or not
+    c.flags = kMenu | kQuestion;
+    c.question_shown = 3;
+    assert(!context_buttons(c).active && context_buttons(c)[kZL].shown);
 }
 
 static void swimming_around() {
@@ -176,6 +209,25 @@ static void picto_box() {
     b = context_buttons(c);
     only(b, {kB, kR});
     item(b, kR, kItemTelescope);
+    // as the game really has it: its message status stays at the scope's own state (11) all the time there, which
+    // reads as a talk; the telescope's buttons stay (not the talk's lone A)
+    c.flags = (c.flags & ~kInPlay) | kMessage | kZoomBar;
+    c.mesg_status = c.scope_mesg_status = 11;
+    c.b_action = kActReturn;
+    b = context_buttons(c);
+    only(b, {kB, kR});
+    item(b, kR, kItemTelescope);
+    assert(!jump_buttons(c, true, true));
+    // its own text (Aryll on Outset) waiting for A: A goes on, B and the item stay
+    c.flags |= kKeyIcon | kMsgWindow;
+    c.mesg_status = c.scope_mesg_status = 10;
+    b = context_buttons(c);
+    only(b, {kA, kB, kR});
+    action(b, kA, kActNext);
+    // ... but in an event the talk rule decides
+    c.flags |= kEvent;
+    b = context_buttons(c);
+    only(b, {kA});
 }
 
 static void talking_to_someone() {
@@ -395,6 +447,7 @@ int main() {
     off_and_menus();
     walking_around();
     carrying_a_pot();
+    game_over_question();
     swimming_around();
     on_a_ladder();
     aiming_the_bow();

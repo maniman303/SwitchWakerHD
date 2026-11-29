@@ -13,6 +13,10 @@
 #include <tuple>
 
 #include "../interp.h"
+#if WWHD_DECOMP
+#include "../t60/t60.h"  // (Frame rate: true logic, saved as t60Steps)
+#endif
+#include "../framegen.h"
 #include "../savestate.h"
 #include "../screenshot.h"
 #include "../input_map.h"
@@ -117,14 +121,23 @@ static void load_prefs() {
     if (saved(@"horizonHaze", {"WWHD_HORIZON_HAZE", "WWHD_SKY_HAZE"})) render::set_horizon_haze([pref(@"horizonHaze") floatValue]);
     if (saved(@"cloudShadows", {"WWHD_CLOUD_SHADOWS"})) render::set_cloud_shadows([pref(@"cloudShadows") boolValue]);
     if (saved(@"fullLight", {"WWHD_FULL_LIGHT"})) render::set_full_light([pref(@"fullLight") boolValue]);
+    if (saved(@"sharpText", {"WWHD_SHARP_TEXT"})) render::set_sharp_text([pref(@"sharpText") boolValue]);
+    if (saved(@"shadowEdges", {"WWHD_SHADOW_EDGES"})) render::set_shadow_edges([pref(@"shadowEdges") boolValue]);
+    if (saved(@"shadowRims", {"WWHD_SHADOW_RIMS", "WWHD_SHADOW_EDGES"})) render::set_shadow_rims([pref(@"shadowRims") boolValue]);
     if (saved(@"cloudStyle", {"WWHD_CLOUD_STYLE"})) render::set_cloud_style([pref(@"cloudStyle") intValue]);
     if (saved(@"fxaa", {"WWHD_FXAA"})) render::set_fxaa([pref(@"fxaa") boolValue]);
-    // frame rate: fps60 is the mode (0 30 fps, 1 frame interpolation, 2 true 60; the key predates
+    // frame rate: fps60 is the mode (0 30 fps, 1 frame interpolation; a saved 2, the retired True 60,
+    // loads as 60 fps interpolation; the key predates
     // 120/240 fps), interpFps the interpolation's rate; "keep game speed" for 60 and for 120/240 fps
     if (saved(@"interpFps", {"WWHD_INTERP_FPS"})) interp::set_fps([pref(@"interpFps") intValue]);
     if (saved(@"fps60", {"WWHD_INTERP", "WWHD_TRUE60", "WWHD_INTERP_FPS"})) interp::set_mode([pref(@"fps60") intValue]);
+    if (saved(@"fpsGenerated", {"WWHD_FRAMEGEN"})) framegen::set_chosen([pref(@"fpsGenerated") boolValue]);  // 60 fps (generated)
     if (saved(@"fps60Paced", {"WWHD_INTERP_PACED"})) interp::load_paced_interpolation_at(60, [pref(@"fps60Paced") boolValue]);
     if (saved(@"fpsHighPaced", {"WWHD_INTERP_PACED"})) interp::load_paced_interpolation_at(120, [pref(@"fpsHighPaced") boolValue]);
+#if WWHD_DECOMP
+    // true logic (decomp build): the steps per 30 Hz frame, 1 / 2 / 4 (WWHD_T60_STEPS wins and is not saved)
+    if (saved(@"t60Steps", {"WWHD_T60_STEPS"})) t60::load_saved_n([pref(@"t60Steps") intValue]);
+#endif
 #ifdef WWHD_HAS_VULKAN
     if (saved(@"vkPresentMode", {"WWHD_VK_PRESENT_MODE"})) gfxvk::set_present_mode([pref(@"vkPresentMode") intValue]);
 #endif
@@ -139,14 +152,21 @@ static void save_prefs() {
     if (!env_set({"WWHD_HORIZON_HAZE", "WWHD_SKY_HAZE"})) set_pref(@"horizonHaze", @(render::horizon_haze()));
     if (!env_set({"WWHD_CLOUD_SHADOWS"})) set_pref(@"cloudShadows", @(render::cloud_shadows()));
     if (!env_set({"WWHD_FULL_LIGHT"})) set_pref(@"fullLight", @(render::full_light()));
+    if (!env_set({"WWHD_SHARP_TEXT"})) set_pref(@"sharpText", @(render::sharp_text()));
+    if (!env_set({"WWHD_SHADOW_EDGES"})) set_pref(@"shadowEdges", @(render::shadow_edges()));
+    if (!env_set({"WWHD_SHADOW_RIMS", "WWHD_SHADOW_EDGES"})) set_pref(@"shadowRims", @(render::shadow_rims()));
     if (!env_set({"WWHD_CLOUD_STYLE"})) set_pref(@"cloudStyle", @(render::cloud_style()));
     if (!env_set({"WWHD_FXAA"})) set_pref(@"fxaa", @(render::fxaa()));
     if (!env_set({"WWHD_INTERP", "WWHD_TRUE60", "WWHD_INTERP_FPS"})) set_pref(@"fps60", @(interp::mode()));
     if (!env_set({"WWHD_INTERP_FPS"})) set_pref(@"interpFps", @(interp::fps()));
+    if (!env_set({"WWHD_FRAMEGEN"})) set_pref(@"fpsGenerated", @(framegen::chosen()));
     if (!env_set({"WWHD_INTERP_PACED"})) {
         set_pref(@"fps60Paced", @(interp::paced_interpolation_at(60)));
         set_pref(@"fpsHighPaced", @(interp::paced_interpolation_at(120)));
     }
+#if WWHD_DECOMP
+    if (!env_set({"WWHD_T60_STEPS"})) set_pref(@"t60Steps", @(t60::requested_n()));
+#endif
 #ifdef WWHD_HAS_VULKAN
     if (!env_set({"WWHD_VK_DEVICE"})) set_pref(@"vkDevice", [NSString stringWithUTF8String:gfxvk::device_setting().c_str()]);
     if (!env_set({"WWHD_VK_PRESENT_MODE"})) set_pref(@"vkPresentMode", @(gfxvk::present_mode()));
@@ -298,6 +318,7 @@ static WWStateMenu* g_state_menu;
 - (void)setCloudStyle:(NSMenuItem*)item { render::set_cloud_style((int)item.tag); update_title(); }
 - (void)toggleCloudShadows:(NSMenuItem*)item { render::set_cloud_shadows(!render::cloud_shadows()); update_title(); }
 - (void)toggleFullLight:(NSMenuItem*)item { render::set_full_light(!render::full_light()); update_title(); }
+- (void)toggleSharpText:(NSMenuItem*)item { render::set_sharp_text(!render::sharp_text()); update_title(); }
 - (void)setAO:(NSMenuItem*)item { render::set_ao_mode((int)item.tag); update_title(); }
 - (void)toggleAniso:(NSMenuItem*)item { render::set_aniso(!render::aniso()); update_title(); }
 - (void)capture:(NSMenuItem*)item { render::request_capture(); }
@@ -326,8 +347,19 @@ static WWStateMenu* g_state_menu;
     else input_map::apply_face_layout(m, item.tag == 1 ? input_map::FaceLayout::kLabels : input_map::FaceLayout::kPosition);
     input_map::set_current(m);
 }
-- (void)toggleInterp:(NSMenuItem*)item { interp::set_mode(interp::mode() == item.tag ? 0 : (int)item.tag); update_title(); }
 - (void)toggleInterpFps:(NSMenuItem*)item { interp::toggle_fps((int)item.tag); update_title(); }
+#if WWHD_DECOMP
+// true logic (decomp build): N 2 / 4 steps per 30 Hz frame on, or back to 30 fps if it is on at that N already
+- (void)toggleTrueLogic:(NSMenuItem*)item {
+    if (t60::requested_n() == (int)item.tag) {
+        interp::set_true_logic(1);
+        interp::set_mode(0);
+    } else {
+        interp::set_true_logic((int)item.tag);
+    }
+    update_title();
+}
+#endif
 - (void)toggleDrcWindow:(NSMenuItem*)item { gfx::show_drc_window(!gfx::drc_window_shown()); }
 - (void)toggleFxaa:(NSMenuItem*)item { render::set_fxaa(!render::fxaa()); update_title(); }
 - (void)toggleHires:(NSMenuItem*)item { render::set_ao_hires(!render::ao_hires()); update_title(); }
@@ -364,9 +396,15 @@ static WWStateMenu* g_state_menu;
         if (item.tag == 4) return m.preset.saved;
         item.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
-    if (item.action == @selector(toggleInterp:)) item.state = interp::mode() == item.tag ? NSControlStateValueOn : NSControlStateValueOff;
+#if WWHD_DECOMP
+    if (item.action == @selector(toggleInterpFps:))
+        item.state = interp::mode() == 1 && interp::fps() == item.tag && t60::requested_n() <= 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action == @selector(toggleTrueLogic:))
+        item.state = t60::requested_n() == item.tag ? NSControlStateValueOn : NSControlStateValueOff;
+#else
     if (item.action == @selector(toggleInterpFps:))
         item.state = interp::mode() == 1 && interp::fps() == item.tag ? NSControlStateValueOn : NSControlStateValueOff;
+#endif
     if (item.action == @selector(toggleDrcWindow:)) {
         item.state = gfx::drc_window_shown() ? NSControlStateValueOn : NSControlStateValueOff;
         return gfx::drc_window_available();
@@ -379,6 +417,8 @@ static WWStateMenu* g_state_menu;
         item.state = render::cloud_shadows() ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(toggleFullLight:))
         item.state = render::full_light() ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action == @selector(toggleSharpText:))
+        item.state = render::sharp_text() ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(setHaze:))
         item.state = fabsf(render::horizon_haze() * 100.0f - item.tag) < 0.5f ? NSControlStateValueOn : NSControlStateValueOff;
     if (item.action == @selector(toggleFxaa:)) {
@@ -523,11 +563,16 @@ void install_menu(NSWindow* tv) {
         @"Soft shadows of the drifting sky clouds on the sea, islands and characters";
     add(g, @"16x anisotropic filtering (N)", @selector(toggleAniso:), @"N");
     add(g, @"Edge smoothing, FXAA", @selector(toggleFxaa:), @"8");
+    add(g, @"Sharper text", @selector(toggleSharpText:), @"").toolTip =
+        @"The game's text and button words keep crisp edges above 1x resolution instead of being scaled up soft";
     add(g, @"40 fps: frame interpolation (for 40, 80 and 120 Hz screens)", @selector(toggleInterpFps:), @"", 40);
     add(g, @"60 fps: frame interpolation (6)", @selector(toggleInterpFps:), @"6", 60);
     add(g, @"120 fps: frame interpolation", @selector(toggleInterpFps:), @"", 120);
     add(g, @"240 fps: frame interpolation", @selector(toggleInterpFps:), @"", 240);
-    add(g, @"60 fps: true 60, game logic at 60 steps/s (7, experimental)", @selector(toggleInterp:), @"7", 2);
+#if WWHD_DECOMP
+    add(g, @"60 fps: true logic (the game runs 60 steps a second)", @selector(toggleTrueLogic:), @"", 2);
+    add(g, @"120 fps: true logic (experimental)", @selector(toggleTrueLogic:), @"", 4);
+#endif
     [g addItem:[NSMenuItem separatorItem]];
     add(g, @"Take Screenshot", @selector(screenshot:), @"").toolTip =
         @"Saves the TV picture as a PNG (internal resolution, without the settings overlay) in the screenshots folder. "
@@ -579,8 +624,14 @@ void install_menu(NSWindow* tv) {
     for (float se : {0.08f, 0.15f, 0.3f})
         toggle(gp, [NSString stringWithFormat:@"        Sensitivity %s", se < 0.1f ? "low" : se < 0.2f ? "medium" : "high"],
                ^BOOL { return mods::mouse_sensitivity() == se; }, ^(BOOL) { mods::set_mouse_sensitivity(se); });
-    toggle(gp, @"    First person on R3 / mouse wheel", ^BOOL { return mods::first_person_wheel(); }, ^(BOOL on) { mods::set_first_person_wheel(on); },
-           @"Right-stick click (keyboard V) or wheel forward enters the first-person view, wheel back leaves it");
+    // Mouse wheel (issue #696, mods/mouse_wheel.h): one of three, saved
+    [gp addItemWithTitle:@"    Mouse wheel" action:nil keyEquivalent:@""].enabled = NO;
+    for (auto [title, mode, tip] : {std::tuple{@"        First person", 0, @"Wheel forward enters the first-person view, wheel back leaves it"},
+                                    {@"        Zoom", 1, @"Wheel forward zooms the camera in, back out, as the right stick does in the game"},
+                                    {@"        Bindings", 2, @"The wheel is the Wheel up / Wheel down bindings in Controls"}}) {
+        const int m = mode;
+        toggle(gp, title, ^BOOL { return mods::mouse_wheel_mode() == m; }, ^(BOOL) { mods::manager::set_mouse_wheel(m); }, tip);
+    }
     [gp addItem:[NSMenuItem separatorItem]];
     toggle(gp, @"Climb any wall", ^BOOL { return mods::climb_enabled(); }, ^(BOOL on) { mods::set_climb_enabled(on); },
            @"Grab and climb any wall (stamina wheel; B or A lets go)");
@@ -616,14 +667,26 @@ void install_menu(NSWindow* tv) {
            ^(BOOL on) { mods::manager::set_enabled("auto-wind", on); },
            @"Makes the normal sail behave like the Swift Sail: the wind always blows the way the boat is heading");
     toggle(gp, @"Quick doors", ^BOOL { return mods::quick_doors(); }, ^(BOOL on) { mods::set_quick_doors(on); },
-           @"Door events (walk-in, opening, closing) run at 4x speed");
+           @"Door events (walk-in, opening, closing) run at 4x speed, or Link walks through the doors (below)");
+    toggle(gp, @"        Faster", ^BOOL { return mods::door_mode() == mods::kDoorFaster; },
+           ^(BOOL) { mods::set_door_mode(mods::kDoorFaster); hostui::set("mod.quick-doors.mode", "faster"); });
+    toggle(gp, @"        Walk through", ^BOOL { return mods::door_mode() == mods::kDoorWalk; },
+           ^(BOOL) { mods::set_door_mode(mods::kDoorWalk); hostui::set("mod.quick-doors.mode", "walk"); },
+           @"Dungeon shutters and house doors open as Link walks up; he walks through without the door scene");
     toggle(gp, @"Jump anywhere (L by default)", ^BOOL { return mods::jump_anywhere(); },
            ^(BOOL on) { mods::manager::set_enabled("jump-anywhere", on); },
            @"Choose the button, double jump and automatic ledge jumps in Settings > Mods > Gameplay");
+    toggle(gp, @"Deku Leaf: wave to rise", ^BOOL { return mods::leaf_rise(); },
+           ^(BOOL on) { mods::manager::set_enabled("leaf-rise", on); },
+           @"While gliding, each wave of the leaf lifts Link a little; choose the height in Settings > Mods > Gameplay");
     toggle(gp, @"Fast forward cutscenes and dialogue (hold ZR by default)", ^BOOL { return mods::fast_forward(); },
            ^(BOOL on) { mods::manager::set_enabled("fast-forward", on); }, @"Choose the speed, hold button and audio setting in Settings > Mods > Gameplay");
     toggle(gp, @"Fast scene changes", ^BOOL { return mods::fast_scenes(); }, ^(BOOL on) { mods::set_fast_scenes(on); },
            @"Fades and loading between areas run at 4x speed; the scenes themselves are not sped up");
+    toggle(gp, @"Instant text", ^BOOL { return mods::instant_text(); }, ^(BOOL on) { mods::manager::set_enabled("instant-text", on); },
+           @"Message boxes show their whole text at once instead of letter by letter");
+    toggle(gp, @"No pauses in texts", ^BOOL { return mods::no_text_pauses(); }, ^(BOOL on) { mods::manager::set_enabled("no-text-pauses", on); },
+           @"Leaves out the short pauses written into some texts");
     [gp addItem:[NSMenuItem separatorItem]];
     [gp addItemWithTitle:@"Cheats (save in game to keep them)" action:nil keyEquivalent:@""].enabled = NO;
     toggle(gp, @"    Give all items", ^BOOL { return NO; }, ^(BOOL) { mods::request_cheat(mods::kCheatItems); },

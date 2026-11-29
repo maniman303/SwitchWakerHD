@@ -33,7 +33,7 @@ void init();
 uint32_t runtime_alloc(uint32_t size, uint32_t align = 16);
 uint32_t host_alloc(uint32_t size, uint32_t align = 16);
 // fixed 0x100-byte guest buffer number `id` (lazily used features: same address in every session)
-enum FixedSlot : uint32_t { kFixInterpEye = 0, kFixInterpMtx, kFixFxMidPos, kFixLinkScratch, kFixShadowCam, kFixCount };
+enum FixedSlot : uint32_t { kFixInterpEye = 0, kFixInterpMtx, kFixFxMidPos /* unused since True 60 was retired; keeps the slot layout */, kFixLinkScratch, kFixShadowCam, kFixLongNames, kFixCount };
 inline uint32_t fixed_slot(FixedSlot id) { return kFixedStart + 0x100 * id; }
 uint32_t runtime_top();
 void raise_runtime_top(uint32_t top);
@@ -52,6 +52,7 @@ struct LoadedModule {
     uint32_t sda2_base;  // r2
     uint32_t stack_size;
     uint32_t data_end;   // end of .bss: first free MEM2 address
+    uint32_t relocated;  // places the module's relocations changed (0 for the retail game; rpx_relocs.h)
 };
 bool load_rpx(const std::string& path, LoadedModule& out);
 
@@ -89,8 +90,7 @@ void set_main_sampler(bool on);
 bool main_sampler();
 void set_sched_stats(bool on);
 bool sched_stats();
-void dump_state();    // log every guest thread's state and guest call stack, and each core's owner (watchdog)
-// for a hang (gx2 watchdog): every guest thread's state, wait object, lr and guest call chain, and each
+// For a hang (gx2 watchdog): every guest thread's state, wait object, lr and guest call chain, and each
 // core's owner and waiters. Locks are only tried, so the values may be slightly inconsistent.
 void dump_state();
 }  // namespace threads
@@ -131,6 +131,9 @@ void park_sleep_until(std::chrono::steady_clock::time_point t,
 // (1: any such thread, 2: only at the place a loaded snapshot has them)
 bool quiesce(int timeout_ms, std::string& busy, int entry_mode = 0, int entry_after_ms = 0);
 void thaw();
+// test aid WWHD_TEST_SYNC_LOADS (threads.cpp): the main thread, before each full logic step, waits until the game's
+// loader threads are idle (requests of one frame complete before the next); nothing without the switch
+void sync_loads_wait(uint64_t step);
 }  // namespace threads
 
 // ---- time ----
@@ -218,7 +221,11 @@ inline void ret64(Cpu* c, uint64_t v) { c->r[3] = (uint32_t)(v >> 32); c->r[4] =
 // ---- logging ----
 extern bool g_trace_hle;
 void log_msg(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+#ifdef __SWITCH__
 void log_flush();  // writes out buffered log lines (the Switch logs through a writer thread)
+#else
+bool log_flush();   // waits (up to 3 s) until every line queued before is written
+#endif
 [[noreturn]] void fatal(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 #define LOG(...) log_msg(__VA_ARGS__)
 #ifdef __SWITCH__
@@ -227,8 +234,11 @@ void log_heap(const char* when);
 #endif
 // every later log line also goes to `sink` (one line without '\n'); nullptr stops (main.cpp: log file)
 void log_set_sink(void (*sink)(const char*, size_t));
-void log_ring_write(int fd, void (*out)(int, const char*, size_t));  // the recent lines, oldest first
-// writes the last ~200 log lines through out(fd, text, len) (used by crash logs; no locking)
+// log_msg queues the line (crash ring at once); a writer thread writes the file sink and stderr (log_queue.h).
+// WWHD_LOG_SYNC=1 writes on the calling thread. log_crash_flush() writes the lines still queued without waiting
+// on a lock (skipped when the queue or the sink is busy). log_ring_write() writes the last ~200 lines through
+// out(fd, text, len), oldest first (used by crash logs; no locking).
+void log_crash_flush();
 void log_ring_write(int fd, void (*out)(int, const char*, size_t));
 #define TRACE(...) do { if (g_trace_hle) log_msg(__VA_ARGS__); } while (0)
 

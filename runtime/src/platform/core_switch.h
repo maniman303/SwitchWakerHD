@@ -4,5 +4,6 @@
 #pragma once
 
 namespace core_switch {
-void init_memory();  // mem::init(): back the guest ranges in a reserved 4 GiB code-memory window
+void init_memory();  // mem::init(): back the guest ranges in a reserved 4 GiB window
+bool emulated_guest_memory();  // Horizon code-memory mapping was unavailable (Eden's ordinary mappings)
 }  // namespace core_switch

@@ -1,5 +1,9 @@
 // The common settings list (game_settings.h).
 #include "game_settings.h"
+#include "game_progress_host.h"
+#include "achievements_host.h"
+#include "achievements_page.h"
+#include "game_settings_page.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,13 +16,20 @@
 #include "input_map.h"
 #include "manager.h"
 #include "mods.h"
+#include "camera_mouse.h"
 #include "packages.h"
 #include "game_settings_graphics.h"
 #include "player_name.h"
 #include "../aspect.h"
 #include "../dynres.h"
+#include "../framegen.h"
 #include "../gfx/renderer.h"
+#include "../gfx/gamepad_backdrop_options.h"
+#include "../gfx/auto_pip_options.h"
 #include "../interp.h"
+#if WWHD_DECOMP
+#include "../t60/t60.h"  // (the Frame rate's true-logic choices)
+#endif
 #include "../input.h"
 #include "../rumble.h"
 #include "../platform/phone_rumble.h"
@@ -70,6 +81,13 @@ std::string times(float v) {
 
 }  // namespace
 
+void set_targeting_letterbox_mode(int mode) {
+    if (mode < 0 || mode > 2) return;
+    if (!mods::manager::set_enabled("target-letterbox", mode == 0)) return;
+    mods::set_targeting_letterbox_mode(mode);
+    hostui::set("mod.target-letterbox.mode", std::to_string(mode));
+    mods::packages::remember_option("target-letterbox.mode", mode);
+}
 void set_camera_speed(float speed) {
     mods::set_camera_speed(speed);
     hostui::set("mod.direct-camera.speed", std::to_string(speed));
@@ -79,6 +97,11 @@ void set_mouse_sensitivity(float degrees) {
     mods::set_mouse_sensitivity(degrees);
     hostui::set("mod.mouse-camera.sensitivity", std::to_string(degrees));
     mods::packages::remember_option("mouse-camera.sensitivity", degrees);
+}
+void set_mouse_first_person_scale(float scale) {
+    mods::set_mouse_first_person_scale(scale);
+    hostui::set("mod.mouse-camera.first-person", std::to_string(scale));
+    mods::packages::remember_option("mouse-camera.first-person", scale);
 }
 void set_invert_camera_y(bool on) {
     input_map::Mapping m = input_map::current();
@@ -294,18 +317,23 @@ void register_controls() {
     }
     {
         Item it;
-        it.id = "controls.prompt-colours", it.tab = "controls", it.label = "Coloured face buttons", it.kind = Kind::Toggle;
-        it.help = "Xbox and PlayStation prompts in their buttons' colours.";
-        it.get = [] { return input_map::current().prompt_colours ? 1.0f : 0.0f; };
-        it.set = [](float v) { change_mapping([v](M& m) { m.prompt_colours = v >= 0.5f; }); };
+        // #584: a choice now; the values 0 (Off) and 1 (Xbox) are the former toggle's off and on
+        it.id = "controls.prompt-colours", it.tab = "controls", it.label = "Face button colours", it.kind = Kind::Choice;
+        it.help = "Xbox colours, or the Xbox letters in GameCube colours (green A, red B, grey X and Y).";
+        for (M::FaceColours f : {M::FaceColours::kOff, M::FaceColours::kXbox, M::FaceColours::kGameCube})
+            it.choices.push_back(input_map::face_colours_label(f));
+        it.get = [] { return float(int(input_map::current().face_colours)); };
+        it.set = [](float v) { change_mapping([v](M& m) { m.face_colours = M::FaceColours(std::clamp(int(std::lround(v)), 0, 2)); }); };
+        it.enabled = [] { return input_map::face_colours_apply(input_map::active_prompt_style()); };  // #584
         add(std::move(it));
     }
     {
         Item it;
         it.id = "controls.prompt-text-colours", it.tab = "controls", it.label = "Coloured face button text", it.kind = Kind::Toggle;
-        it.help = "Xbox and PlayStation action words in their button's colour; off keeps the game's white.";
+        it.help = "Xbox, PlayStation and GameCube action words in their button's colour; off keeps the game's white.";
         it.get = [] { return input_map::current().prompt_text_colours ? 1.0f : 0.0f; };
         it.set = [](float v) { change_mapping([v](M& m) { m.prompt_text_colours = v >= 0.5f; }); };
+        it.enabled = [] { return input_map::text_colours_apply(input_map::active_prompt_style()); };  // #584
         add(std::move(it));
     }
     {
@@ -328,6 +356,16 @@ void register_controls() {
         add(std::move(it));
     }
     {
+        Item it;  // issue #626: the share the held slow walk input leaves of the left stick
+        it.id = "controls.slow-walk", it.tab = "controls", it.label = "Slow walk speed", it.kind = Kind::Number;
+        it.help = "While the slow walk input is held (Settings > Controls), Link moves at this share of the stick's tilt.";
+        it.min = input_map::kMinSlowWalk, it.max = input_map::kMaxSlowWalk, it.step = 0.1f;
+        it.get = [] { return input_map::current().slow_walk_share; };
+        it.set = [](float v) { change_mapping([v](M& m) { m.slow_walk_share = std::clamp(std::round(v * 100.0f) / 100.0f, input_map::kMinSlowWalk, input_map::kMaxSlowWalk); }); };
+        it.format = percent;
+        add(std::move(it));
+    }
+    {
         Item it;
         it.id = "controls.skip-controller-selection", it.tab = "controls", it.label = "Skip controller selection", it.kind = Kind::Toggle;
         it.help = "At the title screen, choose the configured Wii U controller automatically.";
@@ -338,7 +376,7 @@ void register_controls() {
     {
         Item it;
         it.id = "controls.l-turns-page", it.tab = "controls", it.label = "L turns the GamePad page", it.kind = Kind::Toggle;
-        it.help = "On: in play L turns the GamePad screen between Items and Map, as on the Wii U. Off: only in menus, so L1 can jump.";
+        it.help = "L turns the GamePad screen between Items and Map. With Jump anywhere on, L1 only jumps in play; on: it jumps and turns the page.";
         it.get = [] { return input_map::current().l_turns_page ? 1.0f : 0.0f; };
         it.set = [](float v) { change_mapping([v](M& m) { m.l_turns_page = v >= 0.5f; }); };
         add(std::move(it));
@@ -382,6 +420,25 @@ void register_controls() {
 #endif
 }
 void register_screen() {
+    {
+        Item it;
+        it.id = "screen.gamepad-background", it.tab = "screen", it.label = "Fill GamePad bars with background", it.kind = Kind::Toggle;
+        it.help = "Fills unused space with the menu background or edge colours. Menus and touch positions keep their normal size.";
+        it.get = [] { return gfx::gamepad_backdrop::enabled.load(std::memory_order_relaxed) ? 1.f : 0.f; };
+        it.set = [](float v) { gfx::gamepad_backdrop::set_option(v >= .5f); };
+        add(std::move(it));
+    }
+    {
+        // #694: Automatic picture-in-picture only (Settings > Display > GamePad screen, auto_pip_options.h)
+        Item it;
+        it.id = "screen.auto-pip-song-list", it.tab = "screen", it.label = "Song list while conducting", it.kind = Kind::Choice;
+        it.help = "Automatic picture-in-picture: Hide keeps the song list off the TV; the PiP shortcut still shows it.";
+        it.choices = {"Show", "Hide"};
+        it.get = [] { return gfx::g_auto_song_list.load(std::memory_order_relaxed) ? 0.f : 1.f; };
+        it.set = [](float v) { gfx::auto_pip_options::set_option(v < .5f); };
+        it.enabled = [] { return gfx::g_mode.load(std::memory_order_relaxed) == gfx::kDrcAuto; };
+        add(std::move(it));
+    }
     {
         Item it;
         it.id = "screen.large-picto", it.tab = "screen", it.label = "Large Picto Box view", it.kind = Kind::Toggle;
@@ -434,16 +491,61 @@ void register_graphics() {
     {
         Item it;
         it.id = "graphics.frame-rate", it.tab = "graphics", it.label = "Frame rate", it.kind = Kind::Choice;
-        it.help = "40 fps and more add in-between frames; the game logic keeps its 30 steps. True 60 runs it at 60.";
-        it.choices.assign(std::begin(g::kRateNames), std::end(g::kRateNames));
-        it.get = [] { return float(g::rate_choice(interp::mode(), interp::fps())); };
+        it.help = framegen::available()
+            ? "40 fps and more add in-between frames; the game logic keeps its 30 steps. Generated: "
+              "every other frame made on the graphics chip."
+            : "40 fps and more add in-between frames; the game logic keeps its 30 steps.";
+#if WWHD_DECOMP
+        // the decomp build: the true-logic choices after the others (game_settings_graphics.h kTrue60, kTrue120), the
+        // list mapped to the choices (the generated one only on Vulkan); live, from the next 30 Hz frame on
+        it.help = framegen::available()
+            ? "40 fps and more add in-between frames; the game logic keeps its 30 steps. Generated: every other frame "
+              "made on the graphics chip. True logic: the game itself runs 60 (or 120) steps a second."
+            : "40 fps and more add in-between frames; the game logic keeps its 30 steps. True logic: the game itself "
+              "runs 60 (or 120) steps a second.";
+        it.choices.clear();
+        {
+            int list[g::kRateCountTrue];
+            const int count = g::rate_list(list, framegen::available(), true);
+            for (int i = 0; i < count; i++)
+                it.choices.push_back(list[i] >= g::kTrue60 ? g::kTrueRateNames[list[i] - g::kTrue60] : g::kRateNames[list[i]]);
+        }
+        it.get = [] {
+            int list[g::kRateCountTrue];
+            const int count = g::rate_list(list, framegen::available(), true);
+            const int c = g::rate_choice_true(interp::mode(), interp::fps(), framegen::available() && framegen::chosen(),
+                                              t60::requested_n());
+            return float(g::rate_index(list, count, c));
+        };
+        it.set = [](float v) {
+            int list[g::kRateCountTrue];
+            const int count = g::rate_list(list, framegen::available(), true);
+            const int c = list[std::clamp(int(std::lround(v)), 0, count - 1)];
+            if (const int n = g::steps_of(c); n > 1) {
+                saved([n] { interp::set_true_logic(n); });
+                return;
+            }
+            const g::Rate r = g::rate_of(c);
+            saved([r] {
+                interp::set_true_logic(1);  // (any other choice: the logic at 30 steps again)
+                if (r.fps) interp::set_fps(r.fps);
+                interp::set_mode(r.mode);
+                framegen::set_chosen(r.generated && framegen::available());
+            });
+        };
+#else
+        // 60 fps (generated, framegen.h) on Vulkan only (the last choice)
+        it.choices.assign(std::begin(g::kRateNames), std::end(g::kRateNames) - (framegen::available() ? 0 : 1));
+        it.get = [] { return float(g::rate_choice(interp::mode(), interp::fps(), framegen::available() && framegen::chosen())); };
         it.set = [](float v) {
             const g::Rate r = g::rate_of(int(std::lround(v)));
             saved([r] {
                 if (r.fps) interp::set_fps(r.fps);
                 interp::set_mode(r.mode);
+                framegen::set_chosen(r.generated && framegen::available());  // (any other choice: off)
             });
         };
+#endif
         add(std::move(it));
     }
     {
@@ -479,6 +581,14 @@ void register_graphics() {
         it.get = [backend] { return backend() && render::fxaa() ? 1.0f : 0.0f; };
         it.set = [](float v) { saved([v] { render::set_fxaa(v >= 0.5f); }); };
         it.enabled = [backend] { return backend() && render::feature_available(render::kFeatureFXAA); };
+        add(std::move(it));
+    }
+    {
+        Item it;
+        it.id = "graphics.sharp-text", it.tab = "graphics", it.label = "Sharper text", it.kind = Kind::Toggle;
+        it.help = "Crisp text edges above 1x resolution instead of soft, scaled-up letters.";
+        it.get = [] { return render::sharp_text() ? 1.0f : 0.0f; };
+        it.set = [](float v) { saved([v] { render::set_sharp_text(v >= 0.5f); }); };
         add(std::move(it));
     }
     {
@@ -600,20 +710,60 @@ void register_game() {
     {  // the save file's name for Link (player_name.h): the page is only open in play, with a file loaded
         Item it;
         it.id = "game.link-name", it.tab = "game", it.label = "Change Link's name", it.kind = Kind::Action;
-        it.help = "Gives your hero a new name on this save file. It's kept the next time you save.";
+        it.help = "Gives your hero a new name on this save file, up to 16 characters. It's kept the next time you save.";
         it.text = [] { return player_name::current(); };
         it.set = [](float) { player_name::ask(); };
         it.enabled = [] { return player_name::loaded(); };
+        add(std::move(it));
+    }
+    {  // Game progress (game_progress.cpp): its row opens its page; shown while the built-in mod is on
+        static bool page = (game_progress::register_page(), true);
+        (void)page;
+        Item it;
+        it.id = "game.progress", it.tab = "game", it.label = "Game progress", it.kind = Kind::Action;
+        it.help = "What this save file has collected and what is still missing, and a map of where each thing is found.";
+        it.text = [] {
+            const int p = game_progress::percent();
+            return p < 0 ? std::string() : std::to_string(p) + " %";
+        };
+        it.set = [](float) { game_settings_page::open_detail("game.progress"); };
+        it.enabled = [] { return game_progress::loaded(); };
+        add(std::move(it));
+    }
+    {  // Achievements (achievements.cpp): its row opens its page
+        static bool page = (game_settings_page::register_detail("game.achievements", []() -> std::unique_ptr<game_settings_page::Detail> {
+            if (!achievements::enabled()) return nullptr;
+            game_progress::prepare_words();
+            return std::make_unique<achievements_page::View>(achievements::view());
+        }), true);
+        (void)page;
+        Item it;
+        it.id = "game.achievements", it.tab = "game", it.label = "Achievements", it.kind = Kind::Action;
+        it.help = "Goals from the story to the Savage Labyrinth, earned for good for all save games and for each one.";
+        it.text = [] {
+            if (!achievements::enabled()) return std::string();
+            const achievements::View v = achievements::view();
+            unsigned n = 0;
+            for (const auto& r : v.rows) n += (v.file.empty() ? r.all : r.file) != 0;
+            return std::to_string(n) + " / " + std::to_string(v.rows.size());
+        };
+        it.set = [](float) { game_settings_page::open_detail("game.achievements"); };
+        it.enabled = [] { return achievements::enabled(); };
         add(std::move(it));
     }
     // the built-in gameplay mods (mods/manager.cpp), switched as the Mods tab switches them
     // (short names and help lines of the page's own, translated in game_settings_text.h; the Settings window
     // keeps the catalogue's longer descriptions)
     static const struct { const char *id, *label, *help; } kGame[] = {
-        {"quick-doors", "Quick doors", "Doors open and close four times as fast."},
+        {"achievements", "Achievements", "Goals read from your save data, earned for good, with a pop-up (the row above)."},
+        {"game-progress", "Game progress", "A percent, a checklist and a map of what this save file has found (the row above)."},
         {"fast-scenes", "Fast scene changes", "Shorter waits when the game loads a new place."},
         {"fast-forward", "Fast forward scenes and talks", "Hold the fast forward button to speed up cutscenes and dialogue."},
+        {"instant-text", "Instant text", "Message boxes show their whole text at once."},
+        {"no-text-pauses", "No pauses in texts", "Texts go on without their short pauses."},
+        {"fix-game-bugs", "Fix original game bugs", "Fixes bugs of the original game. Off, it plays exactly like the original."},
         {"jump-anywhere", "Jump anywhere", "A button of its own makes Link jump, standing or running."},
+        {"leaf-rise", "Deku Leaf: wave to rise", "While gliding, each wave of the leaf lifts Link a little."},
         {"wall-climb", "Climb any wall", "Grab and climb walls with a stamina wheel; A or B lets go."},
         {"move-speed", "Run/swim speed", "A boost for running and swimming, with a stamina bar."},
         {"lock-on", "Extended enemy lock-on", "Target enemies from further away; R3 cycles targets while locked on."},
@@ -625,6 +775,36 @@ void register_game() {
         {"sail-speed", "Sailing speed", "The boat sails faster."},
         {"auto-wind", "Automatic wind", "The wind follows the boat with the normal sail too."},
     };
+    {  // Quick doors: Off, Faster (the door scenes four times as fast) or Walk through (walk_doors.cpp)
+        Item it;
+        it.id = "quick-doors", it.tab = "game", it.label = "Quick doors", it.kind = Kind::Choice;
+        it.help = "Faster: doors open and close four times as fast. Walk through: doors open as Link walks up.";
+        it.choices = {"Off", "Faster", "Walk through"};
+        it.get = [] { return !mods::quick_doors() ? 0.0f : mods::door_mode() == mods::kDoorWalk ? 2.0f : 1.0f; };
+        it.set = [](float v) {
+            const int c = std::clamp(int(std::lround(v)), 0, 2);
+            if (c) {
+                mods::set_door_mode(c == 2 ? mods::kDoorWalk : mods::kDoorFaster);
+                hostui::set("mod.quick-doors.mode", c == 2 ? "walk" : "faster");
+                mods::packages::remember_option("quick-doors.mode", float(c - 1));
+            }
+            mods::manager::set_enabled("quick-doors", c != 0);
+        };
+        add(std::move(it));
+    }
+    {
+        Item it;
+        it.id = "quick-doors.by-a", it.tab = "game", it.label = "Walk-through doors open with A", it.kind = Kind::Toggle;
+        it.help = "The doors wait for A on their Open prompt instead of opening as Link walks up.";
+        it.get = [] { return mods::walk_doors_by_a() ? 1.0f : 0.0f; };
+        it.set = [](float v) {
+            mods::set_walk_doors_by_a(v >= 0.5f);
+            hostui::set("mod.quick-doors.by-a", v >= 0.5f ? "1" : "0");
+            mods::packages::remember_option("quick-doors.by-a", v >= 0.5f);
+        };
+        it.enabled = [] { return mods::walk_doors(); };
+        add(std::move(it));
+    }
     for (const auto& g : kGame) {
         const auto* e = mods::manager::find(g.id);
         if (!e || e->restart_required) continue;  // (the page applies live only)
@@ -690,6 +870,34 @@ void register_builtin() {
         add(std::move(it));
     }
     {
+        Item it;
+        it.id = "camera.stick-pitch", it.tab = "camera", it.label = "Right stick up/down", it.kind = Kind::Choice;
+        it.help = "Zoom: closer and lower, as in the game. Look: the camera tilts up and down at the same distance.";
+        it.choices = {"Zoom (original)", "Look up and down"};
+        it.get = [] { return mods::camera_stick_pitch() ? 1.0f : 0.0f; };
+        it.set = [](float v) { mods::set_camera_stick_pitch(std::lround(v) == 1); };
+        add(std::move(it));
+    }
+    {
+        Item it;  // issue #688 (mods/camera_zoom_hold.h): only with Look up and down
+        it.id = "camera.zoom-hold", it.tab = "camera", it.label = "Zoom while holding", it.kind = Kind::Choice;
+        it.help = "Look up and down: while this button is held, the right stick zooms as in the game. A tap of L still turns the GamePad page.";
+        it.choices = {"Off", "L", "ZL (targeting)"};
+        it.get = [] { return (float)mods::camera_zoom_hold(); };
+        it.set = [](float v) { mods::set_camera_zoom_hold((int)std::lround(v)); };
+        it.enabled = [] { return mods::camera_stick_pitch(); };
+        add(std::move(it));
+    }
+    {
+        Item it;
+        it.id = "camera.aim-stick", it.tab = "camera", it.label = "First-person aiming", it.kind = Kind::Choice;
+        it.help = "The stick that aims in first person. Left: as on the GameCube; the right stick then moves and zooms.";
+        it.choices = {"Right stick (HD)", "Left stick (classic)"};
+        it.get = [] { return mods::aim_left_stick() ? 1.0f : 0.0f; };
+        it.set = [](float v) { mods::set_aim_left_stick(std::lround(v) == 1); };
+        add(std::move(it));
+    }
+    {
         Item it = builtin_toggle("camera", "direct-camera", "Direct camera",
                                  "The right stick turns the camera at once, without the game's easing.");
         add(std::move(it));
@@ -706,12 +914,12 @@ void register_builtin() {
         add(std::move(it));
     }
     add(builtin_toggle("camera", "mouse-camera", "Mouse camera",
-                       "Click the game picture to look around with the mouse; Esc lets it go."));
+                       "Click the game picture to look around and aim with the mouse, first person included; Esc lets it go."));
     {
         Item it;
         it.id = "mouse-camera.sensitivity", it.tab = "camera", it.label = "Mouse sensitivity", it.kind = Kind::Number;
-        it.help = "How far the camera turns per mouse movement.";
-        it.min = 0.08f, it.max = 0.30f, it.step = 0.02f;
+        it.help = "How far the camera turns per mouse movement, the same in first person and when aiming.";
+        it.min = mods::camera_mouse::kSensitivityMin, it.max = mods::camera_mouse::kSensitivityMax, it.step = 0.02f;
         it.get = [] { return mods::mouse_sensitivity(); };
         it.set = [](float v) { set_mouse_sensitivity(v); };
         it.format = [](float v) {
@@ -720,6 +928,46 @@ void register_builtin() {
             return std::string(b);
         };
         it.enabled = [] { return mods::mouse_camera(); };
+        add(std::move(it));
+    }
+    {
+        Item it;
+        it.id = "mouse-camera.first-person", it.tab = "camera", it.label = "First-person sensitivity", it.kind = Kind::Number;
+        it.help = "A multiplier of the mouse sensitivity in first person and when aiming only (1.00x: the same as on foot).";
+        it.min = mods::camera_mouse::kFirstPersonMin, it.max = mods::camera_mouse::kFirstPersonMax, it.step = 0.25f;
+        it.get = [] { return mods::mouse_first_person_scale(); };
+        it.set = [](float v) { set_mouse_first_person_scale(v); };
+        it.format = times;
+        it.enabled = [] { return mods::mouse_camera(); };
+        add(std::move(it));
+    }
+    {
+        Item it;  // issue #696 (mods/mouse_wheel.h); the old First person on R3 / wheel switch is First person
+        it.id = "camera.mouse-wheel", it.tab = "camera", it.label = "Mouse wheel", it.kind = Kind::Choice;
+        it.help = "Zoom: forward brings the camera closer, back further, as the game's zoom. Bindings: Wheel up / down.";
+        it.choices = {"First person", "Zoom", "Bindings"};
+        it.get = [] { return (float)mods::mouse_wheel_mode(); };
+        it.set = [](float v) { mods::manager::set_mouse_wheel((int)std::lround(v)); };
+        add(std::move(it));
+    }
+    {
+        Item it;  // issue #696 (mods/mouse_wheel.h Style): only with Mouse wheel: Zoom
+        it.id = "camera.wheel-zoom", it.tab = "camera", it.label = "Wheel zoom", it.kind = Kind::Choice;
+        it.help = "Distance only: closer or further, same height and angle. Original: the game's zoom, lower as it comes closer.";
+        it.choices = {"Original", "Distance only"};
+        it.get = [] { return (float)mods::wheel_zoom_style(); };
+        it.set = [](float v) { mods::set_wheel_zoom_style((int)std::lround(v)); };
+        it.enabled = [] { return mods::mouse_wheel_mode() == 1; };
+        add(std::move(it));
+    }
+    {
+        Item it;  // issue #696 (mods/mouse_wheel.h kSmoothSeconds): only with Mouse wheel: Zoom
+        it.id = "camera.wheel-smoothing", it.tab = "camera", it.label = "Wheel zoom smoothing", it.kind = Kind::Choice;
+        it.help = "How long the camera takes to catch up with the wheel's zoom. Off: at once.";
+        it.choices = {"Off", "0.15 s", "0.3 s", "0.5 s", "1 s"};
+        it.get = [] { return (float)mods::wheel_zoom_smoothing(); };
+        it.set = [](float v) { mods::set_wheel_zoom_smoothing((int)std::lround(v)); };
+        it.enabled = [] { return mods::mouse_wheel_mode() == 1; };
         add(std::move(it));
     }
     {
@@ -740,10 +988,15 @@ void register_builtin() {
         it.enabled = [] { return mods::steer_mode() != 0; };
         add(std::move(it));
     }
-    add(builtin_toggle("camera", "first-person", "First person on R3 / wheel",
-                       "R3 or the mouse wheel enters and leaves first person."));
-    add(builtin_toggle("camera", "target-letterbox", "Letterbox while targeting",
-                       "Black bars at the top and bottom while Link targets, as in the original."));
+    {
+        Item it;
+        it.id = "target-letterbox", it.tab = "camera", it.label = "Letterbox while targeting", it.kind = Kind::Choice;
+        it.help = "Choose bars for enemy lock-on and free targeting. Cutscenes and scripted cameras keep their bars.";
+        it.choices = {"On", "Off with enemies", "Always off"};
+        it.get = [] { return float(mods::targeting_letterbox_mode()); };
+        it.set = [](float v) { set_targeting_letterbox_mode(int(std::lround(v))); };
+        add(std::move(it));
+    }
     register_controls();
     register_screen();
 #ifdef __ANDROID__

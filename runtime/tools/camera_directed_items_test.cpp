@@ -17,7 +17,7 @@
 #endif
 namespace {
 constexpr uint32_t player_addr = 0x11000000, process = 0x11010000, camera = process+0x248;
-bool focus=true, blocked=false, preview=false, throws=false, disable_inside=false;
+bool focus=true, blocked=false, throws=false, disable_inside=false;
 unsigned calls=0;
 uint16_t seen_yaw=0, seen_pitch=0;
 void map(uint32_t a) {
@@ -55,7 +55,7 @@ void fixture() {
     st32(player_addr+0x65F0,0x92);st16(player_addr+0x69B0,0x34);st32(player_addr+0x834,0x20);
     st16(player_addr+0x6984,10);st16(player_addr+0x6986,123);st16(player_addr+0x6988,456);
     st16(player_addr+0x322,111);st16(player_addr+0x32A,222);st16(player_addr+0x3D0,333);
-    focus=true;blocked=preview=throws=disable_inside=false;
+    focus=true;blocked=throws=disable_inside=false;
 }
 void room_fixture() {
     fixture();st32(camera+0x51C,60);st32(camera+0x520,60);st32(camera+0x524,60);
@@ -64,7 +64,6 @@ void room_fixture() {
 }
 namespace input { bool gameplay_focused(){return focus;} }
 namespace overlay { bool blocks_input(){return blocked;} }
-namespace true60 { bool preview(){return ::preview;} }
 void log_msg(const char*,...) {}
 extern "C" void f_024076CC_orig(Cpu* c) {
     ++calls;seen_yaw=ld16(c->r[3]+0x6986);seen_pitch=ld16(c->r[3]+0x6988);
@@ -78,11 +77,20 @@ extern "C" void f_024076CC_orig(Cpu* c) {
 }
 extern "C" void hook_024076CC(Cpu*);
 extern "C" void site_023E7A70(Cpu*);
+extern "C" void ppc_host_call(Cpu* c, PpcFunc fn) { fn(c); }  // (the decomp build's port points run the sites through it)
+extern "C" void wwhd_item_facing(Cpu*, unsigned, unsigned, unsigned, unsigned);
 void start(bool aligned,uint16_t yaw=0x4000,uint32_t actor_link=player_addr) {
     Cpu c;std::memset(&c,0xA5,sizeof(c));c.r[30]=actor_link;
     Cpu expected;std::memcpy(&expected,&c,sizeof(c));
     unsigned char actor[65536];std::memcpy(actor,mem::ptr(player_addr),sizeof(actor));
     if(aligned){actor[0x322]=actor[0x32A]=yaw>>8;actor[0x323]=actor[0x32B]=yaw&255;}
+    {   // the decomp build's port point (port_hooks.h PORT_ITEM_FACING): the same writes, the Cpu unchanged
+        static unsigned char before[65536];std::memcpy(before,mem::ptr(player_addr),sizeof(before));
+        Cpu p;std::memcpy(&p,&c,sizeof(c));
+        wwhd_item_facing(&p,c.r[1],0x023E7A70,actor_link,0);
+        assert(!std::memcmp(&p,&c,sizeof(c))&&!std::memcmp(mem::ptr(player_addr),actor,sizeof(actor)));
+        std::memcpy(mem::ptr(player_addr),before,sizeof(before));
+    }
     site_023E7A70(&c);
     assert(!std::memcmp(&c,&expected,sizeof(c)));
     assert(!std::memcmp(mem::ptr(player_addr),actor,sizeof(actor)));
@@ -123,7 +131,7 @@ int main(int argc,char**) {
     for(int gate=0;gate<38;++gate){
         fixture();
         switch(gate){
-        case 0:focus=false;break;case 1:blocked=true;break;case 2:preview=true;break;
+        case 0:focus=false;break;case 1:blocked=true;break;case 2:blocked=true;break;  // (gate 2 was the retired True 60 preview)
         case 3:st8(camera+4,0);break;case 4:st8(camera+5,1);break;
         case 5:st32(camera+0x128,player_addr+4);break;case 6:st32(camera+0x12C,player_addr+4);break;
         case 7:st32(camera+0x134,player_addr+4);break;case 8:st8(camera+0x19C,1);break;

@@ -37,20 +37,44 @@ same values.
 
 ## What is on it
 
-- **Camera:** invert up/down, direct camera and its speed, mouse camera and its sensitivity,
-  first person on R3 or the mouse wheel, letterbox while targeting.
-- **Controls:** face buttons, button prompts, shoulder names, coloured face buttons and their text,
-  rumble, stick dead zone, skip controller selection.
-- **Screen:** gameplay field of view, the boost bar. On Android also the touch buttons and the
-  on-screen controls.
-- **Graphics:** internal resolution, frame rate (30, 40, 60, 120, 240 fps or True 60), dynamic
-  resolution, bloom, edge smoothing (FXAA), anisotropic filtering, clouds, cloud shadows and
+- **Camera:** invert up/down, right stick up/down (Zoom (original) / Look up and down; `camera.stick-pitch`, #661) and
+  zoom while holding (Off / L / ZL; `camera.zoom-hold`, #688, dimmed with Zoom),
+  first-person aiming (Right stick (HD) / Left stick (classic); `camera.aim-stick`, #666), direct camera and its
+  speed, mouse camera and its sensitivity, mouse wheel (First person / Zoom / Bindings; `camera.mouse-wheel`, #696),
+  wheel zoom (Original / Distance only; `camera.wheel-zoom`, dimmed unless Zoom) and
+  wheel zoom smoothing (Off / 0.15 s / 0.3 s / 0.5 s / 1 s; `camera.wheel-smoothing`, dimmed unless Zoom),
+  letterbox while targeting.
+- **Controls:** face buttons, button prompts, shoulder names, face button colours (Off / Xbox / GameCube;
+  `controls.prompt-colours`, a choice whose values 0 and 1 are the former toggle's off and on) and coloured face
+  button text, rumble, stick dead zone, slow walk speed (#626), skip controller selection.
+- **Screen:** gameplay field of view, the boost bar, song list while conducting (Show / Hide;
+  `screen.auto-pip-song-list`, #694, dimmed unless the GamePad screen is Automatic picture-in-picture).
+  On Android also the touch buttons and the on-screen controls.
+- **Graphics:** internal resolution, frame rate (30, 40, 60, 120 or 240 fps), dynamic
+  resolution, bloom, edge smoothing (FXAA), sharper text, anisotropic filtering, clouds, cloud shadows and
   full-size torchlight. They apply at once. The rest (renderer, aspect ratio, HDR, ambient occlusion
   and more) is in the Settings window's Graphics tab.
+- **Game:** *Change Link's name* gives the save file being played a new name of up to 16 characters.
+  The game itself keeps 8: the file select shows the first 8, and so does a copy of the save in the
+  original game. The whole name is kept with the save (in the port's part of `cking.sav`, which
+  backups, the save folder and save exports carry along) and the game's texts use it. (Idea from
+  the GreenNaugahyde Android fork.)
 - **Game:** the built-in gameplay mods that apply while the game runs: quick doors, fast scene
-  changes, fast forward, jump anywhere, climbing, run/swim speed, enemy lock-on, quick-use items,
+  changes, fast forward, instant text, no pauses in texts, jump anywhere, Deku Leaf: wave to rise, climbing, run/swim speed, enemy lock-on, quick-use items,
   ladders, sidling, ivy, ledges, sailing speed, automatic wind. Their finer options (speeds, buttons)
   are in the Settings window's Mods tab.
+  - *Quick doors*: Off, Faster or Walk through. Faster runs every door scene four times as fast.
+    Walk through: dungeon shutters and house doors open as Link walks up, he walks through without the
+    door scene and the door shuts behind him; leaving a house is quicker too. Locked doors, boss doors
+    and doors with bars keep their scene, sped up as with Faster. *Walk-through doors open with A*
+    makes those doors wait for A on their Open prompt instead. (From the GreenNaugahyde Android fork.)
+  - *Instant text*: message boxes show their whole text at once instead of letter by letter; each box
+    still waits for A. *No pauses in texts*: the short pauses written into some texts are left out.
+    (Ideas from the GreenNaugahyde Android fork.)
+  - *Deku Leaf: wave to rise*: while Link glides on the Deku Leaf, each wave of the leaf (its button
+    again) lifts him a little; holding the button waves on. The height of one wave (50 %, 100 %,
+    150 % or 200 %) is in the Mods tab. The glide still uses magic. (Idea from the GreenNaugahyde
+    Android fork.)
 - **Mods:** options of your enabled mods that their authors put on the page. An option that only
   applies at the next start says so.
 

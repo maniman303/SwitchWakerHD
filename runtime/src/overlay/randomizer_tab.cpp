@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: MPL-2.0
+// Settings > Randomizer: randomized games (tools/installer/randomizer_seeds.py). What this game is (seed hash words,
+// permalink); a new randomized game made or a seed from the official randomizer imported while the game runs (setup's
+// own work in the background: mods/randomizer_job.h); which game the next start plays (a game already built: the
+// same selection setup makes, code-mods-active.json); and the spoiler log behind a question: the playthrough, every
+// location, entrances, hints, charts and a map of the sea chart's squares with the places of the locations
+// (randomizer/places.tsv, read from the player's own stage files by setup).
+#include "randomizer_tab.h"
+
+#include "../mods/code_mods.h"
+#include "../mods/code_mods_io.h"
+#include "../mods/mod_json.h"
+#include "../mods/randomizer_job.h"
+#include "../randomizer_identity.h"
+#include "../randomizer_settings.h"
+#include "../randomizer_spoiler.h"
+#include "extensions.h"
+#include "hostui.h"
+#include "imgui.h"
+#include "text_entry.h"
+#include "widgets.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace randomizer_tab {
+namespace {
+namespace fs = std::filesystem;
+namespace json = mods::json;
+
+fs::path install_dir() {
+    if (const char* d = std::getenv("WWHD_INSTALL_DIR")) return d;
+    // (Android: the seed's files are <setup storage>/randomizer/seeds/<id>/out, given with --randomizer-files)
+    if (!randomizer::overlay_root().empty())
+        return fs::path(randomizer::overlay_root()).parent_path().parent_path().parent_path().parent_path();
+    return {};
+}
+
+std::string read_file(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::ostringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+struct Seed {
+    std::string id, hash, permalink, seed, created, spoiler_log;
+    bool imported = false;  // made with the official randomizer (setup's Import seed...): no permalink or spoiler log
+    std::map<std::string, std::string> builds;  // "plain" / "hooks" -> code-builds fingerprint
+    rando_settings::Description settings;       // what its settings are (setup's describe_settings)
+};
+
+// seeds.json "settings" (randomizer_seeds.py describe_settings); an empty object: setup could not read them
+rando_settings::Description describe(const json::Value& v) {
+    rando_settings::Description d;
+    if (v.type != json::Value::Object || v.get("closest").string().empty()) return d;
+    d.known = true;
+    d.preset = v.get("preset").string(), d.closest = v.get("closest").string();
+    for (const auto& c : v.get("changed").array)
+        if (c.array.size() == 2) d.changed.emplace_back(c.array[0].string(), c.array[1].string());
+    for (const auto& [k, n] : v.get("values").object) d.values[k] = int(n.number);
+    return d;
+}
+
+struct State {
+    bool loaded = false;
+    std::vector<Seed> seeds;
+    std::map<std::string, std::string> vanilla_builds;
+    std::string message;
+    // the spoiler view
+    bool spoilers_shown = false, ask = false;
+    rando_spoiler::Log log;
+    std::map<std::string, rando_spoiler::Place> places;
+    std::map<int, std::string> square_names;
+    int square = 0;
+    std::string unavailable;  // why this game can't make randomized games itself ("" it can)
+} S;
+
+// the New randomized game form (kept when the page reloads its list)
+struct Form {
+    int preset = 1;  // beginner, standard, everything
+    char seed[128] = "", permalink[512] = "";
+    bool seen_ready = false;
+} F;
+// a start that was refused, a restart that failed: set on the main thread too (folder chooser, restart)
+std::mutex g_message_mutex;
+std::string g_message;
+void set_message(std::string m) {
+    std::lock_guard lock(g_message_mutex);
+    g_message = std::move(m);
+}
+std::string message() {
+    std::lock_guard lock(g_message_mutex);
+    return g_message;
+}
+void clear_env(const char* name) {
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+constexpr const char* kPresets[] = {"beginner", "standard", "everything"};
+constexpr const char* kPresetLabels[] = {"Beginner", "Standard", "Everything"};
+
+void load() {
+    S = State{};
+    S.loaded = true;
+    const fs::path reg = install_dir() / "randomizer" / "seeds.json";
+    std::error_code ec;
+    if (!fs::is_regular_file(reg, ec)) return;
+    const auto read = mods::code::poll_build_json(reg);
+    if (!read) return;
+    const json::Value& v = *read;
+    for (const auto& s : v.get("seeds").array) {
+        Seed x;
+        x.id = s.get("id").string(), x.hash = s.get("hash").string(), x.permalink = s.get("permalink").string();
+        x.seed = s.get("seed").string(), x.created = s.get("created").string(), x.spoiler_log = s.get("spoiler_log").string();
+        x.imported = s.get("imported").boolean;
+        for (const auto& [k, b] : s.get("builds").object) x.builds[k] = b.string();
+        x.settings = describe(s.get("settings"));
+        if (x.id.size() == 16) S.seeds.push_back(x);
+    }
+    for (const auto& [k, b] : v.get("vanilla_builds").object) S.vanilla_builds[k] = b.string();
+}
+
+const Seed* this_seed();
+
+void start_job(randomizer_job::Request r) {
+    std::string why;
+    set_message(randomizer_job::start(r, why) ? std::string() : why);
+}
+
+// the official randomizer's output folder (desktop: a folder chooser; Android: the phone's folder picker, opened by
+// the setup job's request itself)
+void import_seed() {
+    randomizer_job::Request r;
+    r.import = true;
+#ifdef __ANDROID__
+    start_job(r);
+#else
+    hostui::choose_file("Choose the official randomizer's output folder", "", true, [r](std::string folder) mutable {
+        r.folder = std::move(folder);
+        start_job(r);  // (the main thread: the job's own lock orders it with the page)
+    });
+#endif
+}
+
+void restart_into_new_game() {
+    hostui::post([] {
+        std::string error;
+        if (!mods::code::restart(error)) set_message(error);
+    });
+}
+
+// test aid (WWHD_NO_HOST_INPUT runs): WWHD_TEST_RANDOMIZER_MAKE=<preset>[:<seed name>] | permalink:<link> |
+// import:<folder> starts that job when the page first shows; WWHD_TEST_RANDOMIZER_RESTART=1 then chooses Restart now
+// once it is ready. Both are taken out of the environment first, so the restarted game does not start them again.
+void test_aid() {
+    const char* make = std::getenv("WWHD_TEST_RANDOMIZER_MAKE");
+    if (!make || !std::getenv("WWHD_NO_HOST_INPUT")) return;
+    const std::string spec = make;
+    clear_env("WWHD_TEST_RANDOMIZER_MAKE");
+    randomizer_job::Request r;
+    if (spec.rfind("import:", 0) == 0) r.import = true, r.folder = spec.substr(7);
+    else if (spec.rfind("permalink:", 0) == 0) r.permalink = spec.substr(10);
+    else {
+        const auto colon = spec.find(':');
+        r.preset = spec.substr(0, colon);
+        if (colon != std::string::npos) r.seed = spec.substr(colon + 1);
+    }
+    fprintf(stderr, "[randomizer test] %s\n", spec.c_str());
+    start_job(r);
+}
+
+void test_restart(const randomizer_job::Status& job) {
+    static bool done = false;
+    if (done || !job.ready || !std::getenv("WWHD_NO_HOST_INPUT") || !std::getenv("WWHD_TEST_RANDOMIZER_RESTART")) return;
+    done = true;
+    clear_env("WWHD_TEST_RANDOMIZER_RESTART");
+    fprintf(stderr, "[randomizer test] restart into %s\n", job.seed.c_str());
+    restart_into_new_game();
+}
+
+// New randomized game / Import seed...: the form, the job's progress, its end
+void draw_new_game() {
+    ImGui::SeparatorText("New randomized game");
+    if (!S.unavailable.empty()) {
+        ImGui::TextWrapped("%s", S.unavailable.c_str());
+#ifdef __ANDROID__
+        overlay::widgets::note("A game set up on the phone can make randomized games here, or in the setup screen "
+                               "(Randomized game...).");
+#else
+        overlay::widgets::note("The setup window makes them too: Randomized games (TWWHD Randomizer).");
+#endif
+        return;
+    }
+    const randomizer_job::Status job = randomizer_job::status();
+    test_restart(job);
+    if (!job.ready) F.seen_ready = false;
+    if (job.running) {
+        ImGui::TextWrapped("%s", job.stage.c_str());
+        if (job.total) ImGui::ProgressBar(float(job.done) / float(job.total), ImVec2(-FLT_MIN, 0));
+        else ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-FLT_MIN, 0), "Working");
+#ifdef __ANDROID__
+        overlay::widgets::note("The phone's setup makes it in the background: you can keep playing. Its notification "
+                               "shows the progress and can pause it. The first randomized game takes about as long as "
+                               "the first setup.");
+        if (ImGui::Button("Hide")) randomizer_job::dismiss();
+#else
+        overlay::widgets::note("Setup makes it in the background: you can keep playing. The first randomized game takes "
+                               "a few minutes, later ones less. Your game and its saves are not changed.");
+        if (ImGui::Button("Cancel")) randomizer_job::cancel();
+#endif
+        return;
+    }
+    if (job.ready) {
+        if (!F.seen_ready) F.seen_ready = true, S.loaded = false;  // the new game in the list below (next frame)
+        if (job.imported) ImGui::TextWrapped("The imported seed %s is ready.", job.seed.c_str());
+        else ImGui::TextWrapped("Randomized game %s is ready.", job.hash.empty() ? job.seed.c_str() : job.hash.c_str());
+        if (const Seed* me = this_seed(); me && me->id == job.seed) {
+            // (the same settings and seed again: setup found the game made before)
+            overlay::widgets::note("It is the game you play now.");
+            if (ImGui::Button("OK")) randomizer_job::dismiss();
+            return;
+        }
+#ifdef __ANDROID__
+        overlay::widgets::note("The next start plays it, with its own saves and save states. Your normal saves stay as "
+                               "they are; the setup screen's Randomized game... switches back to them.");
+#else
+        overlay::widgets::note("The next start plays it, with its own saves and save states. Your normal saves stay as "
+                               "they are; this page can switch back to them.");
+#endif
+#ifdef __ANDROID__
+        ImGui::TextWrapped("Close the app and open it again to play it.");
+        if (ImGui::Button("OK")) randomizer_job::dismiss();
+#else
+        if (ImGui::Button("Restart now")) restart_into_new_game();
+        ImGui::SameLine();
+        if (ImGui::Button("Later")) randomizer_job::dismiss();
+#endif
+        if (const std::string m = message(); !m.empty()) overlay::widgets::note("%s", m.c_str());
+        return;
+    }
+    if (!job.error.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.55f, 0.45f, 1.0f));
+        ImGui::TextWrapped("The randomized game was not made: %s", job.error.c_str());
+        ImGui::PopStyleColor();
+        overlay::widgets::note("The game the next start plays is unchanged.");
+        if (ImGui::Button("OK")) randomizer_job::dismiss();
+        return;
+    }
+    // (for the next game only: this game's own settings are its permalink's, shown above)
+    ImGui::TextUnformatted("Settings for a new game");
+    for (int i = 0; i < 3; i++) {
+        ImGui::SameLine();
+        if (overlay::widgets::radio(kPresetLabels[i], F.preset == i)) F.preset = i;
+    }
+    text_entry::field("Seed name", F.seed, sizeof F.seed, 0, "empty: a new random one");
+    text_entry::field("Permalink", F.permalink, sizeof F.permalink, 0, "or paste one: its settings and seed");
+    const bool permalink = F.permalink[0] != 0;
+    if (ImGui::Button("Make this game")) {
+        randomizer_job::Request r;
+        if (permalink) r.permalink = F.permalink;
+        else r.preset = kPresets[F.preset], r.seed = F.seed;
+        start_job(r);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Import seed...")) import_seed();
+    overlay::widgets::help("A seed made with the official TWWHD Randomizer 1.2.0 (USA): choose its output folder, the one "
+                           "with code, content and meta.");
+    if (const std::string m = message(); !m.empty()) overlay::widgets::note("%s", m.c_str());
+    overlay::widgets::note("%s Setup makes it from your installed game while you play, checks it and builds it; the "
+                           "next start plays it. Each randomized game has its own saves and save states; your normal save is never "
+                           "touched.",
+                           permalink ? "The permalink's settings (all of them: the preset above is not used) and seed."
+                                     : "A preset and a seed name.");
+#ifdef __ANDROID__
+    overlay::widgets::note("A pasted permalink brings all its settings, entrance randomizer included.");
+#else
+    overlay::widgets::note("A pasted permalink brings all its settings, entrance randomizer included. Every setting can "
+                           "be chosen in the setup window (hold Shift while starting Wind Waker HD on Windows and macOS, "
+                           "or start it with --setup): Randomized games (TWWHD Randomizer)..., New game.");
+#endif
+}
+
+const Seed* this_seed() {
+    if (!randomizer::compiled_seed()) return nullptr;
+    const std::string id = std::string(g_guest_build_rpx_sha256).substr(0, 16);
+    for (const auto& s : S.seeds)
+        if (s.id == id) return &s;
+    return nullptr;
+}
+
+// the build of a game (code_mods' code-builds/<fingerprint>) with this game's code-mod choice; "" none
+std::string build_of(const std::map<std::string, std::string>& builds) {
+    auto it = builds.find(mods::code::enabled() ? "hooks" : "plain");
+    if (it == builds.end() || it->second.empty()) return {};
+    std::error_code ec;
+    const fs::path cache = install_dir() / "code-builds" / it->second.substr(0, 16);
+    return fs::is_regular_file(cache / "ready.json", ec) ? it->second : std::string();
+}
+
+// the next start plays that build: the selection setup writes (code_mods.py rebuild), atomically
+bool select_build(const std::string& fingerprint, std::string& why) {
+    const fs::path cache = install_dir() / "code-builds" / fingerprint.substr(0, 16);
+    const auto ready = mods::code::poll_build_json(cache / "ready.json");
+    if (!ready || ready->get("fingerprint").string() != fingerprint)
+        return why = "that build is incomplete; prepare it again in setup", false;
+    const bool hooks = ready->get("hooks").boolean;
+    fs::path exe;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(cache / "bin", ec))
+        if (e.path().filename().string().rfind("wwhd", 0) == 0) exe = e.path();
+    if (exe.empty()) return why = "that build has no game executable", false;
+    const char* user = std::getenv("WWHD_USER_DIR");
+    std::string text = "{\"state\": \"ready\", \"hooks\": " + std::string(hooks ? "true" : "false") + ", \"fingerprint\": " +
+                       json::quote(fingerprint) + ", \"exe\": " + json::quote(fs::absolute(exe, ec).string()) +
+                       ", \"user_dir\": " + json::quote(user ? user : "") + "}\n";
+    const fs::path active = install_dir() / "code-mods-active.json", tmp = install_dir() / "code-mods-active.json.tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << text;
+        if (!f) return why = "cannot write " + tmp.string(), false;
+    }
+    fs::rename(tmp, active, ec);
+    if (ec) return why = "cannot write " + active.string() + ": " + ec.message(), false;
+    return true;
+}
+
+void load_spoilers(const Seed& s) {
+    S.log = {};
+    S.places.clear();
+    const fs::path dir = install_dir() / "randomizer" / "seeds" / s.id;
+    if (!s.spoiler_log.empty()) rando_spoiler::parse(read_file(dir / s.spoiler_log), S.log);
+    S.places = rando_spoiler::parse_places(read_file(install_dir() / "randomizer" / "places.tsv"));
+    S.square_names = rando_spoiler::square_names(S.places);
+}
+
+// ---- the map: the sea chart's 7 x 7 squares, a dot per location (at its spot in the square when it has one)
+void draw_map() {
+    const float side = std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 30.0f);
+    const float cell = side / 7.0f;
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    std::map<int, int> progress, total;
+    for (const auto& e : S.log.all) {
+        auto it = S.places.find(e.location);
+        if (it == S.places.end() || it->second.square <= 0) continue;
+        total[it->second.square]++;
+        if (e.sphere >= 0) progress[it->second.square]++;
+    }
+    for (int sq = 1; sq <= 49; sq++) {
+        const int col = (sq - 1) % 7, row = (sq - 1) / 7;
+        const ImVec2 a(o.x + col * cell, o.y + row * cell), b(a.x + cell, a.y + cell);
+        const bool sel = S.square == sq;
+        dl->AddRectFilled(a, b, sel ? IM_COL32(60, 110, 160, 255) : IM_COL32(20, 60, 100, 255));
+        dl->AddRect(a, b, IM_COL32(120, 170, 210, 255));
+        if (total[sq]) {
+            char t[16];
+            snprintf(t, sizeof t, "%d", total[sq]);
+            dl->AddText(ImVec2(a.x + 4, a.y + 2), IM_COL32(230, 230, 230, 255), t);
+        }
+        if (progress[sq]) dl->AddCircleFilled(ImVec2(b.x - 8, a.y + 8), 5, IM_COL32(240, 200, 60, 255));
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(sq);
+        if (ImGui::InvisibleButton("sq", ImVec2(cell, cell))) S.square = sq;
+        if (ImGui::IsItemHovered()) {
+            auto n = S.square_names.find(sq);
+            ImGui::SetTooltip("%s", n != S.square_names.end() ? n->second.c_str() : "(open sea)");
+        }
+        ImGui::PopID();
+    }
+    // the locations with a spot, at their place inside the square (the sea's coordinates: 100000 per square)
+    for (const auto& e : S.log.all) {
+        auto it = S.places.find(e.location);
+        if (it == S.places.end() || !it->second.stage.empty() || !it->second.spot()) continue;
+        const float fx = (it->second.x + 350000.0f) / 700000.0f, fz = (it->second.z + 350000.0f) / 700000.0f;
+        if (fx < 0 || fx > 1 || fz < 0 || fz > 1) continue;
+        dl->AddCircleFilled(ImVec2(o.x + fx * side, o.y + fz * side), 2.0f,
+                            e.sphere >= 0 ? IM_COL32(240, 200, 60, 255) : IM_COL32(200, 200, 200, 160));
+    }
+    ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + side + 4));
+    ImGui::Dummy(ImVec2(side, 1));
+    overlay::widgets::note("Numbers: the locations in a square. Yellow: something on the way to the end.");
+    if (S.square > 0) {
+        auto n = S.square_names.find(S.square);
+        ImGui::SeparatorText(n != S.square_names.end() ? n->second.c_str() : "Open sea");
+        for (const auto& e : S.log.all) {
+            auto it = S.places.find(e.location);
+            if (it == S.places.end() || it->second.square != S.square) continue;
+            if (e.sphere >= 0) ImGui::Text("%s: %s  (step %d)", e.location.c_str(), e.item.c_str(), e.sphere + 1);
+            else ImGui::Text("%s: %s", e.location.c_str(), e.item.c_str());
+        }
+    }
+}
+
+void draw_spoilers() {
+    if (S.log.all.empty()) {
+        overlay::widgets::note("This game's spoiler log is missing.");
+        return;
+    }
+    if (ImGui::BeginTabBar("spoiler")) {
+        if (!S.places.empty() && ImGui::BeginTabItem("Map")) {
+            draw_map();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Way to the end")) {
+            if (!S.log.starting_island.empty()) ImGui::Text("Starting island: %s", S.log.starting_island.c_str());
+            for (size_t i = 0; i < S.log.spheres.size(); i++) {
+                ImGui::SeparatorText(("Step " + std::to_string(i + 1)).c_str());
+                for (const auto& e : S.log.spheres[i]) ImGui::BulletText("%s: %s", e.location.c_str(), e.item.c_str());
+            }
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("All locations")) {
+            std::string area;
+            for (const auto& e : S.log.all) {
+                const std::string a = rando_spoiler::area(e.location);
+                if (a != area) ImGui::SeparatorText((area = a).c_str());
+                ImGui::BulletText("%s: %s", e.location.c_str(), e.item.c_str());
+            }
+            ImGui::EndTabItem();
+        }
+        if (!S.log.entrances.empty() && ImGui::BeginTabItem("Entrances")) {
+            for (const auto& [a, b] : S.log.entrances) ImGui::BulletText("%s: %s", a.c_str(), b.c_str());
+            ImGui::EndTabItem();
+        }
+        if (!S.log.hints.empty() && ImGui::BeginTabItem("Hints")) {
+            for (const auto& [who, what] : S.log.hints) {
+                ImGui::TextWrapped("%s: %s", who.c_str(), what.c_str());
+            }
+            ImGui::EndTabItem();
+        }
+        if (!S.log.charts.empty() && ImGui::BeginTabItem("Charts")) {
+            for (const auto& [c, i] : S.log.charts) ImGui::BulletText("%s: %s", c.c_str(), i.c_str());
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+}
+
+void draw() {
+    if (!S.loaded) {
+        load();
+        S.unavailable = randomizer_job::unavailable();
+        test_aid();
+        // test aid: WWHD_TEST_RANDOMIZER_SPOILER=<square> opens this game's spoiler log on its map with that square
+        // chosen (0: none), without the question
+        if (const char* t = std::getenv("WWHD_TEST_RANDOMIZER_SPOILER"); t && this_seed()) {
+            S.spoilers_shown = true;
+            load_spoilers(*this_seed());
+            S.square = std::atoi(t);
+        }
+    }
+    const Seed* me = this_seed();
+    if (me && me->imported) {
+        ImGui::SeparatorText("This game");
+        ImGui::Text("Imported seed %s", me->id.c_str());
+        overlay::widgets::note("Made with the official TWWHD Randomizer, imported %s. Its spoiler log is in the official "
+                               "randomizer's logs folder.", me->created.c_str());
+    } else if (me) {
+        ImGui::SeparatorText("This game");
+        ImGui::Text("Randomized game %s", me->hash.c_str());
+        overlay::widgets::note("Seed %s, made %s. TWWHD Randomizer 1.2.0 by SuperDude88 and contributors (MIT).", me->seed.c_str(),
+                               me->created.c_str());
+        ImGui::TextWrapped("Permalink: %s", me->permalink.c_str());
+        // what this game's settings are: they come from its permalink, whatever the new-game choice below says
+        for (const std::string& line : rando_settings::summary(me->settings)) ImGui::TextWrapped("%s", line.c_str());
+        if (ImGui::Button("Copy the permalink")) {
+            const std::string link = me->permalink;
+            hostui::post([link] { hostui::set_clipboard(link); });
+        }
+    } else if (randomizer::compiled_seed()) {
+        ImGui::SeparatorText("This game");
+        ImGui::TextWrapped("A randomized game from an imported output folder.");
+    } else {
+        ImGui::SeparatorText("This game");
+        ImGui::TextUnformatted("The game as it is (not randomized).");
+    }
+
+    draw_new_game();
+    if (S.seeds.empty() && !randomizer::compiled_seed()) return;
+
+    ImGui::SeparatorText("The game the next start plays");
+#ifdef __ANDROID__
+    // (the phone's setup screen keeps the builds and chooses: Randomized game...)
+    constexpr bool switchable = false;
+    overlay::widgets::note("The game as it is comes back in the setup screen (Randomized game..., Play the game as it "
+                           "is). Each randomized game has its own saves and save states.");
+#else
+    constexpr bool switchable = true;
+    overlay::widgets::note("Each game has its own saves and save states. Deleting a randomized game is in the setup "
+                           "window (Randomized games).");
+#endif
+    if (switchable) {
+    auto row = [&](const std::string& label, const std::map<std::string, std::string>& builds, bool current) {
+        ImGui::PushID(label.c_str());
+        ImGui::TextUnformatted(label.c_str());
+        ImGui::SameLine();
+        if (current) {
+            overlay::widgets::note("(playing now)");
+        } else if (const std::string fp = build_of(builds); !fp.empty()) {
+            if (ImGui::SmallButton("Play from the next start")) {
+                std::string why;
+                S.message = select_build(fp, why) ? label + " starts next time. Restart the game to play it." : why;
+            }
+        } else {
+            overlay::widgets::note("(not built: choose it in the setup window)");
+        }
+        ImGui::PopID();
+    };
+    row("The game as it is", S.vanilla_builds, !randomizer::compiled_seed());
+    for (const auto& s : S.seeds)
+        row(s.imported ? "Imported seed " + s.id : "Randomized game " + s.hash + " (" + s.id + ")", s.builds, me && me->id == s.id);
+    if (!S.message.empty()) overlay::widgets::note("%s", S.message.c_str());
+    }
+
+    if (!me || me->imported) return;
+    ImGui::SeparatorText("Spoiler log");
+    if (!S.spoilers_shown) {
+        if (ImGui::Button("Show the spoiler log...")) S.ask = true;
+        if (S.ask) {
+            ImGui::TextWrapped("The spoiler log shows where every item of this game is. Show it?");
+            if (ImGui::Button("Show")) S.spoilers_shown = true, S.ask = false, load_spoilers(*me);
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel")) S.ask = false;
+        }
+        return;
+    }
+    if (ImGui::Button("Hide the spoiler log")) S.spoilers_shown = false;
+    draw_spoilers();
+}
+
+}  // namespace
+
+void register_tab() {
+    // always shown: it makes randomized games itself
+    overlay::ext::Tab tab{"randomizer", "Randomizer", [] { draw(); }, nullptr};
+    overlay::ext::add_tab(std::move(tab), "about");
+}
+
+}  // namespace randomizer_tab

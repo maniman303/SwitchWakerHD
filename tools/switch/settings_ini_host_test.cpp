@@ -2,6 +2,7 @@
 //   c++ -std=c++20 -O1 -Iruntime/src/platform tools/switch/settings_ini_host_test.cpp \
 //       runtime/src/platform/settings_ini.cpp -o build/settings_ini_host_test && build/settings_ini_host_test
 #include <cstdio>
+#include <iterator>
 #include <string>
 
 #include "settings_ini.h"
@@ -61,7 +62,10 @@ int main() {
     CHECK(menu_backed("WWHD_CPU_CLOCK") && menu_backed("WWHD_CLIMB") && menu_backed("WWHD_RES_SCALE"));
     CHECK(!menu_backed("WWHD_DK_TRACE_FRAMES") && !menu_backed("WWHD_SCHED_STATS"));
     // the mods of upstream v0.2.9-v0.2.11 (round 48): every mods/manager.cpp entry is listed
+    CHECK(std::size(kModVariables) == 27);  // the declaration's bound too: range-for uses it in main.cpp
+    for (const auto& mod : kModVariables) CHECK(menu_backed(mod.env));
     CHECK(menu_backed("WWHD_MOD_MOVE_SPEED") && menu_backed("WWHD_MOD_FAST_FORWARD") && menu_backed("WWHD_STORY_SYSTEM"));
+    CHECK(menu_backed("WWHD_TARGET_LETTERBOX") && menu_backed("WWHD_MOD_CLASSIC_TACT"));
     // the owner's env.txt: everything becomes a menu setting, [dev] stays empty
     {
         File f = parse("# Wind Waker HD settings\nswitchCpuClock=1224\n");

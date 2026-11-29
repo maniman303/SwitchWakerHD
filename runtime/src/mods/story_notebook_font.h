@@ -56,10 +56,11 @@ inline std::vector<uint32_t> codes(const std::string& s) {
 }
 
 // How the button pictures look (input_map::prompt_style, as the game's own prompts are restyled by
-// button_glyphs.cpp): the game's icon, the icon in the Xbox colours, or the PlayStation shapes.
+// button_glyphs.cpp): the game's icon, the icon in the Xbox (or GameCube) colours, or the PlayStation shapes.
 struct Prompts {
     enum Face : uint8_t { Original, Xbox, PlayStation, GameCube } face = Original;
     bool colours = false;
+    bool gamecube_colours = false;  // Xbox: the GameCube palette (Face button colours: GameCube, #584)
     std::array<int, 4> buttons = {0, 1, 2, 3};
     bool operator==(const Prompts&) const = default;
 };
@@ -122,7 +123,8 @@ inline game_glyph::Bitmap button_picture(const game_glyph::Glyph* icon, int face
     if (look.face == Prompts::Xbox && look.colours)  // multiplied like the game's vertex colours (button_glyphs::tint)
         for (size_t i = 0; i + 3 < out.rgba.size(); i += 4) {
             const uint32_t t = button_glyphs::tint(uint32_t(out.rgba[i]) << 24 | uint32_t(out.rgba[i + 1]) << 16 |
-                                                       uint32_t(out.rgba[i + 2]) << 8 | out.rgba[i + 3], face);
+                                                       uint32_t(out.rgba[i + 2]) << 8 | out.rgba[i + 3], face,
+                                                   look.gamecube_colours);
             out.rgba[i] = t >> 24, out.rgba[i + 1] = t >> 16, out.rgba[i + 2] = t >> 8;
         }
     return out;
@@ -204,8 +206,12 @@ public:
     // in a read that composed lines anyway, the current lines of the emptiest page under half used are
     // moved onto a new page and that page is dropped. So without a new line nothing is composed, and
     // the lines that are shown stay, however many bytes they need.
+    // Each page is an image of its own in the HUD store, which holds only so many per owner (guest_hud.h
+    // kMaxImages): a list scrolled line by line would add a small page per read. So, likewise, while there
+    // are more than `max_pages` pages, the page unused for the longest is dropped, or else, in a read that
+    // composed lines anyway, all the lines shown are composed again onto as few new pages as they need.
     void update(const std::vector<std::string>& lines, const Face& main, const Face* fallback, const Face* icons, const Prompts& look,
-                uint64_t fonts, float scale = 1.0f, size_t budget = SIZE_MAX) {
+                uint64_t fonts, float scale = 1.0f, size_t budget = SIZE_MAX, size_t max_pages = SIZE_MAX) {
         if (look != look_ || fonts != fonts_ || scale != scale_) clear();
         look_ = look, fonts_ = fonts, scale_ = scale;
         reads_++;
@@ -260,6 +266,29 @@ public:
             moved[size_t(sparse)] = true;
             measure();
         }
+        bool repacked = false;
+        while (live_pages() > std::max<size_t>(max_pages, 1)) {
+            int drop = -1;
+            for (size_t p = 0; p < pages_.size(); p++)
+                if (pages_[p].image && !use[p] && (drop < 0 || pages_[p].last_used < pages_[size_t(drop)].last_used)) drop = int(p);
+            if (drop >= 0) {
+                drop_page(drop);
+                continue;
+            }
+            if (!added_lines || repacked) break;
+            repacked = true;
+            std::vector<const std::string*> keep;
+            for (const std::string* l : shown)
+                if (cells_.erase(*l)) keep.push_back(l);
+            for (size_t p = 0; p < pages_.size(); p++)
+                if (pages_[p].image) drop_page(int(p));
+            place(keep, main, fallback, icons, look);
+            measure();
+        }
+    }
+    // the pages that hold lines (dropped ones not counted)
+    size_t live_pages() const {
+        return size_t(std::count_if(pages_.begin(), pages_.end(), [](const Page& p) { return p.image != nullptr; }));
     }
     // the line's first cell (its only one unless it is wider than a page)
     const Cell* cell(const std::string& key) const {

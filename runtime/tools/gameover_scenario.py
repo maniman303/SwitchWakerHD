@@ -41,7 +41,7 @@ def measure(directory, control_at=28):
     requested = next((t for t, status, nxt in rows if status == 2 and nxt), None)
     cleared = next((t for t, _, nxt in rows if requested is not None and t > requested and not nxt), None)
     link = [row for line in (directory / "link.txt").read_text().splitlines()
-            if len(row := line.split()) == 18]
+            if len(row := line.split()) >= 18]
     origin = int((directory / "gameover.txt").read_text().splitlines()[0].split()[1])
     late = [(float(row[6]), float(row[8])) for row in link if int(row[1]) >= origin + control_at * 30]
     moved = bool(late) and (max(x for x, _ in late) - min(x for x, _ in late) > 10 or
@@ -92,7 +92,7 @@ def main():
         "WWHD_SHADER_CACHE": str(directory / "shaders.bin"),
         "WWHD_VK_SHADER_CACHE": str(directory / "vk-shaders"),
         "WWHD_RENDERER_RUNTIME": args.renderer, "WWHD_NO_CONTROLLERS": "1",
-        "WWHD_INTERP": "0", "WWHD_TRUE60": "0", "WWHD_DISPLAY_HZ": "0",
+        "WWHD_INTERP": "0", "WWHD_DISPLAY_HZ": "0",
         "WWHD_INTERP_FPS": str(60 if args.fps == 30 else args.fps),
         "WWHD_INTERP_PACED": str(int(args.paced)), "WWHD_UNCAPPED": str(int(args.uncapped)),
         "WWHD_TEST_MODE": f"{int(args.fps != 30)}@{args.activate_after_step / 30:.9f}",

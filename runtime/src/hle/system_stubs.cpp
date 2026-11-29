@@ -1,4 +1,5 @@
 #include "mods/mods.h"
+#include "../latency_test.h"
 // Libraries the game uses for system integration and online features.
 // Online services (Miiverse, SpotPass, accounts) report "unavailable".
 #include <atomic>
@@ -9,14 +10,19 @@
 #include "../mods/story_notebook.h"
 #include "../mods/story_bag.h"
 #include "../mods/game_settings_page.h"
+#include "../mods/link_appearance.h"
 #include "../mods/menu_sounds_port.h"
 #include "../mods/player_name.h"
+#include "../mods/long_name.h"
 #include "../mods/story_scenes.h"
 #include "olv_park.h"
 #include "../rumble.h"
 #include "../motion/motion.h"
+#if WWHD_DECOMP
+#include "../t60/t60.h"  // true 60 Hz logic (decomp build): a poll per step, presses latched for the 30 Hz world
+#endif
 
-namespace interp { bool repeat_input(); bool fresh_sticks(); void trace_read(const char*); uint64_t logic_steps(); }
+namespace interp { bool repeat_input(); void trace_read(const char*); uint64_t logic_steps(); }
 
 // nn::Result: bit 31 set = failure
 static constexpr uint32_t kResultOk = 0;
@@ -56,6 +62,11 @@ HLE(nn_boss, StartScheduling__Q3_2nn4boss4TaskFb) { ret(c, kResultFail); }
 HLE(nn_olv, Initialize__Q2_2nn3olvFPCQ3_2nn3olv15InitializeParam) { ret(c, kResultFail); }
 HLE(nn_olv, IsInitialized__Q2_2nn3olvFv) { ret(c, 0); }
 HLE(nn_olv, Finalize__Q2_2nn3olvFv) { ret(c, kResultOk); }
+// Constructors must return `this`; the generic unimplemented-import stub returns 0 and leaves the game
+// with a null object immediately after construction.
+HLE(nn_olv, __ct__Q3_2nn3olv18DownloadedPostDataFv) { ret(c, arg(c, 0)); }
+HLE(nn_olv, __ct__Q3_2nn3olv19DownloadedTopicDataFv) { ret(c, arg(c, 0)); }
+HLE(nn_olv, __ct__Q3_2nn3olv25DownloadPostDataListParamFv) { ret(c, arg(c, 0)); }
 
 // OliveOperationMgrThread (Miiverse requests: Tingle Bottles, posts, Yeahs) runs a state machine that
 // re-posts itself to its own message queue until Miiverse answers, which it never does here: about
@@ -118,18 +129,28 @@ HLE(vpad, VPADRead) {
     interp::trace_read("VPAD");
     // frame interpolation: the read after a logic pass repeats the last sample (interp.cpp)
     static input::PadState last_p;
-    const bool repeat = interp::repeat_input();
+    bool repeat = interp::repeat_input();
+#if WWHD_DECOMP
+    // true 60: the game's controller reads the GamePad on every logic step (true 60 fps input; before: once
+    // per 30 Hz frame on its first step), at the start of the pass that runs the step (an
+    // in-between pass for the frame's earlier steps; sead::ControllerManager::calc skips the other passes): that read is
+    // live
+    if (repeat && wwhd_t60_input_step()) repeat = false;
+#endif
     input::PadState p = repeat ? last_p : crashrec::read(0);  // live input, recorded/replayed by crash recovery
+    if (!repeat && latency_test::on()) latency_test::pad(p.buttons, p.ly);  // (test: latency_test.h)
+#if WWHD_DECOMP
+    if (!repeat || t60::poll_every_read()) {  // true 60: the in-between reads poll too (raw input for converted code)
+        const input::PadState raw = repeat ? crashrec::read(0) : p;
+        const float sticks[4] = {raw.lx, raw.ly, raw.rx, raw.ry};
+        t60::pad_poll(raw.buttons, sticks, !repeat);
+    }
+#endif
     if (!repeat) mods::one_screen_pad(p);  // One screen: Minus pauses as Plus (Off-TV Play has no TV to switch to)
     if (!repeat) mods::pad_play_rules(p);  // L and d-pad down by whether Link plays (input_map::play_buttons)
-    uint32_t live_virt = p.virt;  // the virtual inputs (Jump, moon jump) as read now: not on a stale repeat
-    bool live = !repeat;
-    if (repeat && interp::fresh_sticks()) {  // true 60: sticks every pass, buttons on full passes
-        input::PadState f = input::read();
-        p.lx = f.lx; p.ly = f.ly; p.rx = f.rx; p.ry = f.ry;
-        live_virt = f.virt;  // a jump pressed on a half step reaches the next full step (jump_policy::Latch)
-        live = true;
-    }
+    mods::guest_gamepad_touch(p, repeat);  // a finger on a code mod's GamePad claim is the mod's only
+    const uint32_t live_virt = p.virt;  // the virtual inputs (Jump, moon jump) as read now: not on a stale repeat
+    const bool live = !repeat;
     if (!input::pro_controller()) mods::item_ring_pad(p, repeat);  // X / Y / R: tap, or hold for the item ring
     if (!input::pro_controller()) mods::context_touch_pad(p, repeat);  // touch play: items by tap, put-away, ZL latch
     if (!input::pro_controller()) mods::touch_talk_pad(p, repeat);  // talks, answers, shops by touch; hold to go on
@@ -139,8 +160,10 @@ HLE(vpad, VPADRead) {
     story_scenes::mute(p);
     story_bag::pad(p, c);       // then the Delivery Bag's extra pages (mod items), while open
     game_settings_page::pad(p, c);  // the settings page in the item menu (left of the items), while open
+    link_appearance::pad(p, c);     // the colour page of Link's look (mods/link_appearance.h), while open
     if (!repeat) menu_sounds::service(c);  // the Settings overlay's menu sounds, through the game (menu_sounds.h)
     player_name::service(c);  // a new name for Link (settings page or Settings window) goes in here, on the game's thread
+    long_name::service(c);    // save file names over 8 characters (mods/long_name.h)
     if (!input::pro_controller()) mods::moon_jump_input(p);
     if (!input::pro_controller()) mods::move_speed_input(p.buttons);
     if (!input::pro_controller() && live) mods::jump_input(live_virt);
@@ -165,6 +188,9 @@ HLE(vpad, VPADRead) {
     stick_dirs(p.lx, p.ly, 0x10000000, 0x08000000, 0x40000000, 0x20000000);
     stick_dirs(p.rx, p.ry, 0x01000000, 0x00800000, 0x04000000, 0x02000000);
     if (repeat) hold = last_hold;  // buttons (and the stick-as-button bits) change on full passes only
+#if WWHD_DECOMP
+    else hold = t60::game_buttons(hold);  // (true 60: a press that came and went between two live reads, once)
+#endif
 
     memset(mem::ptr(st), 0, 0xAC);
     st32(st + 0x00, hold);

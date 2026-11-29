@@ -33,11 +33,11 @@
 #include <initializer_list>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "guest_addr.h"
 #include "input.h"
-#include "true60.h"
 #include "moon_jump_policy.h"
 #include "mods.h"
 #include "runtime.h"
@@ -79,15 +79,16 @@ uint32_t save_addr() {
 }
 
 const uint32_t kStageName = GD(0x1046F0B0) + 0x5134;  // current stage, as in savestate.cpp
+const uint32_t kEventRun = GD(0x1046F0B0) + 0x5292;   // dComIfGp_event_runCheck (dEvt_control_c mode), as in savestate.cpp
 // g_dComIfG_gameInfo.play (GameCube dComIfG_play_c + 0x1288 here; the USA and EU builds share the layout):
 //  - mItemRupeeCount (+0x48C0): rupees still to be added or taken; a shop does `-= price`. The HUD's
 //    rupee counter (dMeter_rupyMove) moves it into the save and counts the shown number along.
 //  - mAirMeter (+0x48C4) and its max (+0x48C8): set when Link enters deep water
 //    (daPy_lk_c::setSwimTimerStartStop), counted down while he swims; at 0 he sinks.
 //  - mSelectItem[5] (+0x4933): the play's copy of the X / Y / R item numbers (story_item_buttons.cpp).
-const uint32_t kRupeeChange = GD(0x1046F0B0) + 0x5B48;
-const uint32_t kAirMeter = GD(0x1046F0B0) + 0x5B4C;
-const uint32_t kPlaySelect = GD(0x1046F0B0) + 0x5BBB;
+const uint32_t kRupeeChange = GD(0x1046F0B0) + GI(0x5B48);
+const uint32_t kAirMeter = GD(0x1046F0B0) + GI(0x5B4C);
+const uint32_t kPlaySelect = GD(0x1046F0B0) + GI(0x5BBB);
 
 std::string stage() { return std::string((const char*)mem::ptr(kStageName), strnlen((const char*)mem::ptr(kStageName), 8)); }
 
@@ -337,9 +338,8 @@ struct Flight {
     int16_t facing = 0;
     float x = 0, z = 0;
 };
-Flight flight, preview_saved;
-bool preview_saved_valid = false;
-// WWHD daPy_lk_c fields shared with climb.cpp and true60_link.cpp.
+Flight flight;
+// WWHD daPy_lk_c fields shared with climb.cpp.
 constexpr uint32_t moon_proc = 0x65F0, moon_mode = 0x6A70;
 constexpr uint32_t moon_speed_y = 0x340, moon_pos_y = 0x318;
 constexpr uint32_t moon_angle = 0x322, moon_shape_angle = 0x32A;
@@ -463,6 +463,30 @@ void tour_service() {
 }  // namespace
 
 void request_cheat(int which) { g_pending |= which; }
+
+// what has been used in this run (applied, not only asked for): Achievements pause for the rest of the run
+namespace {
+std::atomic<int> g_used{0}, g_story_used{0};
+}
+std::vector<std::string> cheats_pausing() {
+    std::vector<std::string> out;
+    static const std::pair<int, const char*> kInf[] = {
+        {kInfHealth, "Infinite health"}, {kInfMagic, "Infinite magic"}, {kInfAmmo, "Infinite arrows and bombs"},
+        {kInfRupees, "Infinite rupees"}, {kInfBags, "Infinite bait and spoils"}, {kInfBreath, "Infinite swimming"},
+        {kMoonJump, "Moon jump"}, {kMoonNoFall, "No fall damage"}};
+    for (const auto& [bit, name] : kInf)
+        if (infinite(bit)) out.push_back(std::string(name) + " (on)");
+    static const std::pair<int, const char*> kOnce[] = {
+        {kCheatItems, "Give all items"}, {kCheatSword, "Equip Master Sword and Mirror Shield"},
+        {kCheatStats, "20 hearts, double magic, 5000 rupees"}, {kCheatSongs, "All songs"},
+        {kCheatTriforce, "All Triforce shards"}, {kCheatDungeon, "Map, compass and boss key"}, {kCheatKey, "Add a small key"},
+        {kCheatBags, "Fill the bags"}, {kCheatFigurines, "All Nintendo Gallery figurines"}};
+    const int used = g_used.load(std::memory_order_relaxed);
+    for (const auto& [bit, name] : kOnce)
+        if (used & bit) out.push_back(std::string(name) + " (used)");
+    if (g_story_used.load(std::memory_order_relaxed)) out.push_back("Story items (used)");
+    return out;
+}
 bool story_item_confirmation_needed() { return !g_story_confirmed.load(std::memory_order_acquire); }
 void request_story_item(int which, bool confirmed) {
     if (!(which & (kStoryNayru|kStoryDin|kStoryFarore|kStorySword))) return;
@@ -498,7 +522,7 @@ void moon_jump_camera(uint32_t camera) {
 }
 
 void moon_jump_reset() {
-    flight = {}; preview_saved = {}; preview_saved_valid = false;
+    flight = {};
     moon_camera.store(0, std::memory_order_relaxed);
     moon_camera_scene.store(0, std::memory_order_relaxed);
     moon_buttons.store(0, std::memory_order_relaxed);
@@ -506,13 +530,11 @@ void moon_jump_reset() {
 
 void moon_jump_step(Cpu* cpu, uint32_t link, bool before) {
     if (!infinite(kMoonJump)) return; // stock path: no guest reads or writes
-    const bool preview = true60::dt() < 1.f;
     if (before) {
         if (moon_reset_requested.exchange(false, std::memory_order_acquire)) moon_jump_reset();
         // Do not allow a malformed actor or title/file-select input to dereference fields.
         if (link < 0x10000 || link > 0xFFFF9000 || !save_loaded(save_addr())) {
             flight = {};
-            preview_saved_valid = false;
             moon_camera.store(0, std::memory_order_relaxed);
             moon_camera_scene.store(0, std::memory_order_relaxed);
             return;
@@ -524,10 +546,18 @@ void moon_jump_step(Cpu* cpu, uint32_t link, bool before) {
             if (flight.link) moon_camera.store(0, std::memory_order_relaxed);
             flight = {}; flight.link = link; flight.scene = scene;
         }
-        if (preview) { preview_saved = flight; preview_saved_valid = true; }
     } else if (flight.link != link) return;
     const bool held = (moon_buttons.load(std::memory_order_acquire) & input::kVirtMoonJump) != 0;
-    if (before && held && !preview) {
+    static const bool log = getenv("WWHD_MOON_LOG") != nullptr;  // each logic step: Link's procedure, the event mode
+    if (log && before)
+        LOG("[moon] step %llu: proc 0x%X event %u held %d flying %d pos %.1f %.1f %.1f speed.y %.1f",
+            (unsigned long long)step(), ld32(link + moon_proc), ld8(kEventRun), held, flight.flying,
+            ldf32(link + 0x314), ldf32(link + moon_pos_y), ldf32(link + 0x31C), ldf32(link + moon_speed_y));
+    if (moon_jump_policy::leaves_alone(ld32(link + moon_proc), ld8(kEventRun))) {
+        flight.flying = false;  // a damage, a demo or an event: the game's own steps run on (#616)
+        return;
+    }
+    if (before && held) {
         if (ld32(link + moon_proc) != 0x27) {
             const Cpu saved = *cpu;
             cpu->f[1].ps0 = cpu->f[1].ps1 = 5.;
@@ -555,15 +585,12 @@ void moon_jump_step(Cpu* cpu, uint32_t link, bool before) {
             }
             auto movement = moon_jump_policy::steer(flight.facing,
                 moon_stick_x.load(std::memory_order_relaxed), moon_stick_y.load(std::memory_order_relaxed),
-                fx, fz, preview ? true60::dt() : 1.f);
+                fx, fz, 1.f);
             flight.facing = movement.facing; flight.x = movement.x; flight.z = movement.z;
         }
         st16(link + moon_angle, uint16_t(flight.facing));
         st16(link + moon_shape_angle, uint16_t(flight.facing));
     }
-    // Guest preview memory is rolled back by true60. Its host steering state must
-    // also be temporary, otherwise every preview would turn the next full step twice.
-    if (!before && preview_saved_valid) { flight = preview_saved; preview_saved_valid = false; }
 }
 
 bool moon_jump_move(uint32_t link, float& x, float& z) {
@@ -598,7 +625,7 @@ void cheats_service() {
     }
     if (warp) warp_service();
     if (touring) tour_service();
-    if (story) story_items(s, story);
+    if (story) { story_items(s, story); g_story_used |= story; }
     // Ordinary cheats keep their existing pending-until-load behavior.
     // ponytail: topped up once per frame, so a single hit bigger than your whole health still kills
     if (inf & kInfHealth) st16(s + kLife, ld16(s + kMaxLife));
@@ -612,6 +639,7 @@ void cheats_service() {
     if (inf & kInfBreath) keep_breath();
     if (!g_pending.load(std::memory_order_relaxed)) return;
     int w = g_pending.exchange(0);
+    g_used |= w;
     if (w & kCheatItems) all_items(s);
     if (w & kCheatSword) best_sword(s);
     if (w & kCheatStats) max_stats(s);

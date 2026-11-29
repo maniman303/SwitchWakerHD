@@ -24,6 +24,8 @@ const unsigned g_guest_data_step_count = 1;
 const uint32_t g_guest_code_lo = 0, g_guest_code_hi = 0, g_guest_data_lo = 0, g_guest_data_hi = 0;
 const GuestChanged g_guest_changed_code[] = {{0, 0}};
 const unsigned g_guest_changed_code_count = 0;
+const GuestChanged g_guest_removed_code[] = {{0, 0}};
+const unsigned g_guest_removed_code_count = 0;
 const char g_guest_build_name[] = "shifted-fixture", g_guest_build_title_id[] = "test";
 }
 #endif
@@ -37,13 +39,15 @@ void site_023EB548(Cpu*); void site_023EB614(Cpu*);
 void site_023E88B0(Cpu*); void site_023EB2B0(Cpu*); void site_023EB434(Cpu*);
 void site_023DF7C0(Cpu*); void site_023EA474(Cpu*);
 void site_023F05EC(Cpu*);
+void ppc_host_call(Cpu* c, PpcFunc fn) { fn(c); }  // (the decomp build's port points run the sites through it)
+unsigned wwhd_quick_use(Cpu*, unsigned, unsigned, unsigned, unsigned);
 }
 namespace {
 constexpr uint32_t player_addr = 0x11000000, attention = 0x11010000, enemy = 0x11020000, actor = 0x11030000;
 constexpr uint32_t buttons[] = {input::kX, input::kY, input::kR};
 constexpr uint32_t release_bits[] = {8, 16, 0x4000};
 uint64_t now = 0;
-bool blocked = false, live = true, preview = false;
+bool blocked = false, live = true;
 unsigned resolves = 0, native_inputs = 0, native_setups = 0, automatic_releases = 0;
 bool reset_during_setup = false;
 uint16_t item;
@@ -58,6 +62,44 @@ void map(uint32_t address) {
 #endif
     assert(p == mem::ptr(address));
 }
+#ifdef QUICK_USE_PORT_POINTS
+// The decomp build's port points (the decompilation's port_hooks.h PORT_QUICK_USE): every site the replays call goes
+// through wwhd_quick_use as the decompiled source calls it (Link, and the value of the register the hooked instruction
+// reads); the result lands in that register, and the rest of the Cpu must come back unchanged.
+void via(uint32_t site, int value_reg, Cpu* c) {
+    const Cpu before = *c;
+    const uint32_t v = wwhd_quick_use(c, c->r[1], site, player_addr, value_reg >= 0 ? c->r[value_reg] : 0);
+    assert(!memcmp(c, &before, sizeof *c));
+    if (value_reg >= 0) c->r[value_reg] = v;
+}
+#define POINT(addr, reg) void point_##addr(Cpu* c) { via(0x##addr, reg, c); }
+POINT(023EFB44, -1) POINT(023F0624, -1) POINT(023F0670, -1) POINT(023F06AC, -1) POINT(023F1764, -1)
+POINT(023F1784, -1) POINT(023F1728, -1) POINT(023E88B0, -1) POINT(023DF7C0, -1)
+POINT(023EAE30, 3) POINT(023EAE78, 3) POINT(023EC12C, 3) POINT(023EC178, 3) POINT(023EAE84, 11) POINT(023EC184, 0)
+POINT(023EB548, 8) POINT(023EB614, 3) POINT(023EB2B0, 3) POINT(023EB434, 3) POINT(023EA474, 3) POINT(023F05EC, 3)
+#undef POINT
+#define site_023EFB44 point_023EFB44
+#define site_023F0624 point_023F0624
+#define site_023F0670 point_023F0670
+#define site_023F06AC point_023F06AC
+#define site_023F1764 point_023F1764
+#define site_023F1784 point_023F1784
+#define site_023F1728 point_023F1728
+#define site_023E88B0 point_023E88B0
+#define site_023DF7C0 point_023DF7C0
+#define site_023EAE30 point_023EAE30
+#define site_023EAE78 point_023EAE78
+#define site_023EC12C point_023EC12C
+#define site_023EC178 point_023EC178
+#define site_023EAE84 point_023EAE84
+#define site_023EC184 point_023EC184
+#define site_023EB548 point_023EB548
+#define site_023EB614 point_023EB614
+#define site_023EB2B0 point_023EB2B0
+#define site_023EB434 point_023EB434
+#define site_023EA474 point_023EA474
+#define site_023F05EC point_023F05EC
+#endif
 Cpu cpu() {
     Cpu c{};
     c.r[0] = 0xABCDEF; c.r[1] = player_addr + 0xF000; c.r[3] = player_addr; c.r[31] = player_addr;
@@ -164,7 +206,6 @@ uint32_t boomerang_hold(uint32_t native) {
 }
 }
 namespace overlay { bool blocks_input() { return blocked; } }
-namespace true60 { bool preview() { return ::preview; } }
 namespace mods {
 uint64_t step() { return now; }
 void trace(const char* format, ...) {
@@ -276,9 +317,7 @@ int main(int argc, char** argv) {
         setup(0x2D); accepted_equip(); animation(0x105);
         advance_animation(); assert(seen_rate == 1.f); // no acceleration before native key observation
         assert(!key(20.f));
-        preview = true; blocked = true; advance_animation(); assert(seen_rate == 1.f);
-        preview = false; blocked = false; st32(player_addr + 0x58DC, 0); // native preview rollback
-        advance_animation(); assert(seen_rate == 1.5f); // preview did not consume host ownership
+        advance_animation(); assert(seen_rate == 1.5f);
         mods::quick_use_reset(); advance_animation(); assert(seen_rate == 1.f);
         for (unsigned interruption = 0; interruption < 13; ++interruption) {
             setup(0x2D); accepted_equip(); animation(0x105); assert(!key(20.f));
@@ -397,6 +436,27 @@ int main(int argc, char** argv) {
         assert(boomerang_release(0) == release_bits[slot]);
         return 0;
     }
+    // The source bridge and instruction-site observer must produce the same
+    // request lifecycle while preserving every compiler-owned CPU field.
+    for (uint16_t id : {0x2Fu, 0x25u, 0x2Du}) for (unsigned which=0; which<3; ++which)
+    for (bool bridge : {false,true}) {
+        setup(id,which);
+        pad(buttons[slot]); st8(player_addr+0x690D,4u<<slot);
+        Cpu c=cpu(); c.r[3]=0x12345678; c.r[31]=0x87654321;
+        const Cpu before=c;
+        if(bridge) mods::quick_use_item_action_dispatch(&c,player_addr,id);
+        else { c.r[3]=player_addr;
+            (id==0x2F?site_023F0624:id==0x25?site_023F0670:site_023F06AC)(&c);
+            c.r[3]=before.r[3];
+        }
+        assert(!memcmp(&c,&before,sizeof c));
+        st8(player_addr+0x690D,0); pad(0);
+        if(id==0x2D){st16(player_addr+0x69AC,12);assert(boomerang_release(0)==release_bits[slot]);}
+        else {st16(player_addr+0x69AC,0);assert(grappling_tick(false));}
+        c=cpu(); const Cpu ignored=c;
+        mods::quick_use_item_action_dispatch(&c,player_addr,0x33);
+        assert(!memcmp(&c,&ignored,sizeof c));
+    }
     // Hammer replay: first edge equips the model, but native dispatch later lacks that
     // edge. Complete exactly one local trigger only after upper equip104 is finished.
     for (unsigned which = 0; which < 3; ++which) for (bool hold : {false, true}) {
@@ -413,7 +473,10 @@ int main(int argc, char** argv) {
         ++now; input_tick(); c.r[3] = 0; site_023F05EC(&c); assert(c.r[3] == 0);
         st8(player_addr + 0x68D9, slot); ++now; input_tick();
         c = cpu(); c.r[3] = 0; Cpu expected = c; expected.r[3] = 4u << slot;
-        site_023F05EC(&c); assert(!memcmp(&c, &expected, sizeof c));
+        const Cpu before = c;
+        const uint32_t resolved = mods::quick_use_ready_item_trigger(&c, player_addr, 0);
+        assert(resolved == expected.r[3] && !memcmp(&c, &before, sizeof c));
+        c.r[3] = resolved; // native branch consumes only the returned predicate
         assert(automatic_releases == 1);
         // Native getReadyItem equality and side/front choice follow this predicate;
         // the fixture models one accepted branch, not native strike/collision effects.

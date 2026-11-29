@@ -1,4 +1,5 @@
 # Screen mode (runtime/src/screen_mode.cpp). @ADDR = instruction hook.
+# builds: USA, EU
 @0270AC04 # file select, StateID_ControllerSelect: bl changeState(picker widget, StateID_Display)
 026D7828  # options window constructor: the item order without Controller (GamePad mode)
 @026D8514 # options list setup: st32 +0x120 (the item count, 6), r7 the count

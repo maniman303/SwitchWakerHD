@@ -5,8 +5,8 @@
 #include "runtime.h"
 #include "guest_addr.h"
 #include "input.h"
-#include "true60.h"
 #include "overlay/overlay.h"
+#include "port_points.h"
 #include <atomic>
 #include <cstdlib>
 #include <cmath>
@@ -120,8 +120,8 @@ uint32_t enemy_pid(Cpu* c, uint32_t link) {
 }
 bool context(Cpu* c, uint32_t link, uint16_t item, unsigned slot, uint32_t& pid, Phase phase = Phase::drawing) {
     if (!enabled.load(std::memory_order_relaxed) || !playable() || !link || slot >= 3 ||
-        ld32(play_address() + 0x5B2C) != link || (phase != Phase::equipping && ld16(link + 0x69B0) != (item == kBomb ? 0x100 : item)) ||
-        ld8(play_address() + 0x5BBB + slot) != item ||
+        ld32(play_address() + GI(0x5B2C)) != link || (phase != Phase::equipping && ld16(link + 0x69B0) != (item == kBomb ? 0x100 : item)) ||
+        ld8(play_address() + GI(0x5BBB) + slot) != item ||
         (item != kBomb && (phase != Phase::equipping && phase != Phase::handoff) && ld8(link + 0x68D9) != slot) ||
         ld32(link + 0x8260) || ld16(link + 0x699C) ||
         (ld8(link + 0x690D) & 3)) return false; // native A/B cancel wins
@@ -185,7 +185,7 @@ void equip(Cpu* c) {
     const unsigned slot = ld8(link + 0x68D9);
     if (slot >= 3 || !(edges & kButtons[slot]) || !recent(edge_steps[slot], step(), 2) ||
         !(ld8(link + 0x690D) & (4u << slot))) return;
-    const uint16_t item = ld8(play_address() + 0x5BBB + slot);
+    const uint16_t item = ld8(play_address() + GI(0x5BBB) + slot);
     uint32_t pid;
     if (!move_proc(item) || (item == kHammer && ld16(link + 0x69B0) == kHammer) ||
         !context(c, link, item, slot, pid, Phase::equipping)) return;
@@ -337,7 +337,7 @@ void bow_release(Cpu* c) {
     request.phase = Phase::spent;
 }
 void note_animation(Cpu* c, uint32_t link, uint32_t clip, unsigned channel, uint64_t epoch) {
-    if (!enabled.load(std::memory_order_relaxed) || channel != 2 || true60::preview()) return;
+    if (!enabled.load(std::memory_order_relaxed) || channel != 2) return;
     std::lock_guard lock(mutex);
     if (epoch != reset_epoch.load()) return; // a host reset during native setup wins
     animation = {}; // even restarting the same clip is a new native generation
@@ -371,9 +371,7 @@ float animation_factor(Cpu* c, uint32_t ctrl, bool advance) {
         pid != r.target_pid || (equip && (ld16(r.link + 0x69B2) != r.item || ld16(r.link + 0x69B0) != a.old_item ||
                                         ld16(r.link + 0x69B0) == r.item)) ||
         (!equip && (!ld32(r.link + 0x6594) || ld32(ld32(r.link + 0x6594) + 0xB0) != 0))) {
-        // Guest previews roll back, host tokens do not. A temporary end/stop in a preview
-        // must not consume a generation that the authoritative full pass will restore.
-        if (!true60::preview()) { animation = {}; animated_ctrl = 0; }
+        animation = {}; animated_ctrl = 0;
         return 1.f;
     }
     const float rate = u32_as_f32(ld32(ctrl)), frame = u32_as_f32(ld32(ctrl + 4));
@@ -382,12 +380,12 @@ float animation_factor(Cpu* c, uint32_t ctrl, bool advance) {
     // attributes, reversed/stopped or malformed controls retain exactly native behavior.
     if (ld8(ctrl + 14) != 0 || !std::isfinite(rate) || rate <= 0.f ||
         !std::isfinite(frame) || start < 0 || end <= start || frame < start || frame > end || rate > end - start) {
-        if (!true60::preview()) { animation = {}; animated_ctrl = 0; }
+        animation = {}; animated_ctrl = 0;
         return 1.f;
     }
     if (!advance) {
         const float key = float(c->f[1].ps0);
-        if (std::isfinite(key) && !true60::preview()) {
+        if (std::isfinite(key)) {
             bool found = false;
             for (unsigned i = 0; i < a.key_count; ++i) found |= a.keys[i] == key;
             if (!found) {
@@ -423,6 +421,22 @@ void after_input(Cpu* c, uint32_t link) {
 }
 } // namespace
 
+uint32_t quick_use_ready_item_trigger(Cpu* c, uint32_t link, uint32_t native_trigger) {
+    Cpu local = *c;
+    local.r[31] = link;
+    local.r[3] = native_trigger;
+    hammer_trigger(&local);
+    return local.r[3];
+}
+
+void quick_use_item_action_dispatch(Cpu* c, uint32_t link, uint32_t item) {
+    // These are the three ready-item dispatch seams supported by this bridge.
+    if (item != 0x2F && item != 0x25 && item != 0x2D) return;
+    Cpu local = *c;
+    local.r[3] = link;
+    dispatch(&local, item);
+}
+
 bool quick_use() { return enabled.load(std::memory_order_relaxed); }
 float quick_use_speed() { return animation_speed.load(std::memory_order_relaxed); }
 void set_quick_use_speed(float factor) {
@@ -438,8 +452,7 @@ void quick_use_animation_call(Cpu* c, void (*native)(Cpu*), bool advance) {
     const float rate = u32_as_f32(authored);
     if (!std::isfinite(rate) || rate <= 0.f) { native(c); return; }
     const uint32_t scaled = f32_as_u32(rate * factor), before = ld32(ctrl + 4);
-    // Called only on the emulation thread, around an existing native frame operation. true60's
-    // dt/preview logic runs INSIDE this scope. Key crossings remain entirely native. Sound
+    // Called only on the emulation thread, around an existing native frame operation. Key crossings remain entirely native. Sound
     // pitch, save capture and every other guest caller continue to see the authored rate.
     st32(ctrl, scaled);
     native(c);
@@ -527,3 +540,47 @@ extern "C" void site_023EAE84(Cpu* c) { mods::release_predicate(c, 0x2F, 11); }
 extern "C" void site_023EC184(Cpu* c) { mods::release_predicate(c, 0x25, 0); }
 extern "C" void site_023EB548(Cpu* c) { mods::boomerang_release(c); }
 extern "C" void site_023EB614(Cpu* c) { mods::boomerang_held(c); }
+
+#if WWHD_PORT_POINTS  // (port_points.h: the decomp build and the tests that drive the points)
+// Decomp build: the decompiled item checks ask the mod at the same instructions (the decompilation's port_hooks.h
+// PORT_QUICK_USE; tools/decomp_build/port_sites.py). Each site's handler above runs with Link (or, for the launch
+// traces, the thrown actor) in the register it reads there, and the value it may replace in the register it writes.
+namespace {
+struct QuickUsePoint {
+    uint32_t site;
+    void (*handler)(Cpu*);
+    int8_t link, value;  // registers; -1: none
+    bool trace;          // a launch trace (observation only): it traces with the mod off too, as the hook does
+};
+constexpr QuickUsePoint kQuickUsePoints[] = {
+    {0x023E88B0, site_023E88B0, 3, -1, false},  {0x023F0624, site_023F0624, 3, -1, false},
+    {0x023F0670, site_023F0670, 3, -1, false},  {0x023F06AC, site_023F06AC, 3, -1, false},
+    {0x023F1728, site_023F1728, 3, -1, false},  {0x023F1764, site_023F1764, 3, -1, false},
+    {0x023F1784, site_023F1784, 3, -1, false},  {0x023EFB44, site_023EFB44, 3, -1, false},
+    {0x023EAE30, site_023EAE30, 31, 3, false},  {0x023EAE78, site_023EAE78, 31, 3, false},
+    {0x023EC12C, site_023EC12C, 31, 3, false},  {0x023EC178, site_023EC178, 31, 3, false},
+    {0x023EAE84, site_023EAE84, 31, 11, false}, {0x023EC184, site_023EC184, 31, 0, false},
+    {0x023EB548, site_023EB548, 31, 8, false},  {0x023EB614, site_023EB614, 31, 3, false},
+    {0x023EB2B0, site_023EB2B0, 31, 3, false},  {0x023EB434, site_023EB434, 31, 3, false},
+    {0x023F05EC, site_023F05EC, 31, 3, false},  {0x023DF7C0, site_023DF7C0, 31, -1, false},
+    {0x023EA474, site_023EA474, 30, 3, false},
+    {0x023EB2C4, site_023EB2C4, 31, -1, true},  {0x0242E14C, site_0242E14C, 27, -1, true},
+    {0x0242E198, site_0242E198, 27, -1, true},  {0x023FB49C, site_023FB49C, -1, -1, true},
+    {0x0243CB70, site_0243CB70, 30, -1, true},  {0x0243C6F4, site_0243C6F4, -1, -1, true},
+};
+}  // namespace
+extern "C" unsigned wwhd_quick_use(Cpu* c, unsigned sp, unsigned site, unsigned link, unsigned value) {
+    for (const QuickUsePoint& p : kQuickUsePoints) {
+        if (p.site != site) continue;
+        if (!p.trace && !mods::quick_use()) return value;  // every other handler returns at once with the mod off
+        port_points::run(c, sp, p.handler,
+                         [&](Cpu& r) {
+                             if (p.link >= 0) r.r[p.link] = link;
+                             if (p.value >= 0) r.r[p.value] = value;
+                         },
+                         [&](Cpu& r) { if (p.value >= 0) value = r.r[p.value]; });
+        return value;
+    }
+    port_points::unknown("quick use", site);
+}
+#endif  // WWHD_PORT_POINTS

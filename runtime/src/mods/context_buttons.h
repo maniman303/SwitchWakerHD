@@ -33,7 +33,15 @@ struct ButtonView {
     bool shown = false;
     Kind kind = Kind::kPlain;
     uint8_t label = 0;  // Action code or item number by kind
+    uint8_t variant = 0;  // an action's picture variant: the kind of thing lifted / held (play_context.h ThingKind)
 };
+
+// the thing an action's picture shows in Link's hands: what A would lift (Lift, Pick up), what he holds (Throw, Drop)
+inline uint8_t action_variant(const PlayContext& c, uint8_t action) {
+    if (action == kActLift || action == kActPickUp) return c.lift_kind;
+    if (action == kActThrow || action == kActDrop) return c.held_kind;
+    return 0;
+}
 
 struct Options {
     bool fast_forward = false;  // the event fast forward is on (ZR does it during events)
@@ -92,7 +100,17 @@ inline bool back_word(uint8_t b) { return b == kActReturn || b == kActCancel; }
 
 inline Buttons context_buttons(const PlayContext& c, const Options& o = {}) {
     Buttons r;
-    auto show = [&](Button i, Kind k = Kind::kPlain, uint8_t label = 0) { r.b[i] = {true, k, label}; };
+    auto show = [&](Button i, Kind k = Kind::kPlain, uint8_t label = 0) {
+        r.b[i] = {true, k, label, k == Kind::kAction ? action_variant(c, label) : uint8_t(0)};
+    };
+    // a system question (the save question after a game over, which runs as a menu: dMenu_flag is set): its
+    // buttons are taken by a tap on them (touch_talk.h); A takes the one the cursor is on. (The GreenNaugahyde
+    // fork hides every button there.)
+    if (c.has(kInGame) && c.has(kQuestion) && c.question_shown) {
+        r.active = true;
+        show(kA, Kind::kAction, kActChoose);
+        return r;
+    }
     // no Quest Log, or a game menu (the pause menu and the item screen use every button): the full pad
     if (!c.has(kInGame) || c.has(kMenu)) {
         for (auto& v : r.b) v.shown = true;
@@ -128,6 +146,16 @@ inline Buttons context_buttons(const PlayContext& c, const Options& o = {}) {
         if (c.b_action && c.b_action != kActHidden) show(kB, Kind::kAction, c.b_action);
         return r;
     }
+    // the telescope (before the talk rule: the game keeps a message status all the time there, play_context.h
+    // scope_look): its zoom (left stick), B and its own item button put it away; A while its text waits for it
+    if (scope_look(c)) {
+        if (c.has(kKeyIcon)) show(kA, Kind::kAction, c.a_action ? c.a_action : kActNext);
+        if (c.b_action && c.b_action != kActHidden) show(kB, Kind::kAction, c.b_action);
+        const uint8_t items[3] = {c.x_item, c.y_item, c.r_item};
+        for (int i = 0; i < 3; i++)
+            if (items[i] == kItemTelescope) show(Button(kX + i), Kind::kItem, items[i]);
+        return r;
+    }
     // a talk or a scene's text: A goes on (B does the same in the game's message box); with tap to
     // continue a tap anywhere is A, so A itself goes
     if (talking(c) || c.has(kEvent)) {
@@ -149,14 +177,6 @@ inline Buttons context_buttons(const PlayContext& c, const Options& o = {}) {
         if (c.b_action && c.b_action != kActHidden) show(kB, Kind::kAction, c.b_action);
         if (c.zr_action) show(kZR, Kind::kAction, c.zr_action);
         if (album(c)) show(kDpadLeftRight);
-        return r;
-    }
-    // the telescope: its zoom (left stick), B and its own item button put it away
-    if (telescope(c)) {
-        if (c.b_action && c.b_action != kActHidden) show(kB, Kind::kAction, c.b_action);
-        const uint8_t items[3] = {c.x_item, c.y_item, c.r_item};
-        for (int i = 0; i < 3; i++)
-            if (items[i] == kItemTelescope) show(Button(kX + i), Kind::kItem, items[i]);
         return r;
     }
     // normal play
