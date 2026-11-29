@@ -1043,6 +1043,10 @@ std::string current_draw_context() {
     describing = false;
 }
 void emit(Op op, const uint32* payload, uint32 n) {
+    // A zero-word command (OP_HUD_MARK) has no payload. memcpy and vector::insert still require a valid
+    // range: null+0 is undefined and can fault in libc/libstdc++ builds.
+    static const uint32 no_payload = 0;
+    if (n == 0) payload = &no_payload;
 #ifdef WWHD_NATIVE_DRAW
     // a J3D description being defined (native_j3d_desc.h): the bind callees' commands are captured, never emitted
     if (native_draw::j3ddesc::t_capturing && native_draw::j3ddesc::capture(op, payload, n)) return;

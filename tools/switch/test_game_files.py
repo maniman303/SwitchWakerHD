@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """tools/switch/game_files.py: a list made from a folder checks it OK; missing, cut-off and damaged files are
 found; files the list does not know do not count. No game files: a folder made up here."""
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -55,6 +57,14 @@ class GameFilesTest(unittest.TestCase):
 
     def test_no_list(self):
         self.assertIsNone(game_files.check(self.game, "NONE"))
+
+    def test_main_exit_codes(self):
+        # The installer's copied-folder check uses these process exit codes: 0 = complete, 1 = problems.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(game_files.main(["check", self.game, "TEST"]), 0)
+        os.remove(os.path.join(self.game, "content", "Common", "Stage", "sea_Room38.szs"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(game_files.main(["check", self.game, "TEST"]), 1)
 
     def test_shipped_lists(self):
         game_files.LISTS = self.lists

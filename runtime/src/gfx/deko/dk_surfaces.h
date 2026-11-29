@@ -327,7 +327,7 @@ bool scale_settled(const Surface* s);
 // Once a frame; false when it did not run (the shader did not load, or out of memory: the scene as it was)
 bool fxaa_scene(Surface* tv);
 // one FXAA pass (backend.cpp): src sampled at its own grid, drawn over all of dst; linear: the samples are linear
-// light. Forgets the draw state (forget_state)
+// light. Uses the present shaders with identity grading and no encoding. Forgets the draw state (forget_state)
 bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear);
 size_t rescale_pool_bytes();      // images a rescale let go, kept for the next one (stats)
 

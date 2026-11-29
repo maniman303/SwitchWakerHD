@@ -53,7 +53,6 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 
 // the renderer's own shaders, compiled by uam at build time (CMakeLists.txt, gfx/deko/shaders)
 #include "depth_fsh_dksh.h"
-#include "fxaa_fsh_dksh.h"
 #include "imgui_fsh_dksh.h"
 #include "imgui_vsh_dksh.h"
 #include "present_fsh_dksh.h"
@@ -180,7 +179,7 @@ void load_shaders() {
     } kEmbedded[kShaderCount] = {
         {text_vsh_dksh, text_vsh_dksh_size, "text_vsh"},          {text_fsh_dksh, text_fsh_dksh_size, "text_fsh"},
         {imgui_vsh_dksh, imgui_vsh_dksh_size, "imgui_vsh"},       {imgui_fsh_dksh, imgui_fsh_dksh_size, "imgui_fsh"},
-        {depth_fsh_dksh, depth_fsh_dksh_size, "depth_fsh"},        {fxaa_fsh_dksh, fxaa_fsh_dksh_size, "fxaa_fsh"},
+        {depth_fsh_dksh, depth_fsh_dksh_size, "depth_fsh"},
     };
     size_t bytes = 0;
     int ok = 0;
@@ -502,7 +501,7 @@ gfxsw::PictureGrade picture_grade() {
 // the picture adjustments and, for an sRGB TV format, sRGB encoding (as gfx/gl present)
 struct PresentUbo {  // present_fsh.glsl, std140
     float grade[4];
-    int32_t encode[4];  // x: encode as sRGB (sRGB TV format); y: the image is sRGB (sampling decoded it); z: FSR 1 (1 EASU, 2 RCAS)
+    int32_t encode[4];  // x: encode as sRGB (sRGB TV format); y: the image is sRGB (sampling decoded it); z: FSR 1 (1 EASU, 2 RCAS); w: pre-HUD FXAA (0 off, 1 gamma, 2 linear)
 };
 // where the picture went in the window (GamePad touch, gfxsw::gamepad_touch): x, y, w, h; w 0 while the
 // GamePad picture is not the one shown
@@ -1149,14 +1148,15 @@ void set_fxaa(bool on) {
     if (g_fxaa.exchange(on) != on) LOG("[dk] edge smoothing (FXAA) %s (from the next frame)", on ? "on" : "off");
 }
 
-// one full-screen triangle (present_vsh) through fxaa_fsh, from src (linear filter, its own grid) into all of dst
+// One full-screen triangle (present_vsh) through the present fragment shader's FXAA mode, from src (linear filter,
+// its own grid) into all of dst. The final present uses the same shader with FXAA off, after the HUD has been drawn.
 bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
-    if (!g_presentOk || !g_shaderOk[kFxaaFs] || !src.valid || !dst.valid) return false;
+    if (!g_presentOk || !src.valid || !dst.valid) return false;
     constexpr uint32_t kUboSize = 256;
     StreamAlloc u = stream_alloc(kUboSize, DK_UNIFORM_BUF_ALIGNMENT);
     if (!u) return false;
-    const int32_t mode[4] = {linear ? 1 : 0, 0, 0, 0};  // fxaa_fsh.glsl, std140
-    memcpy(u.cpu, mode, sizeof mode);
+    const PresentUbo p{{1.0f, 1.0f, 1.0f, 1.0f}, {0, 0, 0, linear ? 2 : 1}};  // identity grade, no encoding/FSR, FXAA
+    memcpy(u.cpu, &p, sizeof p);
     if (g_traceFrame) trace_event("fxaa %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
     gpu_pass_mark("fxaa", nullptr, nullptr);
     forget_state();  // the game's next draw binds its targets and state again
@@ -1173,7 +1173,7 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
     dkCmdBufBindRenderTargets(R.cmd, colors, 1, nullptr);
     bind_pass_state(false, false);
     set_view(0, 0, dst.pw, dst.ph);
-    const DkShader* sh[] = {&g_presentShaders[0], &g_shaders[kFxaaFs]};
+    const DkShader* sh[] = {&g_presentShaders[0], &g_presentShaders[1]};
     dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, sh, 2);
     const DkBufExtents ubo = {u.gpu, kUboSize};
     dkCmdBufBindUniformBuffers(R.cmd, DkStage_Fragment, 0, &ubo, 1);
@@ -1475,14 +1475,15 @@ void check_hitch(uint64_t now) {
             const Renderer::Perf& b = g_hitchBase;
             auto ms = [](uint64_t ns) { return double(ns) / 1e6; };
             const double frameMs = ms(now - lastSwap);
-            LOG("[hitch] frame %llu took %.0f ms: render thread busy %.0f ms, %llu draws (%.0f ms; %llu skipped), "
-                "shaders %.1f ms (%llu DKSH loads), texture uploads %llu (%.1f ms), clears/copies/invalidates/scans "
-                "%.1f ms, submits %llu (%.1f ms), present %.1f ms",
+            LOG("[hitch] frame %llu took %.0f ms: render %.0f ms, %llu draws (%.0f ms; %llu skipped), "
+                "shaders %.1f ms (%llu DKSH loads)",
                 (unsigned long long)R.frame, frameMs, frameMs - ms(renderWait - lastRenderWait),
                 (unsigned long long)(R.drawCount - lastDraws), ms(p.drawNs - b.drawNs),
                 (unsigned long long)(R.skippedDraws - lastSkipped), ms(p.shaderNs - b.shaderNs),
-                (unsigned long long)(p.dkshLoads - b.dkshLoads), (unsigned long long)(p.uploads - b.uploads),
-                ms(p.uploadNs - b.uploadNs),
+                (unsigned long long)(p.dkshLoads - b.dkshLoads));
+            LOG("[hitch] uploads %llu (%.1f ms), clears/copies/invalidates/scans %.1f ms, "
+                "submits %llu (%.1f ms), present %.1f ms",
+                (unsigned long long)(p.uploads - b.uploads), ms(p.uploadNs - b.uploadNs),
                 ms((p.clearNs + p.surfaceCopyNs + p.invalidateNs + p.scanNs) - (b.clearNs + b.surfaceCopyNs + b.invalidateNs + b.scanNs)),
                 (unsigned long long)(p.flushes - b.flushes), ms(p.flushNs - b.flushNs), ms(p.presentNs - b.presentNs));
         }

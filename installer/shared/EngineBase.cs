@@ -71,7 +71,8 @@ abstract partial class EngineBase
     string? shaderTemplate;
 
     // What make_sd.py's check of the game's content/ found (tools/switch/game_files.py): how many files are missing,
-    // cut off or damaged, and its lines naming them. A warning: the build goes on (#48).
+    // cut off or damaged, and its lines naming them. make_sd.py still finishes for command-line users who changed files
+    // on purpose; the installer refuses this SD folder when the count is nonzero.
     public int BadGameFiles { get; private set; }
     public List<string> BadGameFileLines { get; } = new();
 
@@ -613,8 +614,37 @@ abstract partial class EngineBase
             }
             throw new InstallException(ExplainBuildFailure(rc, tail.ToList()));
         }
-        if (BadGameFiles > 0) Warn(Str.Get("game_files_warn", BadGameFiles));
+        if (BadGameFiles > 0)
+            throw new InstallException(Str.Get("game_files_fail", BadGameFiles,
+                                               string.Join("\n", BadGameFileLines.Take(5))));
+        ValidateSdGame();
         Ok(SdOut);
+    }
+
+    // The source dump was checked before the build; check the copy in build/sd too. Otherwise a missing source file is
+    // absent from VerifyCard's Directory.GetFiles list and the card can be "verified" while incomplete. game_files.py
+    // returns 0 = all manifest files present with the right size/SHA-256, 1 = problems, 2 = no list for this build.
+    void ValidateSdGame()
+    {
+        var tool = Path.Combine(ReleaseDir, "tools", "switch", "game_files.py");
+        if (!File.Exists(tool)) return;   // an older release: BadGameFiles above is still enforced
+        var game = Path.Combine(SdOut, "switch", "wwhd", "game");
+        if (!Directory.Exists(game))
+            throw new InstallException(Str.Get("game_files_sd_missing", game));
+        var output = new List<string>();
+        var rc = Exec(pythonCmd, $"{Quote(tool)} check {Quote(game)}", ReleaseDir, check: false,
+                      onLine: output.Add);
+        if (rc == 0)
+        {
+            Ok(Str.Get("game_files_sd_ok"));
+            return;
+        }
+        if (rc == 2)
+        {
+            Info(Str.Get("game_files_sd_no_list"));
+            return;
+        }
+        throw new InstallException(Str.Get("game_files_sd_fail", string.Join("\n", output.Take(12))));
     }
     // The build's last lines, turned into what the error box shows: make_sd's own reason (its "make_sd: ..." line),
     // the last error line before it, and a hint for the failures players have met.

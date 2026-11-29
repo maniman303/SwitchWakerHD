@@ -1,5 +1,6 @@
 // The present pass: the game's picture with the picture adjustments (gfx/switch_renderer.h PictureGrade) and,
-// for an sRGB TV format, sRGB encoding, as gfx/gl's present_program()
+// for an sRGB TV format, sRGB encoding, as gfx/gl's present_program(). Its FXAA mode is also used once before
+// the HUD (backend.cpp fxaa_pass); the final present leaves that mode off.
 #version 460
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
@@ -7,10 +8,34 @@ layout(binding = 0) uniform sampler2D scan;
 layout(std140, binding = 0) uniform Present {
     vec4 grade;    // exposure, contrast, saturation, gamma
     ivec4 encode;  // x: encode as sRGB; y: the picture's image has an sRGB format (sampling decoded it);
-                   // z: FSR 1: 1 EASU upscale (the picture is smaller than the window), 2 RCAS sharpening (same size)
+                   // z: FSR 1: 1 EASU upscale (the picture is smaller than the window), 2 RCAS sharpening (same size);
+                   // w: pre-HUD FXAA: 0 off, 1 on (gamma-space luma), 2 on (linear-light luma)
 };
 vec3 srgb_encode(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
 vec4 srgb_encode(vec4 c) { return mix(c * 12.92, 1.055 * pow(c, vec4(1.0 / 2.4)) - 0.055, step(vec4(0.0031308), c)); }
+
+// FXAA on the picture's own texel grid. The pre-HUD pass uses this same shader with identity grading and no
+// sRGB conversion; the final present leaves encode.w at 0, so the HUD drawn afterwards is not smoothed.
+float fxaa_luma(vec3 c) {
+    if (encode.w > 1) c = sqrt(max(c, vec3(0.0)));
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+vec4 fxaa_sample(vec2 uv) {
+    vec2 rcp = 1.0 / vec2(textureSize(scan, 0));
+    vec3 nw = texture(scan, uv + vec2(-1, -1) * rcp).rgb, ne = texture(scan, uv + vec2(1, -1) * rcp).rgb;
+    vec3 sw = texture(scan, uv + vec2(-1, 1) * rcp).rgb, se = texture(scan, uv + vec2(1, 1) * rcp).rgb;
+    vec4 m = texture(scan, uv);
+    float lnw = fxaa_luma(nw), lne = fxaa_luma(ne), lsw = fxaa_luma(sw), lse = fxaa_luma(se), lm = fxaa_luma(m.rgb);
+    float lmin = min(lm, min(min(lnw, lne), min(lsw, lse))), lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));
+    if (lmax - lmin < max(0.0312, lmax * 0.125)) return m;
+    vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));
+    float reduce = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * rcp;
+    vec3 a = 0.5 * (texture(scan, uv + dir * (1.0 / 3.0 - 0.5)).rgb + texture(scan, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 b = a * 0.5 + 0.25 * (texture(scan, uv - dir * 0.5).rgb + texture(scan, uv + dir * 0.5).rgb);
+    float lb = fxaa_luma(b);
+    return vec4((lb < lmin || lb > lmax) ? a : b, m.a);
+}
 
 // ---- FSR 1 EASU (AMD FidelityFX Super Resolution 1.0, MIT; ffx_fsr1.h FsrEasuF, GLSL port): an edge-adaptive
 // upscale from 12 taps. It expects perceptual values: when the picture is still linear (encode.x) the taps are
@@ -131,7 +156,9 @@ void main() {
         if (encode.x != 0) c = srgb_encode(clamp(c * c * grade.x, 0.0, 1.0));  // (exposure scales the linear picture)
         else c = clamp(c * grade.x, 0.0, 1.0);
     } else {
-        c = texture(scan, uv).rgb;
+        vec4 sampled = texture(scan, uv);
+        if (encode.w != 0) sampled = fxaa_sample(uv);
+        c = sampled.rgb;
         // gfx/gl samples the picture's bytes as stored (GL_SKIP_DECODE_EXT): an sRGB image's decoding is undone
         if (encode.y != 0) c = srgb_encode(clamp(c, 0.0, 1.0));
         c = clamp(c * grade.x, 0.0, 1.0);
