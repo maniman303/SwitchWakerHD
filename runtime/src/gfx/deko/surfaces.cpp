@@ -1180,6 +1180,10 @@ Surface* find_or_create_surface(const SurfaceDesc& d, bool forRendering) {
         if (!forRendering && s->isDepth && !d.isDepth && s->gpuWritten && s->width == d.width && s->height == d.height) consider(s);
         if (s->isDepth != d.isDepth) continue;
         if (forRendering && s->img.type == DkImageType_3D) continue;  // (a 3D color buffer renders into layers)
+        // A render target defines level 0 only. Never adopt a texture first made by sampling this
+        // address with a mip chain: its other levels would keep stale guest data for the session
+        // (Vulkan/Metal issue #47; bloom sampled before its first render after a stage load).
+        if (forRendering && s->mips > 1) continue;
         if (s->width == d.width && s->height == d.height && (s->format == d.format || srgb_twins(s->format, d.format)) &&
             s->slices == d.slices &&
             (forRendering || s->mips >= d.mips || s->gpuWritten)) {
@@ -1554,6 +1558,26 @@ bool env_on(const char* name) {
 // WWHD_NO_RT_MIPS=1 turns every chain off
 std::atomic<bool> g_bloom{env_on("WWHD_BLOOM")}, g_blur{env_on("WWHD_DISTANCE_BLUR")};
 const bool g_noChains = getenv("WWHD_NO_RT_MIPS") != nullptr;
+// A private chain has no guest image to upload. Its first levels can be sampled before the game has
+// rendered every one (bloom after a stage load), so start from zero rather than reused image-heap data.
+void clear_chain_image(Surface* s) {
+    sync_clear_begin(s);
+    for (uint32_t level = 0; level < s->mips; ++level) {
+        const uint32_t w = std::max(s->img.pw >> level, 1u), h = std::max(s->img.ph >> level, 1u);
+        DkImageView v;
+        target_view(s, level, 0, &v);
+        const DkImageView* colors[] = {&v};
+        dkCmdBufBindRenderTargets(R.cmd, colors, 1, nullptr);
+        const DkViewport vp = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
+        const DkScissor sc = {0, 0, w, h};
+        dkCmdBufSetViewports(R.cmd, 0, &vp, 1);
+        dkCmdBufSetScissors(R.cmd, 0, &sc, 1);
+        dkCmdBufClearColorFloat(R.cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    sync_clear_end(s, false, 0);
+    g_clearWork++;
+    forget_state();
+}
 }
 bool bloom_enabled() { return g_bloom.load(std::memory_order_relaxed); }
 void set_bloom(bool on) {
@@ -1606,11 +1630,14 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
         c->mips = mips;  // (the image at the guest size: create_surface_image keeps a mip chain at scale 1)
         c->gpuWritten = true;
         create_surface_image_or_reset(c);
+        clear_chain_image(c.get());
         for (uint32_t l = 0; l < 16; l++) ch.seq[l] = ~0ull;
     }
     // The levels this lookup can read: the sampler's LOD clamp (as make_sampler gives it to deko3d). The game
     // renders its chain a level at a time and samples it after each pass with the LOD clamped to one level, so
     // bringing every level up to date at every lookup would copy the whole chain several times a frame.
+    // A level-0-only sample needs no companion image; use the rendered source directly, as the original
+    // single-level lookup does.
     Latte::LATTE_SQ_TEX_SAMPLER_WORD0_0 sw0;
     Latte::LATTE_SQ_TEX_SAMPLER_WORD1_0 sw1;
     memcpy(static_cast<void*>(&sw0), samplerWords, 4);
@@ -1619,6 +1646,7 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
     uint32_t lo = std::min(uint32_t(std::min(minLod, maxLod)), mips - 1);
     const uint32_t hi = std::min(uint32_t(std::ceil(std::max(minLod, maxLod))), mips - 1);
     while (lo > 0 && !levels[lo]) lo--;  // a halved level needs the ones below it
+    if (lo == 0 && hi == 0) return s;
     // the draw renders into a level it can read: the one-level surface, as before the chains
     for (uint32_t l = lo; l <= hi; l++)
         for (size_t t = 0; levels[l] && t < numTargets; t++)
@@ -2199,6 +2227,10 @@ void ss_reset_surfaces() {
     for (Surface* s : S.list) {
         s->dirty = true;
         s->lastCheckedFrame = ~0ull;
+        // A stage load can reuse an existing target before its first rendered pass afterwards.
+        // Treat that pass as first use so a newly exposed level is initialized.
+        s->drawFrame = ~0ull;
+        s->frameDraws = 0;
     }
 }
 

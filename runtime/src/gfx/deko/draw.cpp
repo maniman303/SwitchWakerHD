@@ -30,6 +30,7 @@
 #include "dk_surfaces.h"
 #include "dk_sync.h"
 #include "gfx/switch_renderer.h"
+#include "gx2/gx2_cmd.h"
 #include "runtime.h"
 
 using namespace Latte;
@@ -418,6 +419,7 @@ struct UboMemo {
     uint32_t addr = 0, copy = 0, bound = 0;
     uint64_t frame = ~0ull, gen = 0;
     StreamSlice slice;
+    uint64_t submission = 0;  // gx2::submitted_uniforms_id(): the display list that submitted these bytes
 };
 UboMemo uboMemo[2][LATTE_NUM_MAX_UNIFORM_BUFFERS];
 
@@ -443,8 +445,9 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
             const uint32_t copy = std::min(size, bound);
             UboMemo& m = uboMemo[stage][i];
             const uint64_t frame = R.frame + 1;
+            const uint64_t submission = gx2::submitted_uniforms_id();
             if (m.addr == addr && m.copy == copy && m.bound == bound && m.frame == frame &&
-                m.gen == R.streamGen && m.slice) {
+                m.gen == R.streamGen && m.submission == submission && m.slice) {
                 slice = m.slice;
                 R.perf.reusedBytes += copy;
                 g_res.uboReused++;
@@ -452,9 +455,14 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
             } else {
                 const uint64_t reused = R.perf.reusedBytes;
                 rprof::UploadKind kind(rprof::kUpUbo);
-                slice = stream_guest(addr, copy, DK_UNIFORM_BUF_ALIGNMENT, bound - copy);
+                // A display list's uniform block belongs to the frame that submitted the list,
+                // not to the guest memory contents when this render thread reaches the draw.
+                if (const uint8_t* submitted = gx2::submitted_uniform_block(addr, size))
+                    slice = stream_upload(submitted, copy, DK_UNIFORM_BUF_ALIGNMENT, bound - copy);
+                else
+                    slice = stream_guest(addr, copy, DK_UNIFORM_BUF_ALIGNMENT, bound - copy);
                 g_res.uboReused += R.perf.reusedBytes != reused;
-                m = {addr, copy, bound, frame, R.streamGen, slice};
+                m = {addr, copy, bound, frame, R.streamGen, slice, submission};
             }
         }
         if (!slice) return false;
@@ -1721,6 +1729,28 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             tc = {tm.serial, R.frame, depth};
         else
             tc.serial = 0;
+    }
+    // A newly made color target can sit in reused image-heap memory. Initialize it before any
+    // fullscreen copy/draw or mip-chain read can observe the residue; a fullscreen draw need not
+    // cover every pixel on every driver.
+    for (auto* c : colors) {
+        if (!c || c->isDepth || c->fmt.depth || c->drawFrame != ~0ull) continue;
+        sync_clear_begin(c);
+        const uint32_t w = c->img.pw, h = c->img.ph;
+        for (uint32_t layer = 0; layer < c->img.layers; ++layer) {
+            DkImageView v;
+            target_view(c, 0, layer, &v);
+            const DkImageView* targets[] = {&v};
+            dkCmdBufBindRenderTargets(R.cmd, targets, 1, nullptr);
+            const DkViewport vp = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
+            const DkScissor sc = {0, 0, w, h};
+            dkCmdBufSetViewports(R.cmd, 0, &vp, 1);
+            dkCmdBufSetScissors(R.cmd, 0, &sc, 1);
+            dkCmdBufClearColorFloat(R.cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        sync_clear_end(c, false, c->img.layers - 1);
+        mark_gpu_written(c);
+        forget_state();
     }
     lap.sub(g_res.targetNs);
 

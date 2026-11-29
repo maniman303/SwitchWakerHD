@@ -560,13 +560,10 @@ bool draw_runs::hold_allowed() {
 static bool submitted_uniforms_compute() {
     static const bool on = [] {
         const char* e = getenv("WWHD_GX2_SUBMITTED_UNIFORMS");
-#ifdef __SWITCH__
-        // (this fork) off by default: deko3d does not read the snapshots (only the Vulkan and Metal renderers do), and
-        // copying them cost the Switch's main thread ~2.4 ms a frame in the lava room (memmove, sort, dedupe, lock)
-        const bool v = e && atoi(e) != 0;
-#else
+        // Every renderer reads these snapshots. Without them the render thread can copy a
+        // display list's uniform blocks after the game has rewritten them for the next frame
+        // (Windfall's lighthouse: timing-dependent dark/blue lighting on deko3d).
         const bool v = !e || atoi(e) != 0;
-#endif
         LOG("[gx2] display-list uniform blocks: %s", v ? "as submitted (default)" : "read when executed (WWHD_GX2_SUBMITTED_UNIFORMS=0)");
         return v;
     }();

@@ -43,6 +43,7 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "gx2/gx2.h"
+#include "gx2/gx2_cmd.h"
 #include "platform/host.h"
 #include "ppc.h"
 #include "runtime.h"
@@ -1793,8 +1794,14 @@ StreamSlice pack_uniforms(bool vertex, const Shader& sh, const uint32_t* regs, f
         for (const auto& group : sh.dec->list_remappedUniformEntries_bufferGroups) {
             const uint32_t address = regs[blockBase + group.kcacheBankIdOffset / 4];
             if (!address) continue;
-            for (const auto& entry : group.entries)
-                copy(offsets.offset_remapped + entry.mappedIndexOffset, ppc_ptr(address + entry.indexOffset), 16);
+            const uint32_t blockSize = std::min<uint32_t>(regs[blockBase + group.kcacheBankIdOffset / 4 + 1] + 1, 0x10000);
+            const uint8_t* submitted = gx2::submitted_uniform_block(address, blockSize);
+            for (const auto& entry : group.entries) {
+                const void* src = submitted && uint32_t(entry.indexOffset) + 16 <= blockSize
+                                      ? static_cast<const void*>(submitted + entry.indexOffset)
+                                      : ppc_ptr(address + entry.indexOffset);
+                copy(offsets.offset_remapped + entry.mappedIndexOffset, src, 16);
+            }
         }
         // AO mode 2 (the occlusion vertex shader): the constant at remapped offset 0, .w x1.5 (as gfx/gl, whose
         // patch also leaves a constant that is not there at zero)
@@ -1927,6 +1934,12 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
         else {
             const uint32_t address = regs[op.block];
             src = address ? static_cast<const uint8_t*>(ppc_ptr(address + op.src)) : zeros;
+            if (address) {
+                const uint32_t blockSize = std::min<uint32_t>(regs[op.block + 1] + 1, 0x10000);
+                if (const uint8_t* submitted = gx2::submitted_uniform_block(address, blockSize);
+                    submitted && op.src + 16 <= blockSize)
+                    src = submitted + op.src;
+            }
         }
         if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
             uint8_t v[16];
