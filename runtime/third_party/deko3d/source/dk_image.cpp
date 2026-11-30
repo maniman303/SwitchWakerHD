@@ -186,6 +186,7 @@ void ImageInfo::fromImageView(DkImageView const* view, unsigned usage)
 	m_depth = type == DkImageType_3D ? adjustMipSize(image->m_dimensions[2], view->mipLevelOffset) : 1;
 	m_bytesPerBlock = traits.bytesPerBlock;
 	m_isLayered = layered;
+	m_is3D = type == DkImageType_3D;
 
 	using TM = Engine3D::RenderTarget::TileMode;
 	if (!(image->m_flags & DkImageFlags_PitchLinear))

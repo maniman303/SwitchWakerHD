@@ -81,6 +81,7 @@ namespace dk::detail
 		uint8_t m_bytesPerBlock;
 		bool m_isLinear;
 		bool m_isLayered;
+		bool m_is3D = false;
 
 		enum
 		{

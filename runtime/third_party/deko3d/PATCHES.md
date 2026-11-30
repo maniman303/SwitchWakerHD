@@ -33,3 +33,12 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
    chunk leaked the rest: ~22,000 chunks (21.6 MiB) in a 14-minute warp tour, found with the malloc census
    (WWHD_HEAP_CENSUS, docs/memory-round2-plan.md); several hundred MiB over a long session. Still unfixed
    upstream at `350f2b0` (2026-02).
+
+3. **3D images: the copy engine has no slice register** (`source/maxwell/gpu_transfer.cpp`, `BlitCopyEngine`,
+   and `source/dk_image.{h,cpp}` `ImageInfo`'s new `m_is3D`): `SET_SRC/DST_LAYER` is ignored for block-linear
+   copies and `SET_SRC/DST_DEPTH` is the copy's depth (slices, always from slice 0), so upstream's
+   `SET_DST_DEPTH = m_depth` + `SET_DST_LAYER = dstZ` wrote the whole volume on every per-slice call and the
+   last slice won. `BlitCopyEngine` now writes one slice (`SET_*_DEPTH = 1`) at each slice's block-linear
+   offset (`sliceOffset`, the gk104_copy formula; envytools, Eden's `SwizzleSubrectImpl`), using deko3d's
+   512-byte GOB (`64 x 8 x 1`, as `dk_image.cpp`). The Picto Box's 8x8x8 colour table (`volume_source`,
+   surfaces.cpp) sampled as 3D was garbage: photos came out red.

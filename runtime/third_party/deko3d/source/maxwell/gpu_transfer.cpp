@@ -25,6 +25,25 @@ void Queue::setupTransfer()
 	w << CmdInline(2D, SetPixelsFromMemoryCorralSize{}, 0x3f);
 }
 
+// SwitchWakerHD patch 3: the copy engine has no "slice" register for 3D images. SET_DST_LAYER is
+// ignored for block-linear copies and SET_DST_DEPTH is the copy's depth (how many slices, always from
+// slice 0). Upstream wrote the image's whole depth and the slice into SET_DST_LAYER, so a 3D copy wrote
+// the whole volume on every per-slice call and the last slice won (the Picto Box's 3D colour table
+// sampled wrong). This is the block-linear byte offset of slice z (the same formula as the copy engine:
+// envytools gk104_copy / Eden's SwizzleSubrectImpl).
+static constexpr unsigned kGobXShift = 6;  // 64 bytes
+static constexpr unsigned kGobYShift = 3;  // 8 rows
+static constexpr unsigned kGobShift  = 9;  // 512 bytes (dk_image.cpp: 64 x 8 x 1)
+uint64_t sliceOffset(ImageInfo const& img, uint32_t z)
+{
+	const uint32_t tileH = (img.m_tileMode >> 4) & 0xF, tileD = (img.m_tileMode >> 8) & 0xF;
+	const uint64_t stride = uint64_t(img.m_horizontal) * img.m_bytesPerBlock;  // GOB-aligned bytes
+	const uint64_t gobsInX = stride >> kGobXShift;
+	const uint64_t blockSize = gobsInX << (kGobShift + tileH + tileD);
+	const uint64_t sliceSize = ((uint64_t(img.m_vertical) + ((1u << (tileH + kGobYShift)) - 1)) >> (tileH + kGobYShift)) * blockSize;
+	return (uint64_t(z >> tileD)) * sliceSize + (uint64_t(z & ((1u << tileD) - 1)) << (kGobShift + tileH));
+}
+
 void dk::detail::BlitCopyEngine(DkCmdBuf obj, ImageInfo const& src, ImageInfo const& dst, BlitParams const& params, uint32_t srcZ, uint32_t dstZ)
 {
 	CmdBufWriter w{obj};
@@ -35,14 +54,18 @@ void dk::detail::BlitCopyEngine(DkCmdBuf obj, ImageInfo const& src, ImageInfo co
 	uint32_t copyFlags = Copy::LaunchDma::TransferType::NonPipelined | Copy::LaunchDma::FlushEnable{} | Copy::LaunchDma::MultiLineEnable{};
 	bool useSwizzle = false;
 
-	if (src.m_isLayered)
+	if (src.m_is3D)
+		srcIova += sliceOffset(src, srcZ);
+	else if (src.m_isLayered)
 		srcIova += srcZ * src.m_layerStride;
 	if (src.m_isLinear)
 		srcIova += params.srcY * src.m_horizontal + params.srcX * src.m_bytesPerBlock;
 	else if (src.m_widthMs * src.m_bytesPerBlock > 0x10000)
 		useSwizzle = true;
 
-	if (dst.m_isLayered)
+	if (dst.m_is3D)
+		dstIova += sliceOffset(dst, dstZ);
+	else if (dst.m_isLayered)
 		dstIova += dstZ * dst.m_layerStride;
 	if (dst.m_isLinear)
 		dstIova += params.dstY * dst.m_horizontal + params.dstX * dst.m_bytesPerBlock;
@@ -70,8 +93,8 @@ void dk::detail::BlitCopyEngine(DkCmdBuf obj, ImageInfo const& src, ImageInfo co
 			src.m_tileMode | Copy::SetSrcBlockSize::GobHeight::Fermi8,
 			src.m_horizontal*srcHorizFactor,
 			src.m_vertical,
-			src.m_depth,
-			src.m_isLayered ? 0 : srcZ,
+			src.m_is3D ? 1 : src.m_depth,
+			src.m_is3D ? 0 : (src.m_isLayered ? 0 : srcZ),
 			Copy::SetSrcOrigin::X{srcX} | Copy::SetSrcOrigin::Y{params.srcY});
 	}
 	else
@@ -86,8 +109,8 @@ void dk::detail::BlitCopyEngine(DkCmdBuf obj, ImageInfo const& src, ImageInfo co
 			dst.m_tileMode | Copy::SetDstBlockSize::GobHeight::Fermi8,
 			dst.m_horizontal*dstHorizFactor,
 			dst.m_vertical,
-			dst.m_depth,
-			dst.m_isLayered ? 0 : dstZ,
+			dst.m_is3D ? 1 : dst.m_depth,
+			dst.m_is3D ? 0 : (dst.m_isLayered ? 0 : dstZ),
 			Copy::SetDstOrigin::X{dstX} | Copy::SetDstOrigin::Y{params.dstY});
 	}
 	else
