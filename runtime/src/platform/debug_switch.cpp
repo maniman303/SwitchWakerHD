@@ -255,6 +255,9 @@ debugsrv::Reply fixedmemo(const debugsrv::Args& a) { return draw_opt_reply("fixe
 debugsrv::Reply vtxident(const debugsrv::Args& a) { return draw_opt_reply("vtxident", gfxsw::kOptVtxIdentity, a); }
 // "asynccopy [0|1]" (issue #145): the draws' vertex copies on the copy thread; on with core 3, not saved
 debugsrv::Reply asynccopy(const debugsrv::Args& a) { return draw_opt_reply("asynccopy", gfxsw::kOptAsyncCopy, a); }
+// "drawruns [0|1]", "drawreplay [0|1]": the same-state draw runs and their O1 replay (docs/grass-batching-o1-replay-plan.md)
+debugsrv::Reply drawruns(const debugsrv::Args& a) { return draw_opt_reply("drawruns", gfxsw::kOptDrawRuns, a); }
+debugsrv::Reply drawreplay(const debugsrv::Args& a) { return draw_opt_reply("drawreplay", gfxsw::kOptDrawReplay, a); }
 // "asynccopyspin [us]" (issue #145, test): the copy thread's spin for the next job before it sleeps; not saved
 debugsrv::Reply asynccopyspin(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_async_copy_spin_us(atoi(a[0].c_str()));
@@ -527,6 +530,8 @@ void start() {
     debugsrv::add_command("fixedmemo", "fixedmemo [0|1]        fixed state in three memos", fixedmemo);
     debugsrv::add_command("vtxident", "vtxident [0|1]         vertex states by layout identity", vtxident);
     debugsrv::add_command("asynccopy", "asynccopy [0|1]        vertex copies on a copy thread (core 3)", asynccopy);
+    debugsrv::add_command("drawruns", "drawruns [0|1]         same-state draw runs (hold the pieces)", drawruns);
+    debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay held draw runs with their changed blocks", drawreplay);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);
     debugsrv::add_command("malloc", "malloc                 heap use (mallinfo; stalls allocations for ms)", malloc_info);

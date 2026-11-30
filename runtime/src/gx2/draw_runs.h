@@ -21,16 +21,21 @@
 // before. A run's draws are executed through execute_one as any draw (profiler, native pass checks, the renderer).
 #pragma once
 // (gx2_core.cpp includes gfx/draw_batch.h at file scope and defines its variables)
+#include <algorithm>
+#include <vector>
 
 namespace draw_runs {
 
 inline bool batch_on() {
-    static const bool on = [] {
-        const bool v = render::vulkan() && draw_batch::switch_on("WWHD_VK_BATCH_RUNS");
-        LOG("[gx2] same-state draw runs %s", v ? "on (WWHD_VK_BATCH_RUNS=0 turns them off)" : "off");
+    static const bool enabled = [] {
+        const bool v = draw_batch::switch_on("WWHD_VK_BATCH_RUNS");
+        LOG("[gx2] same-state draw runs switch %s (WWHD_VK_BATCH_RUNS=0 turns them off; a non-Vulkan renderer asks "
+            "for them with its own switch)", v ? "on" : "off");
         return v;
     }();
-    return on;
+    static const bool vulkan = render::vulkan();  // stable for the session
+    // (not cached: deko3d installs its hook at renderer init / the first frame, after the first commands may run)
+    return enabled && (vulkan || draw_batch::runs_requested().load(std::memory_order_relaxed));
 }
 inline bool index_on() {
     static const bool on = [] {
@@ -41,8 +46,7 @@ inline bool index_on() {
     return on;
 }
 inline bool any_on() {
-    static const bool on = batch_on() || index_on();
-    return on;
+    return batch_on() || index_on();
 }
 
 constexpr uint32 kVsBlocks = mmSQ_VTX_UNIFORM_BLOCK_START;
@@ -66,6 +70,7 @@ struct Stats {
     uint64_t heldRuns = 0, heldPieces = 0, batchedRuns = 0, batchedPieces = 0;
     uint64_t indexRuns = 0, indexPieces = 0, indexCopied = 0, indexReused = 0, indexRefused = 0;
     uint64_t notCandidate = 0, notAllowed = 0, breakWrite = 0, breakOp[256] = {};  // (why the next draw could not join)
+    std::unordered_map<uint32_t, uint64_t> breakReg;  // (diagnostic) the first register that ended a run
 };
 inline Stats g_stats;
 
@@ -96,7 +101,12 @@ inline bool write_breaks(const uint32* p, uint32 n) {
     const uint32* v = p + 1;
     if (!memcmp(&g_regs[first], v, count * 4)) return false;
     for (uint32 i = 0; i < count; ++i)
-        if (g_regs[first + i] != v[i] && !vs_block_addr(first + i)) return true;
+        if (g_regs[first + i] != v[i]) {
+            if (!vs_block_addr(first + i)) {
+                ++g_stats.breakReg[first + i];
+                return true;
+            }
+        }
     return false;
 }
 inline bool write_changes(const uint32* p, uint32 n) {
@@ -162,6 +172,12 @@ inline bool held_join_or_flush(Op op, const uint32* p, uint32 n) {
     if (!g_held.on) return false;
     draw_batch::Batch& b = g_held.batch;
     if (op == g_held.op && n == g_held.n && !memcmp(p, g_held.args, n * 4) && b.count < draw_batch::kMaxPieces) {
+        // The renderer's hold condition can change between pieces (deko3d: a block not pinned by the submitted
+        // display-list snapshot). A draw it refuses is not joined; the run ends before it.
+        if (draw_batch::can_hold() && !draw_batch::can_hold()(g_regs)) {
+            held_flush();
+            return false;
+        }
         uint32* addrs = b.addrs[b.count++];
         vs_block_addrs(addrs);
         for (uint32 i = 0; i < 16; ++i)
@@ -218,6 +234,8 @@ struct IndexRun {
     bool contiguous = true;
 };
 inline IndexRun g_irun;
+// (gx2_core.cpp's execute() applies register writes without execute_one: is there a run to break?)
+inline bool intercept_regs() { return g_irun.on || g_held.on || g_last.valid; }
 inline uint32 index_size(uint32 type) { return type == 1 || type == 9 ? 4 : 2; }  // GX2_INDEX_TYPE_U32(_LE)
 inline bool index_le(uint32 type) { return type == 0 || type == 1; }             // GX2_INDEX_TYPE_U16_LE, U32_LE
 inline bool index_type_known(uint32 type) { return type == 0 || type == 1 || type == 4 || type == 9; }
@@ -376,8 +394,8 @@ inline void log_stats() {
     Stats& s = g_stats;
     if (!stats || ++s.frames < 600) return;
     const double f = double(s.frames);
-    LOG("[gx2] draw runs per frame: same-state %.1f runs of %.1f draws, %.1f of them (%.1f draws) drawn as one instanced "
-        "draw; index runs %.1f of %.1f draws drawn as one draw (%.1f copied, %.1f copies reused, %.1f refused)",
+    LOG("[gx2] draw runs per frame: same-state %.1f runs of %.1f draws, %.1f of them (%.1f draws) drawn by the renderer "
+        "(instanced or replayed); index runs %.1f of %.1f draws drawn as one draw (%.1f copied, %.1f copies reused, %.1f refused)",
         s.heldRuns / f, s.heldPieces / f, s.batchedRuns / f, s.batchedPieces / f, s.indexRuns / f, s.indexPieces / f,
         s.indexCopied / f, s.indexReused / f, s.indexRefused / f);
     char ops[256];
@@ -387,6 +405,17 @@ inline void log_stats() {
         if (s.breakOp[o]) k += snprintf(ops + k, sizeof ops - k, " op%d:%.1f", o, s.breakOp[o] / f);
     LOG("[gx2]   draws noted for a run: not candidate %.1f, not allowed %.1f; ended by a write %.1f, by an op:%s",
         s.notCandidate / f, s.notAllowed / f, s.breakWrite / f, ops);
+    {
+        std::vector<std::pair<uint64_t, uint32_t>> v;
+        for (auto& [r, x] : s.breakReg) v.push_back({x, r});
+        std::sort(v.rbegin(), v.rend());
+        char buf[400];
+        int n = 0;
+        buf[0] = 0;
+        for (size_t i = 0; i < v.size() && i < 10 && n < int(sizeof buf) - 32; ++i)
+            n += snprintf(buf + n, sizeof buf - n, " %04X:%.1f", v[i].second, v[i].first / f);
+        LOG("[gx2]   first register that ended a run:%s", buf);
+    }
     s = {};
 }
 

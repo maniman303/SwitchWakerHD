@@ -55,6 +55,7 @@ namespace draw_batch {  // (gfx/draw_batch.h: defined here, once; draw_runs.h)
 thread_local const Batch* t_current = nullptr;
 thread_local bool t_consumed = false;
 CanHold g_canHold = nullptr;
+std::atomic<bool> t_runsRequested{false};
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
 #include "guest_addr.h"
@@ -596,7 +597,7 @@ const uint8_t* submitted_uniform_block(uint32 addr, uint32 size) {
     return g_snap_active ? g_snap_active->find(addr, size) : nullptr;
 }
 uint64_t submitted_uniforms_id() { return g_snap_active ? g_snap_active->id() : 0; }
-#ifdef WWHD_DECOMP_FAST
+#if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
 bool submitted_uniform_covers(uint32 addr, uint32 size) { return g_snap_active && g_snap_active->covers(addr, size); }  // (drawoff)
 #endif
 static bool snapshot_readable(uint32 addr, uint32 size) {
@@ -1229,11 +1230,15 @@ void execute(const uint32* words, uint32 count) {
         }
         g_progress.op.store(op, std::memory_order_relaxed);
         // register writes (~80% of the commands) straight to apply_regs: no dispatch through execute_one and
-        // execute_op unless the profiler counts them (round 43)
-        if (op == OP_SET_REGS && n && !rprof::enabled()) apply_regs(words[i + 1], &words[i + 2], n - 1);
-        else if (op == OP_SET_REG_PAIRS && !rprof::enabled())
+        // execute_op unless the profiler counts them (round 43). A draw run still has to see them (draw_runs.h:
+        // otherwise a held run is never broken by the state change and its pieces draw with the next draw's state).
+        if (op == OP_SET_REGS && n && !rprof::enabled()) {
+            if (draw_runs::intercept_regs()) draw_runs::before_op(op, &words[i + 1], n);
+            apply_regs(words[i + 1], &words[i + 2], n - 1);
+        } else if (op == OP_SET_REG_PAIRS && !rprof::enabled()) {
+            if (draw_runs::intercept_regs()) draw_runs::before_op(op, &words[i + 1], n);
             for (uint32 k = 0; k + 1 < n; k += 2) apply_regs(words[i + 1 + k], &words[i + 2 + k], 1);
-        else execute_one(op, &words[i + 1], n);
+        } else execute_one(op, &words[i + 1], n);
         i += 1 + n;
         executed++;
     }

@@ -504,7 +504,8 @@ void tab_developer() {
                                             "Prefetch shader data", "Skip unchanged target/state registers",
                                             "Skip the TV picture (Off-TV Play)", "Target memo by state words",
                                             "Fixed state in three parts", "Vertex states by layout",
-                                            "Vertex copies on a copy thread"};
+                                            "Vertex copies on a copy thread", "Same-state draw runs",
+                                            "Replay held runs"};
         static_assert(sizeof names / sizeof names[0] == gfxsw::kDrawOpts, "a name per switch");
         static const char* const what[] = {
             "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -521,6 +522,10 @@ void tab_developer() {
             "Keeps the fixed state in three separate remembered parts instead of one.",
             "Remembers vertex states by the identity of their layout.",
             "A helper thread on core 3 copies the game's vertex data for the GPU while the render thread goes on.",
+            "Holds consecutive draws that differ only in their vertex-shader matrix block (the grass) and draws them\n"
+            "again with only that block changed. Off: the ordinary draw path.",
+            "Draws a held run piece by piece with its own block. Off leaves the runs held but declines them, which\n"
+            "shows the hold overhead against the ordinary path (the A/B's middle window).",
         };
         static_assert(sizeof what / sizeof what[0] == gfxsw::kDrawOpts, "a text per switch");
         bool on;

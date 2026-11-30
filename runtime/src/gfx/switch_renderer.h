@@ -70,6 +70,9 @@ enum DrawOpt : int {
     // (WWHD_DK_VTX_IDENTITY)
     kOptTargetMemo2, kOptFixedMemo, kOptVtxIdentity,
     kOptAsyncCopy,  // (issue #145) the draws' vertex copies on a copy thread (WWHD_DK_ASYNC_COPY; on with core 3)
+    // same-state draw runs (gfx/deko/batch_dk.h; off by default): hold consecutive draws that differ only in their
+    // vertex-shader matrix blocks, and replay them with only those blocks changed (docs/grass-batching-o1-replay-plan.md)
+    kOptDrawRuns, kOptDrawReplay,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

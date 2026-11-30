@@ -108,6 +108,11 @@ inline void note_uniform_block(uint32_t addr, uint32_t size) {
 // (submitted_uniforms.h); nullptr: read guest memory. id: changes with every submission (0: none).
 const uint8_t* submitted_uniform_block(uint32_t addr, uint32_t size);
 uint64_t submitted_uniforms_id();
+#if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
+// render thread: is the block at addr held by the display-list snapshot being executed? (draw_runs.h/batch_dk.cpp:
+// a held run must not read a block the game may rewrite before the run is drawn)
+bool submitted_uniform_covers(uint32_t addr, uint32_t size);
+#endif
 
 // register writes
 void set_reg(uint32_t reg, uint32_t value);

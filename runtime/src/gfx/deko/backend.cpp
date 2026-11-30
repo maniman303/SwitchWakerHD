@@ -7,6 +7,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "platform/bench_switch.h"  // (this fork) the performance test
 #include <switch.h>
 
+#include "batch_dk.h"
 #include "dk.h"
 #include "dk_capture.h"
 #include "dk_draw.h"
@@ -1632,6 +1633,7 @@ void init() {
     if (emulated) LOG("[dk] start-up shader progress bar off (emulated guest memory)");
     shaders_init(emulated ? nullptr : shader_cache_progress);  // the game shaders' worker and caches (dk_shaders.h)
     log_heap("after the deko3d setup");
+    deko_batch::install();  // same-state draw runs: the hook once, before the game records (draw.cpp replays them)
     input::init();
 }
 
@@ -1733,6 +1735,8 @@ bool draw_opt(int which) {
     case kOptFixedMemo: return g_fixedMemo.load(std::memory_order_relaxed);
     case kOptVtxIdentity: return g_vtxIdentity.load(std::memory_order_relaxed);
     case kOptAsyncCopy: return g_asyncCopy.load(std::memory_order_relaxed);
+    case kOptDrawRuns: return deko_batch::runs_on();
+    case kOptDrawReplay: return deko_batch::replay_on();
     default: return false;
     }
 }
@@ -1750,7 +1754,8 @@ void set_draw_opt(int which, bool on) {
         "the TV picture not drawn while the window shows the GamePad's (WWHD_DK_SKIP_TV)",
         "target memo by state words, same-frame target checks skipped (WWHD_DK_TARGET_MEMO2)",
         "fixed state in three memos (WWHD_DK_FIXED_MEMO)", "vertex states by layout identity (WWHD_DK_VTX_IDENTITY)",
-        "vertex copies on the copy thread (WWHD_DK_ASYNC_COPY)"};
+        "vertex copies on the copy thread (WWHD_DK_ASYNC_COPY)",
+        "same-state draw runs (WWHD_DK_RUNS)", "replay held runs (WWHD_DK_REPLAY)"};
     switch (which) {
     case kOptFixedSkip: g_fixedSkip = on; break;
     case kOptDepthOnly: g_depthOnly = on; break;
@@ -1768,6 +1773,8 @@ void set_draw_opt(int which, bool on) {
     case kOptFixedMemo: g_fixedMemo = on; break;
     case kOptVtxIdentity: g_vtxIdentity = on; break;
     case kOptAsyncCopy: g_asyncCopy = on; break;
+    case kOptDrawRuns: deko_batch::set_runs(on); break;
+    case kOptDrawReplay: deko_batch::set_replay(on); break;
     }
     LOG("[dk] A/B: %s %s from frame %llu (menu)", names[which], on ? "ON" : "OFF", (unsigned long long)R.frame + 1);
 }

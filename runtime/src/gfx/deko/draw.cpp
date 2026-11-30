@@ -30,6 +30,8 @@
 #include "Cafe/HW/Latte/Core/LatteCachedFBO.h"
 #include "Cafe/HW/Latte/ISA/LatteReg.h"
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
+#include "../draw_batch.h"
+#include "batch_dk.h"
 #include "dk_capture.h"
 #include "dk_shaders.h"
 #include "dk_surfaces.h"
@@ -1085,6 +1087,7 @@ bool gamepad_only(const Surface* s) {
 }
 
 void draw_frame_start() {
+    deko_batch::install();  // the hook once, and the Dev tab's run switch for this frame
     // a new command list: whatever earlier frames bound is not relied upon
     forget_state();
     g_frameDraws = 0;
@@ -1160,6 +1163,20 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         g_vtxLayoutCache.load() ? "kept per vertex shader" : "NOT kept", g_submitDraws.load(),
         perFrame(p.targetMemoHits), g_regGens.load() ? "on" : "OFF", g_targetMemo2.load() ? "on" : "OFF",
         perFrame(p.targetChecksSkipped));
+    // same-state draw runs (O1 replay): accepted runs and why the others went back to the full path
+    const deko_batch::Stats run = deko_batch::stats_take();
+    static const char* const kRunWhy[] = {"runs off", "replay off", "trace", "target trace", "geometry", "ao",
+                                          "no shader", "zero block", "support mode", "scratch cap", "scratch full",
+                                          "no block change", "unread block"};
+    static_assert(sizeof kRunWhy / sizeof kRunWhy[0] == uint32_t(deko_batch::Decline::kCount), "a name per reason");
+    char why[224];
+    int n = 0;
+    why[0] = 0;
+    for (uint32_t i = 0; i < uint32_t(deko_batch::Decline::kCount) && n < int(sizeof why) - 32; ++i)
+        if (run.why[i]) n += snprintf(why + n, sizeof why - n, "%s%s %.1f", n ? ", " : "", kRunWhy[i], perFrame(run.why[i]));
+    LOG("[dk] draw runs per frame: %.1f replayed (%.0f pieces, %.0f blocks, %.1f KiB, %.0f support pushes); declined: %s",
+        perFrame(run.runs), perFrame(run.pieces), perFrame(run.blocks), perFrame(run.bytes) / 1024.0,
+        perFrame(run.supportPushes), n ? why : "none");
 }
 
 namespace {
@@ -1326,17 +1343,23 @@ const VertexLayout& vertex_layout(const uint32_t* r, LatteFetchShader* fs, Shade
 }
 }  // namespace
 
-void draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr, uint32_t baseVertex,
-          uint32_t instances) {
-    R.counts.draws++;
-    draw_impl(r, prim, count, indexType, indexAddr, baseVertex, instances);
-    // the GPU starts on the frame before it is complete: every g_submitDraws executed draws go to it
+// One GPU draw was recorded (piece 0 of a normal draw, or one piece of a replayed run): count it and feed the GPU
+// every g_submitDraws executed draws (the old check in draw() ran once per draw entry; a replay records several
+// draws inside one entry, so the check moves here and runs per piece).
+void note_draw_recorded() {
+    ++R.drawCount;
     static uint64_t lastSubmit = 0;
     const uint32_t submitDraws = g_submitDraws.load(std::memory_order_relaxed);
     if (submitDraws && R.drawCount - lastSubmit >= submitDraws) {
         lastSubmit = R.drawCount;
         submit_commands("draws");
     }
+}
+
+void draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr, uint32_t baseVertex,
+          uint32_t instances) {
+    R.counts.draws++;
+    draw_impl(r, prim, count, indexType, indexAddr, baseVertex, instances);
 }
 
 namespace {
@@ -1415,6 +1438,150 @@ inline bool target_trace_on() {
     return g_targetTraceOn;
 }
 
+// ---- same-state draw runs, O1: replay (docs/grass-batching-o1-replay-plan.md)
+// A held run (draw_batch::current()) is drawn as piece 0 through the normal path, then each remaining piece with
+// only its changed vertex-uniform blocks (and the support block when a changed block feeds it). No shader variant.
+constexpr uint32_t kReplayScratchMax = 1u << 20;  // the run's block scratch cap (the measured grass runs are ~0.1 MiB)
+
+struct ReplayBlock {
+    uint8_t index = 0;  // the guest vertex-shader uniform block
+    uint8_t slot = 0;   // its deko3d UBO slot (vs->uboSlot[index])
+    uint32_t size = 0;  // the guest block's bytes (piece 0's size word; the run proves it unchanged)
+    uint32_t bound = 0; // the UBO binding size: 256-byte multiple, <= 64 KiB
+    uint32_t copy = 0;  // guest bytes copied into the scratch (min(size, bound))
+    uint32_t offset = 0;  // this block's array in the run's scratch
+};
+
+struct ReplayPlan {
+    uint32_t count = 0;
+    uint32_t boundMask = 0, supportMask = 0;
+    ReplayBlock blocks[16];
+    uint32_t blockCount = 0;
+    uint32_t scratchBytes = 0;
+    StreamAlloc scratch;
+};
+
+inline void save_vs_addrs(const uint32_t* r, uint32_t out[16]) {
+    for (uint32_t i = 0; i < 16; ++i) out[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+}
+inline void set_vs_addrs(const uint32_t* r, const uint32_t in[16]) {
+    // (draw_impl already writes the register file at its VGT_PRIMITIVE_TYPE store; these words are put back)
+    auto* w = const_cast<uint32_t*>(r);
+    for (uint32_t i = 0; i < 16; ++i) w[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] = in[i];
+}
+inline void restore_vs_addrs(const uint32_t* r, const uint32_t saved[16]) { set_vs_addrs(r, saved); }
+
+// Does the shader read block i's entries through the support block (Cemu's remapped ufBlock)?
+bool has_remapped_group(const Shader& sh, uint32_t i) {
+    if (sh.bindings.ufBlockSlot < 0 || sh.uniforms.offset_remapped < 0 || !sh.dec) return false;
+    for (const auto& g : sh.dec->list_remappedUniformEntries_bufferGroups)
+        if (uint32_t(g.kcacheBankIdOffset) / 4 / 7 == i) return true;
+    return false;
+}
+
+bool replay_no(deko_batch::Decline why) {
+    deko_batch::note_decline(why);
+    return false;
+}
+
+// The shader-dependent half of the accept (draw_impl declined the cheap cases before the shader lookup).
+bool plan_replay(const uint32_t* r, const draw_batch::Batch& run, const Shader& vs, ReplayPlan& p) {
+    if (run.count < 2) return replay_no(deko_batch::Decline::kNoShader);
+    // the AO programs change the support block in place (pack_uniforms_cached's aoNoise); the full path keeps them
+    if (is_occlusion(r, true) || is_occlusion(r, false)) return replay_no(deko_batch::Decline::kAo);
+    if (!vs.dec) return replay_no(deko_batch::Decline::kNoShader);
+
+    p.count = run.count;
+    // No address change means the pieces can share one block whose bytes the game rewrites between draws. The
+    // register-level run logic cannot see those writes, so replaying them with piece 0's block would explode them.
+    if (!run.blocks) return replay_no(deko_batch::Decline::kNoBlocks);
+    for (uint32_t i = 0; i < 16; ++i) {
+        if (!(run.blocks & (1u << i))) continue;
+        if (vs.uboSlot[i] >= 0) p.boundMask |= 1u << i;
+        if (has_remapped_group(vs, i)) p.supportMask |= 1u << i;
+    }
+    const uint32_t readMask = p.boundMask | p.supportMask;
+    // Every changed block must be one the shader mapping accounts for. A changed block we cannot see a read
+    // path for may still change the picture (a mapping we missed); the full path is the safe answer.
+    if (readMask != run.blocks) return replay_no(deko_batch::Decline::kUnreadBlock);
+    for (uint32_t i = 0; i < 16; ++i) {
+        if (!(readMask & (1u << i))) continue;
+        for (uint32_t k = 0; k < run.count; ++k)
+            if (!run.addrs[k][i]) return replay_no(deko_batch::Decline::kZeroBlock);
+    }
+    // modes 0/1 allocate a support slice per draw; a failure after piece 0 could not be declined
+    if (p.supportMask && g_ufMode != 2) return replay_no(deko_batch::Decline::kSupportMode);
+
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+        if (!(p.boundMask & (1u << i))) continue;
+        ReplayBlock& b = p.blocks[p.blockCount++];
+        b.index = uint8_t(i);
+        b.slot = uint8_t(vs.uboSlot[i]);
+        b.size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1, 0x10000);
+        const uint32_t want = vs.uboBytes[i] ? std::min<uint32_t>(vs.uboBytes[i], b.size) : b.size;
+        b.bound = std::min<uint32_t>((want + 255) & ~255u, 0x10000);
+        b.copy = std::min(b.size, b.bound);
+        b.offset = total;
+        total += run.count * b.bound;
+    }
+    if (total > kReplayScratchMax) return replay_no(deko_batch::Decline::kScratchCap);
+    if (total) {
+        p.scratch = stream_alloc(total, DK_UNIFORM_BUF_ALIGNMENT);
+        if (!p.scratch) return replay_no(deko_batch::Decline::kScratchFull);
+        p.scratchBytes = total;
+        R.perf.streamBytes += total;
+    }
+    return true;
+}
+
+// Pieces 1..count-1: their changed blocks, the support patch, the same draw. Piece 0 was recorded by draw_impl.
+void replay_pieces(const uint32_t* r, const draw_batch::Batch& run, const ReplayPlan& p, Shader& vs, DkPrimitive mode,
+                   uint32_t count, bool indexed, const IndexList& indices, uint32_t baseVertex, uint32_t trim) {
+    if (run.count <= 1) return;
+    uint32_t saved[16];
+    save_vs_addrs(r, saved);
+    uint8_t* const scratch = p.scratch.cpu ? static_cast<uint8_t*>(p.scratch.cpu) : nullptr;
+    for (uint32_t k = 1; k < run.count; ++k) {
+        for (uint32_t j = 0; j < p.blockCount; ++j) {
+            const ReplayBlock& b = p.blocks[j];
+            const uint32_t addr = run.addrs[k][b.index];
+            uint8_t* dst = scratch + b.offset + k * b.bound;
+            const uint8_t* src = gx2::submitted_uniform_block(addr, b.size);
+            if (!src) src = mem::ptr(addr);
+            std::memcpy(dst, src, b.copy);
+            std::memset(dst + b.copy, 0, b.bound - b.copy);
+            const DkBufExtents ext = {p.scratch.gpu + b.offset + k * b.bound, b.bound};
+            dkCmdBufBindUniformBuffers(R.cmd, DkStage_Vertex, b.slot, &ext, 1);
+            gs.ubo[kVertexStage][b.slot] = ext;
+            gs.uboKnown[kVertexStage] |= 1u << b.slot;
+            g_res.uboBlocks++;
+            g_res.uboWanted++;
+            g_res.uboBindCalls++;
+            g_res.uboBuffers++;
+            R.perf.uboBytes += b.bound;
+        }
+        if (p.supportMask) {
+            set_vs_addrs(r, run.addrs[k]);
+            const StreamSlice u = pack_uniforms_cached(g_ufMode, true, vs, r, g_drawScale, g_drawScale,
+                                                      g_unitScale[kVertexStage], false);
+            restore_vs_addrs(r, saved);
+            // piece 0's prepare_stage made this shader's frame copy, so this cannot be empty; log if it ever is
+            if (!u) {
+                static int logged = 0;
+                if (logged++ < 4) LOG("[dk] draw runs: the support pack returned an empty slice (shader %016llx)",
+                                      (unsigned long long)vs.glslHash);
+            }
+        }
+        if (indexed)
+            dkCmdBufDrawIndexed(R.cmd, mode, indices.count, 1, 0, int32_t(baseVertex) - int32_t(trim), 0);
+        else
+            dkCmdBufDraw(R.cmd, mode, count, 1, baseVertex - trim, 0);
+        note_draw_recorded();
+    }
+    restore_vs_addrs(r, saved);
+}
+
 void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                uint32_t baseVertex, uint32_t instances) {
     static uint32_t drawSample = 0;
@@ -1422,6 +1589,27 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     SampledTime timer{R.perf.drawNs, timed};
     if (!count || !instances || ((prim == 0x13 || prim == 0x14) && count < 4)) return;
     if (r[REGADDR::PA_CL_CLIP_CNTL] & (1 << 22)) return;  // rasterization disabled
+    // (WWHD_DK_RUNS) the held run this draw is for (null for an ordinary draw)
+    const draw_batch::Batch* const run = draw_batch::current();
+    if (run) {
+        // cheap declines before the shader lookup and the target trace's note; the rest waits for `vs`
+        if (!deko_batch::runs_on()) {
+            deko_batch::note_decline(deko_batch::Decline::kRunsOff);
+            return;
+        }
+        if (!deko_batch::replay_on()) {
+            deko_batch::note_decline(deko_batch::Decline::kReplayOff);
+            return;
+        }
+        if (g_traceFrame || g_captureDraws || g_capture) {
+            deko_batch::note_decline(deko_batch::Decline::kTrace);
+            return;
+        }
+        if (r[REGADDR::VGT_GS_MODE]) {
+            deko_batch::note_decline(deko_batch::Decline::kGeometry);
+            return;
+        }
+    }
     shaders_draw_seen();
     Lap lap{timed, timed ? now_ns() : 0};
     const uint64_t drawStart = lap.at;
@@ -1588,6 +1776,10 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // (WWHD_DK_TRACE_TARGET) this draw in the frame trace's lines, whatever the frame
     const bool targetTraceOn = target_trace_on();
     const bool targetTraced = targetTraceOn && target_trace().wants(r, frame);
+    if (run && targetTraced) {  // decline before the trace notes the batch entry; gx2 then traces each piece
+        deko_batch::note_decline(deko_batch::Decline::kTargetTrace);
+        return;
+    }
     if (targetTraceOn)
         target_trace().note_quiet(r, frame,
                                   !fs || !vs || !ps ? "none" : !vs->ready() || !ps->ready() ? "pending (skipped)" : "ready");
@@ -1660,6 +1852,13 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     }
     vs->drawnFrame = ps->drawnFrame = uint32_t(R.frame);  // (this fork, memory round 2) evict_idle_variants
     lap(R.perf.lookupNs);
+
+    // (WWHD_DK_RUNS) plan the replayed pieces; a decline here draws nothing and leaves consumed() false
+    ReplayPlan replay;
+    if (run) {
+        if (!plan_replay(r, *run, *vs, replay)) return;
+        instances = 1;  // each piece's own draw had one instance (the batch was offered with the piece count)
+    }
 
     rprof::mark(rprof::kShader);  // (render_prof.h: sampled draws only)
     // ---- indices
@@ -2557,6 +2756,14 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     lap(R.perf.submitNs);
     rprof::mark(rprof::kRecord);
 
+    if (run) {
+        note_draw_recorded();  // piece 0
+        replay_pieces(r, *run, replay, *vs, mode, count, indexed, indices, baseVertex, trim);
+        draw_batch::consumed() = true;
+        deko_batch::note_replay(run->count, replay.blockCount * run->count, replay.scratchBytes,
+                                replay.supportMask ? run->count - 1 : 0);
+    }
+
     auto tally = [&](Surface* s) {
         if (s->drawFrame != R.frame) {
             s->drawFrame = R.frame;
@@ -2617,7 +2824,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     }
     g_traceTextures.clear();
     g_traceVertices.clear();
-    R.drawCount++;
+    if (!run) note_draw_recorded();  // (a replayed run counted piece 0 and each piece above)
 }
 }  // namespace
 

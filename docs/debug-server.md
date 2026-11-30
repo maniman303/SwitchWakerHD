@@ -85,6 +85,8 @@ WWHD_STATE_DIR=sdmc:/switch/wwhd/states-eu
 | `raw fsr [0\|1]` | live and not saved (the Picture tab's FSR 1 upscale and sharpening, which the menu saves); no argument reports the state; with `perf_test.py toggle` |
 | `raw asynccopy [0\|1]` | live and not saved (the Dev tab's "Vertex copies on a copy thread"): the draws' vertex copies made by a copy thread on core 3 instead of the render thread (issue #145; on by default where the process has core 3); with `perf_test.py toggle` |
 | `raw asynccopyspin [us]` | live and not saved (a test): how long the copy thread spins for the next copy before it sleeps (default 300) |
+| `raw drawruns [0\|1]` | live and not saved (the Dev tab's "Same-state draw runs"): hold consecutive same-state draws (the tall grass) and offer the run to the renderer; no argument reports the state; with `perf_test.py toggle` |
+| `raw drawreplay [0\|1]` | live and not saved (the Dev tab's "Replay held runs"): draw a held run with piece 0 through the full path and the rest with only their changed vertex-shader blocks (O1); `0` keeps the runs held but declines them (the hold-only A/B window); with `perf_test.py toggle` |
 | `wait`, `quit`, `reload`, `ping`, `help`, `raw CMD ...` | `raw logtext` prints the kept log text |
 
 Button names: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LS RS`. Presses go in where the controller is

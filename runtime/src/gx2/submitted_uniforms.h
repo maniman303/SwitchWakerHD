@@ -149,7 +149,8 @@ public:
     const Entry& e = entries_[index];
     return size <= e.size ? bytes_.data() + e.offset : nullptr;
   }
-#ifdef WWHD_DECOMP_FAST
+  // cheapib b1 and the deko3d renderer's held runs: find/block_size and covers
+#if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
   // cheapib b1 (WWHD_CHEAPIB_B1_FAST & 1): find(addr, 0) and block_size(addr) in one lookup (find's cache, else one
   // binary search): the block's bytes and the bytes held (`held`); nullptr and 0 when the snapshot lacks the block
   const uint8_t* find_held(uint32_t addr, uint32_t& held) const {
@@ -234,7 +235,7 @@ private:
   std::vector<Entry> entries_;
   std::vector<uint8_t> bytes_;
   mutable Slot cache_[kCache] = {};
-#ifdef WWHD_DECOMP_FAST
+#if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
   mutable uint32_t locLast_ = ~0u;  // (locate_cached: the entry it found last)
 #endif
 };

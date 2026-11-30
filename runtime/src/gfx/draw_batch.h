@@ -4,7 +4,7 @@
 // (ZeldaWWHDRecomp discussion #535). Copyright (C) 2026 VR-WakerHD (https://github.com/VR-WakerHD/).
 // Changes for ZeldaWWHDRecomp: current(), consumed() and can_hold() return variables defined once (gx2_core.cpp)
 // instead of function-local statics (the renderer and gx2 saw different copies of those in this binary);
-// switch_on() (the default of the run switches).
+// switch_on() (the default of the run switches); runs_requested() (a renderer such as deko3d asks for the runs).
 // Batched same-state runs (issue #1, docs/VR_PERFORMANCE.md "Batched same-state runs"): what gx2 hands the renderer
 // for a run of draws that differ only in the addresses of some vertex-shader uniform blocks (the grass draws one tuft
 // a draw, each with its own matrix block). gx2 holds such a run (gx2_core.cpp, held_*) and gives it to the renderer as
@@ -12,6 +12,7 @@
 // (gfx/vulkan/draw.cpp, batch_*) and sets consumed(), or leaves consumed() false without drawing anything, and gx2
 // then draws the pieces one by one as before. Render thread only.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -36,15 +37,21 @@ using CanHold = bool (*)(const uint32_t* regs);
 extern CanHold g_canHold;
 inline CanHold& can_hold() { return g_canHold; }
 // the run switches (WWHD_VK_BATCH_RUNS, WWHD_VK_INDEX_RUNS): "0" turns one off, any other value on; unset: on, except
-// in the decomp fast build (its draws are native packets; no translated draws to join there)
+// in the decomp fast build's native-packet renderer (no translated draws to join there). The Switch/deko3d build is
+// also a decomp-fast build but keeps the translated GX2 path (WWHD_NATIVE_DRAW is off there), so it must not take the
+// native-packet default: WWHD_HAS_DEKO3D marks that build.
 inline bool switch_on(const char* name) {
     const char* e = std::getenv(name);
     if (e && *e) return std::strcmp(e, "0") != 0;
-#if defined(WWHD_DECOMP_FAST)
+#if defined(WWHD_DECOMP_FAST) && !defined(WWHD_HAS_DEKO3D)
     return false;
 #else
     return true;
 #endif
 }
+// A renderer that is not Vulkan (deko3d) asks for same-state runs explicitly: set once the hook is installed and
+// updated by its Dev-tab switch. Atomic: the render thread writes it, the game thread's command processor reads it.
+extern std::atomic<bool> t_runsRequested;
+inline std::atomic<bool>& runs_requested() { return t_runsRequested; }
 
 }  // namespace draw_batch
