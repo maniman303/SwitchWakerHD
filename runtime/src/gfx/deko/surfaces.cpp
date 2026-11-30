@@ -1081,6 +1081,7 @@ size_t evict_surface(Surface* s) {
     image_free_now(s->img.mem);
     s->img = SurfaceImage{};
     s->evicted = true;
+    s->bloomInitialized = false;
     // the next upload reads the guest data in full
     s->dirty = true;
     s->lastCheckedFrame = ~0ull;
@@ -1664,11 +1665,25 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
     g_lookups++;
     bool copied = false, below = false;  // below: the previous level was copied now
     for (uint32_t l = lo; l <= hi; l++) {
-        const Surface* src = l == 0 ? s : levels[l];
-        const uint64_t seq = src ? src->writeSeq : 0;
+        Surface* src = l == 0 ? s : levels[l];
+        uint64_t seq = src ? src->writeSeq : 0;
         if (src ? ch.from[l] == src && ch.seq[l] == seq : !below && ch.from[l] == nullptr && ch.seq[l] != ~0ull) {
             below = false;
             continue;
+        }
+        // A bloom level can be GPU-written by a clear/copy or reused from an earlier title pass without
+        // ever having been initialized for the bloom chain. Zero each source once before its first copy;
+        // normal frames keep their rendered contents. A state load resets the flag with the surfaces.
+        if (mips > 2 && src && !src->bloomInitialized) {
+            clear_chain_image(src);
+            mark_gpu_written(src);
+            src->bloomInitialized = true;
+            src->drawFrame = R.frame;
+            src->frameDraws = 0;
+            seq = src->writeSeq;
+            static int logged = 0;
+            if (logged++ < 8)
+                LOG("[dk] bloom level %u of %s cleared before its first chain copy", l, describe(src).c_str());
         }
         if (!copied && g_traceFrame) trace_event("mip chain of %s (%u levels) from level %u", trace_name(s).c_str(), mips, l);
         const uint32_t w = std::max(c->width >> l, 1u), h = std::max(c->height >> l, 1u);
@@ -2231,6 +2246,7 @@ void ss_reset_surfaces() {
         // Treat that pass as first use so a newly exposed level is initialized.
         s->drawFrame = ~0ull;
         s->frameDraws = 0;
+        s->bloomInitialized = false;
     }
 }
 

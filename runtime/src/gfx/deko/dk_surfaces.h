@@ -133,6 +133,7 @@ struct Surface {
     uint32_t addr = 0, mipAddr = 0, width = 0, height = 0, slices = 1, pitch = 0, mips = 1, format = 0, dim = 1,
              tileMode = 0, swizzle = 0;
     bool isDepth = false, gpuWritten = false, dirty = true;
+    bool bloomInitialized = false;  // its first bloom-chain copy zeroed it (title/heap residue)
     uint64_t writeSeq = 0, contentHash = 0, lastCheckedFrame = ~0ull, sparseHash = 0;
     // writes (new writeSeq values) to any surface at its address: one counter shared by them all (S.addrWrites).
     // Which of several surfaces at one address a texture lookup finds depends on their writeSeq order, so the
