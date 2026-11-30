@@ -127,8 +127,11 @@ static const std::vector<uint8> g_reg_cat = [] {
     return c;
 }();
 static inline void bump_categories(uint32 cats) {
-    for (int c = 0; c < kRegCats; c++)
-        if (cats >> c & 1) g_reg_gen[c]++;
+    while (cats) {
+        const int c = __builtin_ctz(cats);
+        g_reg_gen[c]++;
+        cats &= cats - 1;
+    }
 }
 static inline void bump_all_categories() { bump_categories((1u << kRegCats) - 1); }
 

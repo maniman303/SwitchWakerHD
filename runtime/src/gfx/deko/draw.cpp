@@ -18,8 +18,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
+
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 #include "Cafe/HW/Latte/Core/FetchShader.h"
 #include "Cafe/HW/Latte/Core/LatteCachedFBO.h"
@@ -705,11 +710,67 @@ void build_indices(const uint8_t* src, uint32_t count, uint32_t prim, bool resta
     default:
         out.resize(count);
         if (!restart) {
-            for (uint32_t i = 0; i < count; i++) {
-                uint32_t v = read_index<Type>(src, i);
-                m = std::max(m, v);
-                lo = std::min(lo, v);
-                out[i] = Out(v);
+#ifdef __aarch64__
+            // Native little/big-endian lists need only byte order and the range. Eight 16-bit or four 32-bit
+            // indices at a time avoid four times as many scalar loads/stores and min/max instructions.
+            if constexpr ((Type == 0 || Type == 4) && std::is_same_v<Out, uint16_t>) {
+                uint32x4_t vmax = vdupq_n_u32(0), vmin = vdupq_n_u32(~0u);
+                uint32_t i = 0;
+                for (; i + 8 <= count; i += 8) {
+                    uint16x8_t v = vld1q_u16(reinterpret_cast<const uint16_t*>(src + size_t(i) * 2));
+                    if constexpr (Type == 4)
+                        v = vreinterpretq_u16_u8(vrev16q_u8(vreinterpretq_u8_u16(v)));
+                    vst1q_u16(out.data() + i, v);
+                    const uint32x4_t a = vmovl_u16(vget_low_u16(v)), b = vmovl_u16(vget_high_u16(v));
+                    vmax = vmaxq_u32(vmax, vmaxq_u32(a, b));
+                    vmin = vminq_u32(vmin, vminq_u32(a, b));
+                }
+                uint32_t a[4], b[4];
+                vst1q_u32(a, vmax);
+                vst1q_u32(b, vmin);
+                for (int k = 0; k < 4; k++) {
+                    m = std::max(m, a[k]);
+                    lo = std::min(lo, b[k]);
+                }
+                for (; i < count; i++) {
+                    const uint32_t v = read_index<Type>(src, i);
+                    m = std::max(m, v);
+                    lo = std::min(lo, v);
+                    out[i] = Out(v);
+                }
+            } else if constexpr ((Type == 1 || Type == 9) && std::is_same_v<Out, uint32_t>) {
+                uint32x4_t vmax = vdupq_n_u32(0), vmin = vdupq_n_u32(~0u);
+                uint32_t i = 0;
+                for (; i + 4 <= count; i += 4) {
+                    uint32x4_t v = vld1q_u32(reinterpret_cast<const uint32_t*>(src + size_t(i) * 4));
+                    if constexpr (Type == 9)
+                        v = vreinterpretq_u32_u8(vrev32q_u8(vreinterpretq_u8_u32(v)));
+                    vst1q_u32(out.data() + i, v);
+                    vmax = vmaxq_u32(vmax, v);
+                    vmin = vminq_u32(vmin, v);
+                }
+                uint32_t a[4], b[4];
+                vst1q_u32(a, vmax);
+                vst1q_u32(b, vmin);
+                for (int k = 0; k < 4; k++) {
+                    m = std::max(m, a[k]);
+                    lo = std::min(lo, b[k]);
+                }
+                for (; i < count; i++) {
+                    const uint32_t v = read_index<Type>(src, i);
+                    m = std::max(m, v);
+                    lo = std::min(lo, v);
+                    out[i] = Out(v);
+                }
+            } else
+#endif
+            {
+                for (uint32_t i = 0; i < count; i++) {
+                    const uint32_t v = read_index<Type>(src, i);
+                    m = std::max(m, v);
+                    lo = std::min(lo, v);
+                    out[i] = Out(v);
+                }
             }
         } else
             for (uint32_t i = 0; i < count; i++) out[i] = get(i);
@@ -721,6 +782,72 @@ void build_indices(const uint8_t* src, uint32_t count, uint32_t prim, bool resta
 
 template <int Type> IndexList convert_typed(const uint8_t* src, uint32_t count, uint32_t prim, bool restart, uint32_t restartIndex) {
     IndexList list;
+    // Little-endian native lists are already in the host's index format. Scan their range without materializing a
+    // second cached copy, then upload the guest bytes directly (the common 32-bit title meshes).
+    if constexpr (Type == 0 || Type == 1) {
+        if (!restart && prim != 5 && prim != 0x12 && prim != 0x13 && prim != 0x14) {
+            uint32_t m = 0, lo = ~0u;
+#ifdef __aarch64__
+            if constexpr (Type == 0) {
+                uint32x4_t vmax = vdupq_n_u32(0), vmin = vdupq_n_u32(~0u);
+                uint32_t i = 0;
+                for (; i + 8 <= count; i += 8) {
+                    const uint16x8_t v = vld1q_u16(reinterpret_cast<const uint16_t*>(src + size_t(i) * 2));
+                    const uint32x4_t a = vmovl_u16(vget_low_u16(v)), b = vmovl_u16(vget_high_u16(v));
+                    vmax = vmaxq_u32(vmax, vmaxq_u32(a, b));
+                    vmin = vminq_u32(vmin, vminq_u32(a, b));
+                }
+                uint32_t a[4], b[4];
+                vst1q_u32(a, vmax);
+                vst1q_u32(b, vmin);
+                for (int k = 0; k < 4; k++) {
+                    m = std::max(m, a[k]);
+                    lo = std::min(lo, b[k]);
+                }
+                for (; i < count; i++) {
+                    const uint32_t v = read_index<Type>(src, i);
+                    m = std::max(m, v);
+                    lo = std::min(lo, v);
+                }
+            } else {
+                uint32x4_t vmax = vdupq_n_u32(0), vmin = vdupq_n_u32(~0u);
+                uint32_t i = 0;
+                for (; i + 4 <= count; i += 4) {
+                    const uint32x4_t v = vld1q_u32(reinterpret_cast<const uint32_t*>(src + size_t(i) * 4));
+                    vmax = vmaxq_u32(vmax, v);
+                    vmin = vminq_u32(vmin, v);
+                }
+                uint32_t a[4], b[4];
+                vst1q_u32(a, vmax);
+                vst1q_u32(b, vmin);
+                for (int k = 0; k < 4; k++) {
+                    m = std::max(m, a[k]);
+                    lo = std::min(lo, b[k]);
+                }
+                for (; i < count; i++) {
+                    const uint32_t v = read_index<Type>(src, i);
+                    m = std::max(m, v);
+                    lo = std::min(lo, v);
+                }
+            }
+#else
+            for (uint32_t i = 0; i < count; i++) {
+                const uint32_t v = read_index<Type>(src, i);
+                m = std::max(m, v);
+                lo = std::min(lo, v);
+            }
+#endif
+            list.count = count;
+            list.format = Type == 0 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32;
+            list.minIndex = lo == ~0u ? 0 : lo;
+            list.maxIndex = m;
+            const uint32_t bytes = count * (Type == 0 ? 2 : 4);
+            rprof::UploadKind kind(rprof::kUpIndex);
+            list.slice = stream_upload(src, bytes, 4);
+            R.perf.indexBytes += bytes;
+            return list;
+        }
+    }
     // 16-bit output keeps the guest's 16-bit lists (and short generated lists) at half the bytes; primitive
     // restart then uses 0xFFFF, so a different restart index needs 32-bit output
     constexpr bool source16 = Type == 0 || Type == 4;
@@ -831,6 +958,16 @@ struct ShaderMemo {
     Shader *vs = nullptr, *ps = nullptr;
     uint64_t regsGen = 0;  // (the miss counters: programs or other registers changed)
 } memo;
+
+// A small front cache for program pairs that alternate within one frame. The large combination table below remains
+// the backing store; this avoids rehashing the register state and probing 8192 sets for a hot pair.
+struct RecentShaderMemo {
+    uint64_t frame = ~0ull, epoch = 0, regsGen = 0;
+    uint32_t prim = ~0u, programs[6]{};
+    LatteFetchShader* fs = nullptr;
+    Shader *vs = nullptr, *ps = nullptr;
+};
+RecentShaderMemo recentShaders[256];
 
 // P4 lookup: WWHD_DK_MEMO_PRIM_CLASS (=0 restores the P3 path): the shader translation reads the primitive type only to know whether it draws
 // points (LatteDecompilerAnalyzer isPointsPrimitive: gl_PointSize output) and, for geometry shaders (which
@@ -1011,6 +1148,7 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         100.0 * perDraw(p.fixedSkips), g_fixedMemo.load() ? "on" : "OFF", 100.0 * perDraw(p.fixedRasterHits),
         100.0 * perDraw(p.fixedDepthHits), 100.0 * perDraw(p.fixedColorHits), us(p.stateVertexNs),
         g_vtxIdentity.load() ? "on" : "OFF", 100.0 * perDraw(p.attribSame), 100.0 * perDraw(p.bufferStateSame));
+    LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame", perFrame(u.inputMemoHits));
     LOG("[dk] round 40 per frame: depth-only draws without their pixel shader %.0f (%s), with it %.0f (alpha test "
         "%.0f, other discard %.0f, depth output or memory writes %.0f); texture lookups at shared addresses %.1f (%s), "
         "cached hits %.0f; vertex layouts built %.1f (%s); submit every %u draws; render targets from the last "
@@ -1304,6 +1442,21 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         if (memo.frame != frame || memo.epoch != R.shaderEpoch) g_lookup.missFrame++;
         else if (memo.gen != g_shader_state_gen) (memo.regsGen != g_shader_regs_gen ? g_lookup.missRegisters : g_lookup.missPrograms)++;
         else g_lookup.missPrimitive++;
+        const uint32_t programs[6] = {r[mmSQ_PGM_START_FS], r[mmSQ_PGM_START_FS + 1], r[mmSQ_PGM_START_VS],
+                                      r[mmSQ_PGM_START_VS + 1], r[mmSQ_PGM_START_PS], r[mmSQ_PGM_START_PS + 1]};
+        const bool recentEligible = memo.frame == frame && memo.epoch == R.shaderEpoch &&
+                                    memo.regsGen == g_shader_regs_gen;
+        RecentShaderMemo* recent = nullptr;
+        bool recentHit = false;
+        if (recentEligible) {
+            uint64_t recentKey = primKey;
+            for (uint32_t v : programs) recentKey = (recentKey ^ v) * 0x100000001B3ull;
+            recent = &recentShaders[(recentKey ^ (recentKey >> 29)) & 255];
+            recentHit = recent->frame == frame && recent->epoch == R.shaderEpoch &&
+                        recent->regsGen == g_shader_regs_gen && recent->prim == primKey &&
+                        !memcmp(recent->programs, programs, sizeof programs);
+        }
+        if (!recentHit) {
         // the register part of the shader keys, kept while only programs change: one hash of both stages (vs;
         // ps unused), and the per-stage cores only when translate needs them
         static struct {
@@ -1361,8 +1514,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         // live combinations a frame thrashed the direct-mapped table: 35% hits, 1,800 full lookups (~3.5 us) a frame.
         // A miss replaces the way used least recently (its frame).
         static Combo combos[8192][2];
-        const uint32_t programs[6] = {r[mmSQ_PGM_START_FS], r[mmSQ_PGM_START_FS + 1], r[mmSQ_PGM_START_VS],
-                                      r[mmSQ_PGM_START_VS + 1], r[mmSQ_PGM_START_PS], r[mmSQ_PGM_START_PS + 1]};
         uint64_t h = stateHash.vs * 31 + stateHash.ps;
         for (uint32_t v : programs) h = (h ^ v) * 0x100000001B3ull;
         Combo* set = combos[(h ^ (h >> 29)) & 8191];
@@ -1418,6 +1569,19 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                 c.frame = ~0ull;
                 c.vsRef = c.psRef = nullptr;
             }
+        }
+        if (recentEligible) {
+            if (fs && vs && ps && vs->ready() && ps->ready()) {
+                *recent = {frame, R.shaderEpoch, g_shader_regs_gen, primKey, {}, fs, vs, ps};
+                memcpy(recent->programs, programs, sizeof programs);
+            } else
+                recent->frame = ~0ull;  // pending/failed translations are retried by the backing combination table
+        }
+        } else {
+            fs = recent->fs;
+            vs = recent->vs;
+            ps = recent->ps;
+            R.perf.comboHits++;
         }
         memo = {g_shader_state_gen, frame, R.shaderEpoch, primKey, fs, vs, ps, g_shader_regs_gen};
     }
@@ -1564,6 +1728,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         uint32_t slices[8]{}, depthSlice = 0;
         bool srgbViews[8]{};
         Surface* depth = nullptr;
+        Surface* drawDepth = nullptr;  // after the smaller-depth test below
+        Surface* target = nullptr;     // first color target, else drawDepth
+        bool resolved = false;
     };
     static TargetMemo tm;
     const bool regGens = g_regGens.load(std::memory_order_relaxed);
@@ -1580,7 +1747,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         colors = tm.colors;
         memcpy(slices, tm.slices, sizeof slices);
         memcpy(srgbViews, tm.srgbViews, sizeof srgbViews);
-        depth = tm.depth;
+        depth = tm.resolved ? tm.drawDepth : tm.depth;
         depthSlice = tm.depthSlice;
         g_res.targetMemoHits++;
     } else {
@@ -1598,6 +1765,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         tm.textureEpoch = R.textureEpoch;
         tm.shaderEpoch = R.shaderEpoch;
         tm.dec = ps->dec;
+        tm.resolved = false;
         tm.colors = colors;
         memcpy(tm.slices, slices, sizeof slices);
         memcpy(tm.srgbViews, srgbViews, sizeof srgbViews);
@@ -1609,7 +1777,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // scene's depth buffer still bound, 1920x1080 on the Wii U but 1280x720 here (the game's low size, "Why 720p" in
     // docs/switch-port.md): only 80% of the picture was drawn. A depth buffer this draw cannot change the outcome
     // with (test ALWAYS, no depth or stencil writes) is left out.
-    if (depth) {
+    if (depth && !(targetHit && tm.resolved)) {
         bool smaller = false;
         for (auto* c : colors)
             if (c && (c->width > depth->width || c->height > depth->height)) smaller = true;
@@ -1628,6 +1796,17 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                          "[dk] depth buffer %s smaller than a color target and used: drawing stops at its size", t);
             }
         }
+    }
+    // The target set and the depth test's inputs are part of the memo's key; its result is too.
+    if (!(targetHit && tm.resolved)) {
+        tm.drawDepth = depth;
+        tm.target = depth;
+        for (auto* c : colors)
+            if (c) {
+                tm.target = c;
+                break;
+            }
+        tm.resolved = true;
     }
     // Same-frame skip (WWHD_DK_TARGET_MEMO2): the memo's lookup, whose scale fits and uploads below already ran in this
     // frame with nothing left to do (every target at the scale it should have, upload_surface checked them), with the
@@ -1675,12 +1854,13 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             if (c) settled &= !c->hudFull && scale_settled(c);
     }
     }
-    Surface* target = depth;
-    for (auto* c : colors)
-        if (c) {
-            target = c;
-            break;
-        }
+    Surface* target = targetHit && tm.resolved ? tm.target : depth;
+    if (!(targetHit && tm.resolved))
+        for (auto* c : colors)
+            if (c) {
+                target = c;
+                break;
+            }
     if (!target) {
         skip(g_drawSkips.noTarget);
         return;

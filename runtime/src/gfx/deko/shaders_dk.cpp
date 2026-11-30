@@ -1843,8 +1843,16 @@ struct UniformCache {
         uint32_t dst;    // offset in the block (dst + 16 <= size)
         uint32_t src;    // register index (block == ~0u), else offset in the guest block
         uint32_t block;  // register holding the guest block's address, ~0u for a register constant
+        uint8_t blockSlot = 0;  // index in blockRegs, for one submitted-block lookup per draw
     };
     std::vector<Op> ops;
+    uint32_t blockRegs[16]{};
+    uint32_t blockMaxEnd[16]{};
+    uint32_t blockCount = 0;
+    bool registerOps = false;
+    uint32_t lastBlockAddr[16]{}, lastBlockSize[16]{};
+    uint64_t submission = ~0ull;
+    bool ao = false, opsStable = false;
     std::vector<uint8_t> data;  // the values packed last; in mode 2 also what the GPU's copy holds
     uint32_t size = 0, bound = 0;  // bytes (pack_uniforms' size), bound bytes (a multiple of 256)
     int32_t aoDst = -1;            // offset_remapped: the AO fix's constant (aoNoise)
@@ -1873,14 +1881,24 @@ UniformCache* uniform_cache(bool vertex, Shader& sh) {
         c->aoDst = offsets.offset_remapped;
         for (const auto& entry : sh.dec->list_remappedUniformEntries_register) {
             const int dst = offsets.offset_remapped + int(entry.mappedIndexOffset);
-            if (fits(dst, 16)) c->ops.push_back({uint32_t(dst), aluBase + entry.indexOffset / 4, ~0u});
+            if (fits(dst, 16)) {
+                c->ops.push_back({uint32_t(dst), aluBase + entry.indexOffset / 4, ~0u});
+                c->registerOps = true;
+            }
         }
-        for (const auto& group : sh.dec->list_remappedUniformEntries_bufferGroups)
+        for (const auto& group : sh.dec->list_remappedUniformEntries_bufferGroups) {
+            const uint32_t block = blockBase + group.kcacheBankIdOffset / 4u;
+            uint32_t slot = 0;
+            while (slot < c->blockCount && c->blockRegs[slot] != block) slot++;
+            if (slot == c->blockCount && slot < std::size(c->blockRegs)) c->blockRegs[c->blockCount++] = block;
             for (const auto& entry : group.entries) {
                 const int dst = offsets.offset_remapped + int(entry.mappedIndexOffset);
-                if (fits(dst, 16))
-                    c->ops.push_back({uint32_t(dst), uint32_t(entry.indexOffset), blockBase + group.kcacheBankIdOffset / 4u});
+                if (fits(dst, 16) && slot < std::size(c->blockRegs)) {
+                    c->ops.push_back({uint32_t(dst), uint32_t(entry.indexOffset), block, uint8_t(slot)});
+                    c->blockMaxEnd[slot] = std::max(c->blockMaxEnd[slot], uint32_t(entry.indexOffset) + 16);
+                }
             }
+        }
     }
     if (offsets.offset_uniformRegister >= 0 && fits(offsets.offset_uniformRegister, uint32_t(offsets.count_uniformRegister) * 16)) {
         c->regs = offsets.offset_uniformRegister;
@@ -1928,29 +1946,57 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
         mark(offset, 16);
     };
     static const uint8_t zeros[16] = {};
-    for (const UniformCache::Op& op : c.ops) {
-        const uint8_t* src;
-        if (op.block == ~0u) src = reinterpret_cast<const uint8_t*>(regs + op.src);
-        else {
-            const uint32_t address = regs[op.block];
-            src = address ? static_cast<const uint8_t*>(ppc_ptr(address + op.src)) : zeros;
-            if (address) {
-                const uint32_t blockSize = std::min<uint32_t>(regs[op.block + 1] + 1, 0x10000);
-                if (const uint8_t* submitted = gx2::submitted_uniform_block(address, blockSize);
-                    submitted && op.src + 16 <= blockSize)
-                    src = submitted + op.src;
+    {
+        uint32_t blockAddr[std::size(c.blockRegs)], blockSize[std::size(c.blockRegs)];
+        const uint64_t submission = gx2::submitted_uniforms_id();
+        bool sameInputs = c.opsStable && !c.registerOps && c.submission == submission && c.ao == aoNoise;
+        for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+            const uint32_t address = regs[c.blockRegs[slot]];
+            blockAddr[slot] = address;
+            blockSize[slot] = address ? std::min<uint32_t>(regs[c.blockRegs[slot] + 1] + 1, 0x10000) : 0;
+            sameInputs &= blockAddr[slot] == c.lastBlockAddr[slot] && blockSize[slot] == c.lastBlockSize[slot];
+        }
+        if (sameInputs) {
+            g_ufStats.inputMemoHits++;
+        } else {
+            const uint8_t* blockSrc[std::size(c.blockRegs)];
+            bool stable = !c.registerOps;
+            for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+                const uint8_t* submitted = nullptr;
+                if (blockAddr[slot]) {
+                    submitted = gx2::submitted_uniform_block(blockAddr[slot], blockSize[slot]);
+                }
+                blockSrc[slot] = submitted;
+                // A non-zero block not wholly held by this immutable display-list snapshot still reads guest memory.
+                stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= blockSize[slot]);
+            }
+            for (const UniformCache::Op& op : c.ops) {
+                const uint8_t* src;
+                if (op.block == ~0u) src = reinterpret_cast<const uint8_t*>(regs + op.src);
+                else {
+                    const uint32_t slot = op.blockSlot;
+                    if (blockSrc[slot] && op.src + 16 <= blockSize[slot]) src = blockSrc[slot] + op.src;
+                    else src = blockAddr[slot] ? static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src)) : zeros;
+                }
+                if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
+                    uint8_t v[16];
+                    memcpy(v, src, 16);
+                    float w;
+                    memcpy(&w, v + 12, 4);
+                    w *= 1.5f;
+                    memcpy(v + 12, &w, 4);
+                    put16(op.dst, v);
+                } else
+                    put16(op.dst, src);
+            }
+            c.submission = submission;
+            c.ao = aoNoise;
+            c.opsStable = stable;
+            for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+                c.lastBlockAddr[slot] = blockAddr[slot];
+                c.lastBlockSize[slot] = blockSize[slot];
             }
         }
-        if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
-            uint8_t v[16];
-            memcpy(v, src, 16);
-            float w;
-            memcpy(&w, v + 12, 4);
-            w *= 1.5f;
-            memcpy(v + 12, &w, 4);
-            put16(op.dst, v);
-        } else
-            put16(op.dst, src);
     }
     if (c.regs >= 0) {
         const auto* src = reinterpret_cast<const uint8_t*>(regs + c.regBase);
