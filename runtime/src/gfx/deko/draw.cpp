@@ -1115,9 +1115,9 @@ void draw_frame_start() {
             "shared addresses cached %s (WWHD_DK_TEX_SHARED_CACHE), vertex layouts kept per vertex shader %s "
             "(WWHD_DK_VTX_LAYOUT_CACHE); the Dev tab switches them while the game runs",
             g_depthOnly.load() ? "on" : "off", g_texSharedCache.load() ? "on" : "off", g_vtxLayoutCache.load() ? "on" : "off");
-        LOG("[dk] title caches: direct index uploads %s (WWHD_DK_INDEX_DIRECT), recent shader cache %s "
-            "(WWHD_DK_RECENT_SHADERS), ufBlock input memo %s (WWHD_DK_UBO_INPUT_MEMO); reused target clear %s "
-            "(WWHD_DK_CLEAR_NEW_TARGETS)",
+        LOG("[dk] recent draw caches (one switch): direct index uploads %s (WWHD_DK_INDEX_DIRECT), recent shader "
+            "cache %s (WWHD_DK_RECENT_SHADERS), ufBlock input memo %s (WWHD_DK_UBO_INPUT_MEMO); reused target "
+            "clear %s (WWHD_DK_CLEAR_NEW_TARGETS, a fix)",
             g_indexDirect.load() ? "on" : "off", g_recentShaders.load() ? "on" : "off",
             g_uboInputMemo.load() ? "on" : "off", g_clearNewTargets.load() ? "on" : "off");
         LOG("[dk] resources (P4): ufBlock mode %s (WWHD_DK_UF_CACHE=0|1|2); textures and uniform blocks bound only "

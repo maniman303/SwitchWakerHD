@@ -256,12 +256,9 @@ debugsrv::Reply asynccopy(const debugsrv::Args& a) { return draw_opt_reply("asyn
 // "drawruns [0|1]", "drawreplay [0|1]": the same-state draw runs and their O1 replay (docs/grass-batching-o1-replay-plan.md)
 debugsrv::Reply drawruns(const debugsrv::Args& a) { return draw_opt_reply("drawruns", gfxsw::kOptDrawRuns, a); }
 debugsrv::Reply drawreplay(const debugsrv::Args& a) { return draw_opt_reply("drawreplay", gfxsw::kOptDrawReplay, a); }
-// "indexdirect [0|1]", "recentshaders [0|1]", "ubomemo [0|1]", "cleartargets [0|1]": the title screen round's caches and
-// the reused-target clear (draw.cpp; the Dev tab has them too), on by default, not saved
-debugsrv::Reply indexdirect(const debugsrv::Args& a) { return draw_opt_reply("indexdirect", gfxsw::kOptIndexDirect, a); }
-debugsrv::Reply recentshaders(const debugsrv::Args& a) { return draw_opt_reply("recentshaders", gfxsw::kOptRecentShaders, a); }
-debugsrv::Reply ubomemo(const debugsrv::Args& a) { return draw_opt_reply("ubomemo", gfxsw::kOptUboInputMemo, a); }
-debugsrv::Reply cleartargets(const debugsrv::Args& a) { return draw_opt_reply("cleartargets", gfxsw::kOptClearNewTargets, a); }
+// "recentcaches [0|1]": the title-screen round's three per-draw caches, one switch (draw.cpp; the Dev tab has it
+// too), on by default, not saved. The reused color target clear is a fix and has no command.
+debugsrv::Reply recentcaches(const debugsrv::Args& a) { return draw_opt_reply("recentcaches", gfxsw::kOptRecentCaches, a); }
 // "asynccopyspin [us]" (issue #145, test): the copy thread's spin for the next job before it sleeps; not saved
 debugsrv::Reply asynccopyspin(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_async_copy_spin_us(atoi(a[0].c_str()));
@@ -534,10 +531,7 @@ void start() {
     debugsrv::add_command("asynccopy", "asynccopy [0|1]        vertex copies on a copy thread (core 3)", asynccopy);
     debugsrv::add_command("drawruns", "drawruns [0|1]         same-state draw runs (hold the pieces)", drawruns);
     debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay held draw runs with their changed blocks", drawreplay);
-    debugsrv::add_command("indexdirect", "indexdirect [0|1]      little-endian index lists uploaded as written", indexdirect);
-    debugsrv::add_command("recentshaders", "recentshaders [0|1]    front cache for alternating shader pairs", recentshaders);
-    debugsrv::add_command("ubomemo", "ubomemo [0|1]          memoize a shader's ufBlock inputs", ubomemo);
-    debugsrv::add_command("cleartargets", "cleartargets [0|1]     clear a reused color target before its first draw", cleartargets);
+    debugsrv::add_command("recentcaches", "recentcaches [0|1]     the title-screen round's three draw caches", recentcaches);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);
     debugsrv::add_command("malloc", "malloc                 heap use (mallinfo; stalls allocations for ms)", malloc_info);

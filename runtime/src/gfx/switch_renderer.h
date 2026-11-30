@@ -69,14 +69,13 @@ enum DrawOpt : int {
     // (WWHD_DK_TARGET_MEMO2)
     kOptTargetMemo2,
     kOptAsyncCopy,  // (issue #145) the draws' vertex copies on a copy thread (WWHD_DK_ASYNC_COPY; on with core 3)
+    // the title-screen round's three per-draw caches, one switch (WWHD_DK_INDEX_DIRECT, WWHD_DK_RECENT_SHADERS,
+    // WWHD_DK_UBO_INPUT_MEMO; see the Dev tab's text). The reused color target clear of the flicker fix
+    // (WWHD_DK_CLEAR_NEW_TARGETS) is not a choice: it is always on, the env switch only for tests.
+    kOptRecentCaches,
     // same-state draw runs (gfx/deko/batch_dk.h; off by default): hold consecutive draws that differ only in their
     // vertex-shader matrix blocks, and replay them with only those blocks changed (docs/grass-batching-o1-replay-plan.md)
     kOptDrawRuns, kOptDrawReplay,
-    // the title screen round: little-endian index lists uploaded as written (WWHD_DK_INDEX_DIRECT), a front cache for
-    // program pairs that alternate within a frame (WWHD_DK_RECENT_SHADERS), and the ufBlock's inputs memoized per
-    // shader (WWHD_DK_UBO_INPUT_MEMO); the flicker fix that initializes a reused color target before its first draw
-    // (WWHD_DK_CLEAR_NEW_TARGETS)
-    kOptIndexDirect, kOptRecentShaders, kOptUboInputMemo, kOptClearNewTargets,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

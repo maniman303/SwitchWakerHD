@@ -68,9 +68,11 @@ extern std::atomic<bool> g_regGens;
 // scissor's bottom right by value (gx2 kRegCatTargetState no longer misses it) and, at a hit in the same frame,
 // skips the targets' scale and upload checks (WWHD_DK_TARGET_MEMO2). On unless 0.
 extern std::atomic<bool> g_targetMemo2;
-// the title screen round (draw.cpp): little-endian index lists uploaded as written instead of copied and converted
-// (WWHD_DK_INDEX_DIRECT), a small front cache for program pairs that alternate within a frame
-// (WWHD_DK_RECENT_SHADERS), and a reused color target cleared before its first draw (WWHD_DK_CLEAR_NEW_TARGETS).
+// the title screen round (draw.cpp): the three per-draw caches, one Dev-tab switch ("Recent draw caches"): little-
+// endian index lists uploaded as written (WWHD_DK_INDEX_DIRECT), a front cache for program pairs that alternate
+// within a frame (WWHD_DK_RECENT_SHADERS), and a shader's packed uniform block rebuilt only when its inputs changed
+// (WWHD_DK_UBO_INPUT_MEMO, dk_shaders.h). The reused color target clear (WWHD_DK_CLEAR_NEW_TARGETS) is a flicker
+// fix and always on; its env switch is for tests only.
 extern std::atomic<bool> g_indexDirect, g_recentShaders, g_clearNewTargets;
 extern std::atomic<bool> g_skipAo;    // test: the ambient-occlusion draw is replaced by a clear to "no occlusion" (draw.cpp)
 extern std::atomic<bool> g_skipTv;    // the TV picture not drawn while the window shows the GamePad's (draw.cpp)

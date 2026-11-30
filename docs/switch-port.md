@@ -35,11 +35,11 @@ lines for the main-thread and per-thread diagnostics; they are now Debug entries
 replaced by the `[dev]` section.)
 
 The Dev tab's draw switches follow the draw path: the fixed-state three-part memo and vertex-layout-identity switches
-were removed (both measured no gain, +0.03/+0.09 fps at Outset, 2026-10-22), and the changes since then have their own
-A/B switches: **Direct index uploads**, **Recent shader cache**, **Memoize uniform-block inputs** and **Initialize
-reused render targets** (`WWHD_DK_INDEX_DIRECT`, `WWHD_DK_RECENT_SHADERS`, `WWHD_DK_UBO_INPUT_MEMO`,
-`WWHD_DK_CLEAR_NEW_TARGETS`, all on unless `=0`), **Frame pacing** (`WWHD_DK_PACING`) and **Smooth slow camera motion**.
-Not saved; the draw switches log each change with its frame, and the other two log their new state.
+were removed (both measured no gain, +0.03/+0.09 fps at Outset, 2026-10-22), and the title-screen round's three caches
+are one switch, **Recent draw caches** (`WWHD_DK_INDEX_DIRECT`, `WWHD_DK_RECENT_SHADERS`, `WWHD_DK_UBO_INPUT_MEMO`,
+all on unless `=0`). The reused-target clear is a flicker fix, always on (`WWHD_DK_CLEAR_NEW_TARGETS=0` for tests only).
+**Frame pacing** (`WWHD_DK_PACING`) and **Smooth slow camera motion** keep their own switches. Not saved; the draw
+switches log each change with its frame, and the other two log their new state.
 
 At boot the shader-cache bar is drawn over the game's `meta/bootTvTex.tga` when the file exists (the installer keeps
 it on the SD card), and stays on screen for at least one second even when there is nothing to load. On Eden, where

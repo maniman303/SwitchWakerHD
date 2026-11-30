@@ -501,8 +501,7 @@ void tab_developer() {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
         "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
-        "Vertex copies on a copy thread", "Same-state draw runs", "Replay held runs", "Direct index uploads",
-        "Recent shader cache", "Memoize uniform-block inputs", "Initialize reused render targets"};
+        "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay held runs"};
     static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
     static const char* const optWhat[] = {
         "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -517,18 +516,13 @@ void tab_developer() {
         "In Off-TV Play the TV picture nobody sees is not drawn (about 1.8 ms of GPU a frame docked).",
         "Remembers the render target of a draw by the words of its state and skips repeats in the same frame.",
         "A helper thread on core 3 copies the game's vertex data for the GPU while the render thread goes on.",
+        "Three per-draw caches of the title-screen round: a little-endian index list uploaded as written, a front\n"
+        "cache for the program pairs that alternate within a frame, and a shader's packed uniform block rebuilt\n"
+        "only when its inputs changed. Off: each falls back to its older path.",
         "Holds consecutive draws that differ only in their vertex-shader matrix block (the grass) and draws them\n"
         "again with only that block changed. Off: the ordinary draw path.",
         "Draws a held run piece by piece with its own block. Off leaves the runs held but declines them, which\n"
         "shows the hold overhead against the ordinary path (the A/B's middle window).",
-        "Uploads a little-endian index list as the game wrote it, scanning only its range, instead of making a\n"
-        "converted copy. Off: the old copy path.",
-        "A small front cache for the program pairs that alternate within a frame: they skip the large\n"
-        "combination table's hash and probe. Off: the table alone.",
-        "A shader's packed uniform block is rebuilt only when its guest block addresses and sizes, or the\n"
-        "display list that submitted them, changed. Off: every draw repacks it.",
-        "Clears a color target the first time it is drawn after being made or reused, before anything samples\n"
-        "it. Off: the old path (flicker when image-heap memory is reused).",
     };
     static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
     auto opt_switch = [](int i, int column) {
@@ -537,17 +531,13 @@ void tab_developer() {
         if (check(optNames[i], gfxsw::draw_opt(i), &on)) gfxsw::set_draw_opt(i, on);
         help(optWhat[i]);
     };
-    // the draw switches that existed before the current batch of changes
     heading("Draw optimizations (A/B test)");
     for (int i = 0, column = 0; i < gfxsw::kOptDrawRuns; i++, column++) opt_switch(i, column);
-    // the same-state draw runs (the tall grass), kept apart from the older draw switches
     heading("Grass batching (A/B test)");
     for (int i = gfxsw::kOptDrawRuns, column = 0; i <= gfxsw::kOptDrawReplay; i++, column++) opt_switch(i, column);
-    // the draw-path work added since (title screen, flicker fix), also separate from the older switches
-    heading("Recent draw optimizations (A/B test)");
-    for (int i = gfxsw::kOptIndexDirect, column = 0; i < gfxsw::kDrawOpts; i++, column++) opt_switch(i, column);
     help("Each switch applies from the next draw; the log marks each change with its frame.\n"
-         "Not saved: they are on again at the next start.");
+         "Not saved: they are on again at the next start. The reused color target is always initialized before its\n"
+         "first draw (the flicker fix); WWHD_DK_CLEAR_NEW_TARGETS=0 only for tests.");
     heading("Shaders");
     {
         const int cur = gfxsw::shader_compile_threads();
@@ -612,18 +602,13 @@ void tab_developer() {
     {
         // (#23) the NWindow swap interval: 2 refreshes a frame at 30 fps, or 1 (as before). Not saved; the debug
         // server's "pacing" sets the same mode, WWHD_DK_PACING in [dev] at start.
-        const int m = frame_pacing::mode();
-        if (radio_tip("The game's swap interval (2 refreshes at 30 fps)", m == 1,
-                      "Each frame stays two refreshes on screen at 30 fps (the default). At 60 fps or uncapped it is\n"
-                      "one. The display's own vsync, from NWindow."))
-            frame_pacing::set_mode(1);
-        ImGui::SameLine();
-        if (radio_tip("One refresh (no hold)", m == 0,
-                      "Each finished frame reaches the display at the next refresh, as before #23: a frame that\n"
-                      "finishes early can show for only one refresh."))
-            frame_pacing::set_mode(0);
-        help("How many display refreshes a frame stays on screen: the hardware swap interval. Applies from the next\n"
-             "presented frame. Not saved: the game's interval at the next start.");
+        bool hold;
+        if (check("Hold each frame for two refreshes", frame_pacing::mode() == 1, &hold))
+            frame_pacing::set_mode(hold ? 1 : 0);
+        help("On: each frame stays two display refreshes at 30 fps (the default; one at 60 fps or uncapped).\n"
+             "Off: each finished frame reaches the display at the next refresh, as before #23, so a frame that\n"
+             "finishes early can show for only one refresh. Applies from the next presented frame. Not saved: the\n"
+             "game's interval at the next start.");
     }
     heading("Camera (test)");
     {
