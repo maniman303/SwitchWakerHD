@@ -244,20 +244,24 @@ debugsrv::Reply clockrate(const debugsrv::Args& a) {
     return debugsrv::ok("clockrate " + std::to_string(game_clock::rate()) + (game_clock::shifted() ? " (shifted)" : ""));
 }
 
-// "targetmemo2 [0|1]", "fixedmemo [0|1]", "vtxident [0|1]": the draw-memo round's switches (gfx/deko dk_draw.h; the
-// Switch tab's Debug section has them too): on by default, not saved; each change is logged with its frame
+// "targetmemo2 [0|1]": the draw-memo round's switch (gfx/deko dk_draw.h; the Dev tab has it too): on by default, not
+// saved; each change is logged with its frame
 debugsrv::Reply draw_opt_reply(const char* name, int opt, const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_draw_opt(opt, a[0] != "0");
     return debugsrv::ok(std::string(name) + (gfxsw::draw_opt(opt) ? " 1" : " 0"));
 }
 debugsrv::Reply targetmemo2(const debugsrv::Args& a) { return draw_opt_reply("targetmemo2", gfxsw::kOptTargetMemo2, a); }
-debugsrv::Reply fixedmemo(const debugsrv::Args& a) { return draw_opt_reply("fixedmemo", gfxsw::kOptFixedMemo, a); }
-debugsrv::Reply vtxident(const debugsrv::Args& a) { return draw_opt_reply("vtxident", gfxsw::kOptVtxIdentity, a); }
 // "asynccopy [0|1]" (issue #145): the draws' vertex copies on the copy thread; on with core 3, not saved
 debugsrv::Reply asynccopy(const debugsrv::Args& a) { return draw_opt_reply("asynccopy", gfxsw::kOptAsyncCopy, a); }
 // "drawruns [0|1]", "drawreplay [0|1]": the same-state draw runs and their O1 replay (docs/grass-batching-o1-replay-plan.md)
 debugsrv::Reply drawruns(const debugsrv::Args& a) { return draw_opt_reply("drawruns", gfxsw::kOptDrawRuns, a); }
 debugsrv::Reply drawreplay(const debugsrv::Args& a) { return draw_opt_reply("drawreplay", gfxsw::kOptDrawReplay, a); }
+// "indexdirect [0|1]", "recentshaders [0|1]", "ubomemo [0|1]", "cleartargets [0|1]": the title screen round's caches and
+// the reused-target clear (draw.cpp; the Dev tab has them too), on by default, not saved
+debugsrv::Reply indexdirect(const debugsrv::Args& a) { return draw_opt_reply("indexdirect", gfxsw::kOptIndexDirect, a); }
+debugsrv::Reply recentshaders(const debugsrv::Args& a) { return draw_opt_reply("recentshaders", gfxsw::kOptRecentShaders, a); }
+debugsrv::Reply ubomemo(const debugsrv::Args& a) { return draw_opt_reply("ubomemo", gfxsw::kOptUboInputMemo, a); }
+debugsrv::Reply cleartargets(const debugsrv::Args& a) { return draw_opt_reply("cleartargets", gfxsw::kOptClearNewTargets, a); }
 // "asynccopyspin [us]" (issue #145, test): the copy thread's spin for the next job before it sleeps; not saved
 debugsrv::Reply asynccopyspin(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_async_copy_spin_us(atoi(a[0].c_str()));
@@ -527,11 +531,13 @@ void start() {
     debugsrv::add_command("dspguard", "dspguard [0|1]         the game's DSP-overload guard: 1 its own, 0 off", dspguard);
     debugsrv::add_command("clockrate", "clockrate [1-4]        the game clock's rate (as fast forward sets it)", clockrate);
     debugsrv::add_command("targetmemo2", "targetmemo2 [0|1]      target memo by state words + same-frame skip", targetmemo2);
-    debugsrv::add_command("fixedmemo", "fixedmemo [0|1]        fixed state in three memos", fixedmemo);
-    debugsrv::add_command("vtxident", "vtxident [0|1]         vertex states by layout identity", vtxident);
     debugsrv::add_command("asynccopy", "asynccopy [0|1]        vertex copies on a copy thread (core 3)", asynccopy);
     debugsrv::add_command("drawruns", "drawruns [0|1]         same-state draw runs (hold the pieces)", drawruns);
     debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay held draw runs with their changed blocks", drawreplay);
+    debugsrv::add_command("indexdirect", "indexdirect [0|1]      little-endian index lists uploaded as written", indexdirect);
+    debugsrv::add_command("recentshaders", "recentshaders [0|1]    front cache for alternating shader pairs", recentshaders);
+    debugsrv::add_command("ubomemo", "ubomemo [0|1]          memoize a shader's ufBlock inputs", ubomemo);
+    debugsrv::add_command("cleartargets", "cleartargets [0|1]     clear a reused color target before its first draw", cleartargets);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);
     debugsrv::add_command("malloc", "malloc                 heap use (mallinfo; stalls allocations for ms)", malloc_info);
@@ -561,7 +567,7 @@ void start() {
     c.threadStart = [] { host::raise_thread_priority(); };
     g_running = debugsrv::start(c);
     if (g_running)
-        LOG("[debug] server listening on %s:%d (Switch tab > Debug, settings.ini %s=1; client: "
+        LOG("[debug] server listening on %s:%d (Dev tab > Debug server, settings.ini %s=1; client: "
             "tools/switch/wwhd_debug.py; local network only, no password)", ip_text().c_str(), g_port,
             switch_settings::kKeyDebugServer);
 }

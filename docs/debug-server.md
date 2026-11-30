@@ -87,6 +87,11 @@ WWHD_STATE_DIR=sdmc:/switch/wwhd/states-eu
 | `raw asynccopyspin [us]` | live and not saved (a test): how long the copy thread spins for the next copy before it sleeps (default 300) |
 | `raw drawruns [0\|1]` | live and not saved (the Dev tab's "Same-state draw runs"): hold consecutive same-state draws (the tall grass) and offer the run to the renderer; no argument reports the state; with `perf_test.py toggle` |
 | `raw drawreplay [0\|1]` | live and not saved (the Dev tab's "Replay held runs"): draw a held run with piece 0 through the full path and the rest with only their changed vertex-shader blocks (O1); `0` keeps the runs held but declines them (the hold-only A/B window); with `perf_test.py toggle` |
+| `raw indexdirect [0\|1]` | live and not saved (the Dev tab's "Direct index uploads"): little-endian index lists uploaded as written instead of copied and converted; with `perf_test.py toggle` |
+| `raw recentshaders [0\|1]` | live and not saved (the Dev tab's "Recent shader cache"): a front cache for program pairs that alternate within a frame; with `perf_test.py toggle` |
+| `raw ubomemo [0\|1]` | live and not saved (the Dev tab's "Memoize uniform-block inputs"): a shader's packed ufBlock rebuilt only when its inputs changed; with `perf_test.py toggle` |
+| `raw cleartargets [0\|1]` | live and not saved (the Dev tab's "Initialize reused render targets"): clear a reused color target before its first draw; with `perf_test.py toggle` |
+| `raw pacing [0\|1]` | live and not saved (the Dev tab's "Frame pacing"): `1` the game's hardware swap interval (two refreshes a frame at 30 fps, the default), `0` one refresh |
 | `wait`, `quit`, `reload`, `ping`, `help`, `raw CMD ...` | `raw logtext` prints the kept log text |
 
 Button names: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LS RS`. Presses go in where the controller is

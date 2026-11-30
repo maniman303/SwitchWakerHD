@@ -58,6 +58,13 @@ LatteFetchShader* LatteShaderRecompiler_createFetchShader(LatteFetchShader::Cach
 namespace gfxdk {
 using Latte::REGADDR;
 
+// The title screen round: the ufBlock's input memo (pack_uniforms_cached). A shader's packed block is rebuilt only
+// when its guest block inputs change (WWHD_DK_UBO_INPUT_MEMO=0 off; the Dev tab's "Memoize uniform-block inputs").
+std::atomic<bool> g_uboInputMemo{[] {
+    const char* e = getenv("WWHD_DK_UBO_INPUT_MEMO");
+    return !e || std::strcmp(e, "0") != 0;
+}()};
+
 // One GLSL source's DKSH (by its WGS1 hash), shared by every Shader translated to that source
 struct ShaderCode {
     enum State : uint8_t { Queued, Ready, Failed };  // Queued: for the worker, or its result for a frame start
@@ -1949,7 +1956,8 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
     {
         uint32_t blockAddr[std::size(c.blockRegs)], blockSize[std::size(c.blockRegs)];
         const uint64_t submission = gx2::submitted_uniforms_id();
-        bool sameInputs = c.opsStable && !c.registerOps && c.submission == submission && c.ao == aoNoise;
+        bool sameInputs = g_uboInputMemo.load(std::memory_order_relaxed) && c.opsStable && !c.registerOps &&
+                          c.submission == submission && c.ao == aoNoise;
         for (uint32_t slot = 0; slot < c.blockCount; slot++) {
             const uint32_t address = regs[c.blockRegs[slot]];
             blockAddr[slot] = address;

@@ -53,23 +53,25 @@ struct DrawSkips {
              unsupported = 0;
 };
 DrawSkips draw_skips_take();
-// the fixed-state skip of draws (WWHD_DK_FIXED_SKIP; the Switch tab turns it on and off for A/B tests)
+// the fixed-state skip of draws (WWHD_DK_FIXED_SKIP; the Dev tab turns it on and off for A/B tests)
 extern std::atomic<bool> g_fixedSkip;
 // round 40 (draw.cpp): depth-only draws with an empty pixel shader (WWHD_DK_DEPTH_ONLY), texture lookups at
 // addresses with several surfaces cached (WWHD_DK_TEX_SHARED_CACHE), vertex layouts kept per vertex shader
 // (WWHD_DK_VTX_LAYOUT_CACHE); executed draws per mid-frame submit (WWHD_DK_SUBMIT_DRAWS, 0 = only at GX2Flush,
 // GX2DrawDone and present; 1024 since round 41: each submit cost ~51 us at 1020 MHz, and in the 2026-10-08 A/B
-// 1024 gained 0.6-0.8 fps over 256 in the 25 fps view). All switchable in the Switch tab.
+// 1024 gained 0.6-0.8 fps over 256 in the 25 fps view). All switchable in the Dev tab.
 extern std::atomic<bool> g_depthOnly, g_texSharedCache, g_vtxLayoutCache;
 // round 41: render targets, fixed state and viewport skipped while their registers are unchanged (gx2.h g_reg_gen;
 // WWHD_DK_REG_GENS)
 extern std::atomic<bool> g_regGens;
 // the draw-memo round (draw.cpp): the target memo compares CB_COLOR_CONTROL, CB_TARGET_MASK, DB_DEPTH_CONTROL and the
 // scissor's bottom right by value (gx2 kRegCatTargetState no longer misses it) and, at a hit in the same frame,
-// skips the targets' scale and upload checks (WWHD_DK_TARGET_MEMO2); the fixed state as three memos (rasterizer,
-// depth/stencil, color output) keyed by their own register words (WWHD_DK_FIXED_MEMO); the vertex attribute and
-// buffer states compared by layout identity instead of memcmp (WWHD_DK_VTX_IDENTITY). On unless 0.
-extern std::atomic<bool> g_targetMemo2, g_fixedMemo, g_vtxIdentity;
+// skips the targets' scale and upload checks (WWHD_DK_TARGET_MEMO2). On unless 0.
+extern std::atomic<bool> g_targetMemo2;
+// the title screen round (draw.cpp): little-endian index lists uploaded as written instead of copied and converted
+// (WWHD_DK_INDEX_DIRECT), a small front cache for program pairs that alternate within a frame
+// (WWHD_DK_RECENT_SHADERS), and a reused color target cleared before its first draw (WWHD_DK_CLEAR_NEW_TARGETS).
+extern std::atomic<bool> g_indexDirect, g_recentShaders, g_clearNewTargets;
 extern std::atomic<bool> g_skipAo;    // test: the ambient-occlusion draw is replaced by a clear to "no occlusion" (draw.cpp)
 extern std::atomic<bool> g_skipTv;    // the TV picture not drawn while the window shows the GamePad's (draw.cpp)
 extern std::atomic<bool> g_padShown;  // the last frame presented the GamePad picture (backend.cpp)

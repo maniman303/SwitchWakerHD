@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "guest_addr.h"
 #include "../gfx/switch_renderer.h"
+#include "../gfx/deko/frame_pacing.h"
 #include "../build_info.h"
 #include "../input.h"
 #include "../interp.h"
@@ -496,44 +497,56 @@ void tab_developer() {
         if (debug_switch::running()) note("Running now on port %d.", debug_switch::port());
         if ((saved == 1) != debug_switch::running()) note("Applies at the next start.");
     }
-    heading("Draw optimizations (A/B test)");
-    for (int i = 0; i < gfxsw::kDrawOpts; i++) {
-        static const char* const names[] = {"Skip unchanged fixed state", "Shadow draws without the pixel shader",
-                                            "Cache textures of shared surfaces", "Keep vertex layouts",
-                                            "Submit every 1024 draws", "Render profiler (slower)",
-                                            "Prefetch shader data", "Skip unchanged target/state registers",
-                                            "Skip the TV picture (Off-TV Play)", "Target memo by state words",
-                                            "Fixed state in three parts", "Vertex states by layout",
-                                            "Vertex copies on a copy thread", "Same-state draw runs",
-                                            "Replay held runs"};
-        static_assert(sizeof names / sizeof names[0] == gfxsw::kDrawOpts, "a name per switch");
-        static const char* const what[] = {
-            "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
-            "Draws that only write depth (shadow maps) run without a pixel shader.",
-            "Texture lookups at addresses shared by several surfaces are remembered instead of searched again.",
-            "Each vertex shader keeps its vertex layout instead of building it for every draw.",
-            "Hands the GPU a batch of draws every 1024 draws instead of every 256: fewer submits, more latency.",
-            "The render thread's profiler: counts commands, draws and register changes and logs a [prof] line.\n"
-            "Slower while on; its report is what Save performance report writes.",
-            "Reads ahead the shader data a draw is about to use, so the memory is already in the cache.",
-            "Render targets, fixed state and viewport are looked up again only when their registers changed.",
-            "In Off-TV Play the TV picture nobody sees is not drawn (about 1.8 ms of GPU a frame docked).",
-            "Remembers the render target of a draw by the words of its state and skips repeats in the same frame.",
-            "Keeps the fixed state in three separate remembered parts instead of one.",
-            "Remembers vertex states by the identity of their layout.",
-            "A helper thread on core 3 copies the game's vertex data for the GPU while the render thread goes on.",
-            "Holds consecutive draws that differ only in their vertex-shader matrix block (the grass) and draws them\n"
-            "again with only that block changed. Off: the ordinary draw path.",
-            "Draws a held run piece by piece with its own block. Off leaves the runs held but declines them, which\n"
-            "shows the hold overhead against the ordinary path (the A/B's middle window).",
-        };
-        static_assert(sizeof what / sizeof what[0] == gfxsw::kDrawOpts, "a text per switch");
+    static const char* const optNames[] = {
+        "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",
+        "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
+        "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
+        "Vertex copies on a copy thread", "Same-state draw runs", "Replay held runs", "Direct index uploads",
+        "Recent shader cache", "Memoize uniform-block inputs", "Initialize reused render targets"};
+    static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
+    static const char* const optWhat[] = {
+        "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
+        "Draws that only write depth (shadow maps) run without a pixel shader.",
+        "Texture lookups at addresses shared by several surfaces are remembered instead of searched again.",
+        "Each vertex shader keeps its vertex layout instead of building it for every draw.",
+        "Hands the GPU a batch of draws every 1024 draws instead of every 256: fewer submits, more latency.",
+        "The render thread's profiler: counts commands, draws and register changes and logs a [prof] line.\n"
+        "Slower while on; its report is what Save performance report writes.",
+        "Reads ahead the shader data a draw is about to use, so the memory is already in the cache.",
+        "Render targets, fixed state and viewport are looked up again only when their registers changed.",
+        "In Off-TV Play the TV picture nobody sees is not drawn (about 1.8 ms of GPU a frame docked).",
+        "Remembers the render target of a draw by the words of its state and skips repeats in the same frame.",
+        "A helper thread on core 3 copies the game's vertex data for the GPU while the render thread goes on.",
+        "Holds consecutive draws that differ only in their vertex-shader matrix block (the grass) and draws them\n"
+        "again with only that block changed. Off: the ordinary draw path.",
+        "Draws a held run piece by piece with its own block. Off leaves the runs held but declines them, which\n"
+        "shows the hold overhead against the ordinary path (the A/B's middle window).",
+        "Uploads a little-endian index list as the game wrote it, scanning only its range, instead of making a\n"
+        "converted copy. Off: the old copy path.",
+        "A small front cache for the program pairs that alternate within a frame: they skip the large\n"
+        "combination table's hash and probe. Off: the table alone.",
+        "A shader's packed uniform block is rebuilt only when its guest block addresses and sizes, or the\n"
+        "display list that submitted them, changed. Off: every draw repacks it.",
+        "Clears a color target the first time it is drawn after being made or reused, before anything samples\n"
+        "it. Off: the old path (flicker when image-heap memory is reused).",
+    };
+    static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
+    auto opt_switch = [](int i, int column) {
         bool on;
-        if (i % 2) ImGui::SameLine(0, 30);
-        if (check(names[i], gfxsw::draw_opt(i), &on)) gfxsw::set_draw_opt(i, on);
-        help(what[i]);
-    }
-    help("Turn them off and on again in the same spot: the log marks each change with its frame.\n"
+        if (column % 2) ImGui::SameLine(0, 30);
+        if (check(optNames[i], gfxsw::draw_opt(i), &on)) gfxsw::set_draw_opt(i, on);
+        help(optWhat[i]);
+    };
+    // the draw switches that existed before the current batch of changes
+    heading("Draw optimizations (A/B test)");
+    for (int i = 0, column = 0; i < gfxsw::kOptDrawRuns; i++, column++) opt_switch(i, column);
+    // the same-state draw runs (the tall grass), kept apart from the older draw switches
+    heading("Grass batching (A/B test)");
+    for (int i = gfxsw::kOptDrawRuns, column = 0; i <= gfxsw::kOptDrawReplay; i++, column++) opt_switch(i, column);
+    // the draw-path work added since (title screen, flicker fix), also separate from the older switches
+    heading("Recent draw optimizations (A/B test)");
+    for (int i = gfxsw::kOptIndexDirect, column = 0; i < gfxsw::kDrawOpts; i++, column++) opt_switch(i, column);
+    help("Each switch applies from the next draw; the log marks each change with its frame.\n"
          "Not saved: they are on again at the next start.");
     heading("Shaders");
     {
@@ -553,7 +566,7 @@ void tab_developer() {
             if (radio_tip(label, cur == n, tips[n])) gfxsw::set_shader_compile_threads(n);
         }
         help("How many threads compile the shaders the game is waiting for (a new place, an item seen for the\n"
-             "first time). Not saved.");
+             "first time). Applies at once. Not saved.");
     }
     {
         // (#49) a model seen for the first time: wait for its shaders instead of drawing it piece by piece
@@ -573,8 +586,8 @@ void tab_developer() {
                 hostui::post([m] { hostui::set(kKeyShaderWait, std::to_string(m)); });
             }
         }
-        help("Issue #49: what a draw does while its shader compiles. Saved. The log's [shader-wait] lines say how\n"
-             "long it waited.");
+        help("Issue #49: what a draw does while its shader compiles. Applies at once; saved. The log's\n"
+             "[shader-wait] lines say how long it waited.");
     }
     heading("Edge smoothing (test)");
     {
@@ -583,7 +596,8 @@ void tab_developer() {
         if (check("FXAA at the game's HUD start", gfxsw::fxaa_hud_marks(), &v)) gfxsw::set_fxaa_hud_marks(v);
         help("With Edge smoothing (FXAA) on: the picture is smoothed where the game begins drawing its HUD and menus.\n"
              "Off: where the renderer guesses it from the draws (as before), which a fade or a 2D pass before the HUD\n"
-             "can start too early. Nothing changes with FXAA off. Not saved: on again at the next start.");
+             "can start too early. Nothing changes with FXAA off. Applies from the next frame. Not saved: on again at\n"
+             "the next start.");
     }
     heading("Performance tests");
     {
@@ -592,7 +606,34 @@ void tab_developer() {
         if (check("Stop the Miiverse thread", hle_olv::parked(), &stop)) hle_olv::set_parked(stop);
         help("Test: the game's Miiverse thread (Tingle Bottle and Miiverse requests, which always fail here) stops\n"
              "instead of running a step every millisecond. Measured: no change in fps or\n"
-             "main-thread time in the four Outset views. Not saved: off at the next start.");
+             "main-thread time in the four Outset views. Applies at once. Not saved: off at the next start.");
+    }
+    heading("Frame pacing (test)");
+    {
+        // (#23) the NWindow swap interval: 2 refreshes a frame at 30 fps, or 1 (as before). Not saved; the debug
+        // server's "pacing" sets the same mode, WWHD_DK_PACING in [dev] at start.
+        const int m = frame_pacing::mode();
+        if (radio_tip("The game's swap interval (2 refreshes at 30 fps)", m == 1,
+                      "Each frame stays two refreshes on screen at 30 fps (the default). At 60 fps or uncapped it is\n"
+                      "one. The display's own vsync, from NWindow."))
+            frame_pacing::set_mode(1);
+        ImGui::SameLine();
+        if (radio_tip("One refresh (no hold)", m == 0,
+                      "Each finished frame reaches the display at the next refresh, as before #23: a frame that\n"
+                      "finishes early can show for only one refresh."))
+            frame_pacing::set_mode(0);
+        help("How many display refreshes a frame stays on screen: the hardware swap interval. Applies from the next\n"
+             "presented frame. Not saved: the game's interval at the next start.");
+    }
+    heading("Camera (test)");
+    {
+        // (the smoothed manual camera) not saved: on again at the next start
+        bool smooth;
+        if (check("Smooth slow camera motion", mods::camera_smooth_angle(), &smooth))
+            mods::set_camera_smooth_angle(smooth);
+        help("Keeps the fraction of a camera-angle step that the game truncates, so a slow stick moves the camera\n"
+             "smoothly instead of not at all (the normal 30 fps path; True 60 has its own carry). Off: the game's\n"
+             "truncation (as before). Applies from the next logic step. Not saved: on at the next start.");
     }
     heading("Controller and screen (test)");
     // (Debug: the GamePad view is not offered to players) which Wii U controller the Switch controller is: the game's own control mode must match it (with
@@ -617,7 +658,7 @@ void tab_developer() {
         ImGui::SameLine();
         if (radio_tip("Wii U GamePad", saved == int(ControllerMode::kGamePad), "The game as on the Wii U with the GamePad (TV play, its controller choice). Applies at once\nfrom the Pro Controller choice.")) choose(ControllerMode::kGamePad, "gamepad");
         ImGui::SameLine();
-        if (radio_tip("Wii U Pro Controller", saved == int(ControllerMode::kPro), "The game as on the Wii U with the Pro Controller. The GamePad lies on the table and sends nothing.")) choose(ControllerMode::kPro, "pro");
+        if (radio_tip("Wii U Pro Controller", saved == int(ControllerMode::kPro), "The game as on the Wii U with the Pro Controller. The GamePad lies on the table and sends nothing.\nApplies at once from the GamePad choice.")) choose(ControllerMode::kPro, "pro");
         help("For testing (not offered to players). GamePad, single screen: play in Off-TV Play from the\n"
              "title screen on, no controller choice, Minus the item menu. Wii U GamePad and Pro Controller:\n"
              "the game as on the Wii U (TV play, its controller choice); between those two the choice applies\n"
@@ -631,14 +672,15 @@ void tab_developer() {
         if (radio_tip("TV picture", !view, "The window shows the TV picture. ZL + ZR + Minus switches between the two while playing.")) gfxsw::set_gamepad_view(false);
         ImGui::SameLine();
         if (radio_tip("GamePad screen", view, "The window shows the GamePad screen (items, map) full size; the touch screen works as the GamePad's.")) gfxsw::set_gamepad_view(true);
-        help("ZL + ZR + Minus switches between them while playing. On the GamePad screen the touch\n"
-             "screen works as the GamePad's (items, map). With the Pro Controller chosen above, the GamePad\n"
-             "picture is drawn only while it is shown (test: what the game puts there in that mode).");
+        help("ZL + ZR + Minus switches between them while playing. Applies from the next frame. On the GamePad\n"
+             "screen the touch screen works as the GamePad's (items, map). With the Pro Controller chosen above,\n"
+             "the GamePad picture is drawn only while it is shown (test: what the game puts there in that mode).");
         bool pip = false;
         if (check("GamePad screen in a corner of the TV picture", gfxsw::gamepad_pip(), &pip, !pro))
             hostui::post([pip] { switch_settings::set_gamepad_pip(pip); });
         help("While the TV picture is shown, the GamePad's (items, map) also appears small in the\n"
-             "bottom right corner, and the touch screen works inside it. Only with the GamePad chosen above.");
+             "bottom right corner, and the touch screen works inside it. Applies from the next frame. Only with the\n"
+             "GamePad chosen above.");
     }
     heading("Diagnostics");
     // the clocks, asked at most once a second (clkrst)
@@ -656,18 +698,19 @@ void tab_developer() {
             hostui::post([v] { hostui::set(kKeyMainSampler, v ? "1" : "0"); });
         }
         help("Every 5 s the log says where the game's main thread spends its time in the runtime ([main] lines).\n"
-             "Saved: it also starts with the game when on.");
+             "Starts or stops at once; saved: it also starts with the game when on.");
         ImGui::SameLine(0, 30);
         if (check("Log the game threads' CPU use", threads::sched_stats(), &v)) threads::set_sched_stats(v);
         help("Every 5 s the log says each game thread's share of its core ([sched] lines).\n"
-             "Not saved: off at the next start.");
+             "Applies at once. Not saved: off at the next start.");
     }
     {
         bool v;
         if (check("Capture a frame with both sticks clicked", switch_settings::capture_combo(), &v))
             hostui::post([v] { switch_settings::set_capture_combo(v); });
         help("Writes the next frame's pictures to sdmc:/switch/wwhd/captures for a picture that\n"
-             "goes wrong; the game freezes for a few seconds meanwhile. Off: no accidental captures.");
+             "goes wrong; the game freezes for a few seconds meanwhile. Applies at once; saved. Off: no accidental\n"
+             "captures.");
     }
     {
         // the render profiler's latest report (render_prof.h; on with "Render profiler" above) to the SD card,

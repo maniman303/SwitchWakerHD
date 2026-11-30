@@ -1263,6 +1263,8 @@ void submit_commands(const char* why) {
 
 namespace {
 
+void boot_splash_present(DkCmdBuf cmd, const DkImageView& color, uint32_t w, uint32_t h);  // (defined below)
+
 // (this fork, #67) lockstep frame hashes (lockstep.h): a tagged frame's shown picture (the GamePad's in GamePad play,
 // else the TV's) hashed after its submit (the readback waits for the GPU); the frame's draws counted for every present
 void lockstep_present(Surface* picture, bool held) {
@@ -1420,6 +1422,8 @@ void present() {
     // the settings overlay (Minus held, overlay/overlay.h), over the picture and the FPS counter
     // (the window's real size: the UI grows with it, overlay.cpp)
     if (ImDrawData* ui = overlay::frame(float(g_winW), float(g_winH), overlay_renderer_init)) overlay_draw(ui, int(g_winW), int(g_winH));
+    // (this fork) Eden's deferred start-up bar: over the first frames, for the same second
+    boot_splash_present(R.cmd, color, g_winW, g_winH);
     gpuPasses.frame_end();
     frame_end();
     const uint64_t t3 = now_ns();
@@ -1536,57 +1540,223 @@ void swap() {
         capture_arm(what, g_captureDraws ? "both sticks" : pictures ? "debug server screenshot" : "WWHD_DUMP_*");
 }
 
+// (this fork) start-up splash: the game's meta/bootTvTex.tga behind the shader-cache bar, if the file exists. The
+// TGA is decoded and scaled to the window on the CPU once (the image is a boot picture, not a scene texture) and
+// copied into the swapchain image with the copy engine, so the start-up path needs no extra shader.
+struct BootSplash {
+    bool tried = false, image = false;
+    std::vector<uint8_t> source, scaled;  // top-down RGBA
+    uint32_t sw = 0, sh = 0, winW = 0, winH = 0;
+    DkMemBlock mem = nullptr;
+    DkGpuAddr gpu = 0;
+    uint32_t bytes = 0;
+    bool uploaded = false;
+    uint64_t startNs = 0;
+    bool deferred = false;
+};
+BootSplash g_bootSplash;
+constexpr uint64_t kBootBarMinNs = 1'000'000'000ull;  // (the bar is always on screen this long)
+
+void boot_splash_load() {
+    if (g_bootSplash.tried) return;
+    g_bootSplash.tried = true;
+    const std::string path = config::game_dir + "/meta/bootTvTex.tga";
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) {
+        LOG("[dk] boot splash: no %s (a black start-up bar)", path.c_str());
+        return;
+    }
+    std::vector<uint8_t> d;
+    uint8_t buf[64 << 10];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) d.insert(d.end(), buf, buf + n);
+    fclose(f);
+    // no colour map, uncompressed true colour, 24 or 32 bits a pixel (Wind Waker HD's is 24)
+    if (d.size() < 18 || d[1] != 0 || d[2] != 2 || (d[16] != 24 && d[16] != 32)) {
+        LOG("[dk] boot splash: %s is not an uncompressed 24/32-bit TGA", path.c_str());
+        return;
+    }
+    const size_t w = d[12] | d[13] << 8, h = d[14] | d[15] << 8, start = 18 + size_t(d[0]), bpp = d[16] / 8;
+    if (!w || !h || w > 4096 || h > 4096 || d.size() < start + w * h * bpp) {
+        LOG("[dk] boot splash: %s has no usable picture", path.c_str());
+        return;
+    }
+    const bool topDown = d[17] & 0x20;  // otherwise the first row is the bottom one
+    g_bootSplash.source.resize(w * h * 4);
+    for (size_t y = 0; y < h; y++) {
+        const uint8_t* src = d.data() + start + (topDown ? y : h - 1 - y) * w * bpp;
+        uint8_t* dst = g_bootSplash.source.data() + y * w * 4;
+        for (size_t x = 0; x < w; x++) {
+            const uint8_t* p = src + x * bpp;
+            dst[x * 4] = p[2];
+            dst[x * 4 + 1] = p[1];
+            dst[x * 4 + 2] = p[0];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+    g_bootSplash.sw = uint32_t(w);
+    g_bootSplash.sh = uint32_t(h);
+    g_bootSplash.image = true;
+    LOG("[dk] boot splash: %s (%zux%zu) behind the start-up bar", path.c_str(), w, h);
+}
+
+// the whole picture at the window's size, nearest (a boot picture; the bar covers the middle)
+bool boot_splash_scale(uint32_t w, uint32_t h) {
+    if (!g_bootSplash.image || !w || !h) return false;
+    if (g_bootSplash.winW != w || g_bootSplash.winH != h || g_bootSplash.scaled.size() != size_t(w) * h * 4) {
+        g_bootSplash.scaled.resize(size_t(w) * h * 4);
+        for (uint32_t y = 0; y < h; y++) {
+            const uint32_t sy = std::min(g_bootSplash.sh - 1, uint32_t(uint64_t(y) * g_bootSplash.sh / h));
+            const uint8_t* srow = g_bootSplash.source.data() + size_t(sy) * g_bootSplash.sw * 4;
+            uint8_t* drow = g_bootSplash.scaled.data() + size_t(y) * w * 4;
+            for (uint32_t x = 0; x < w; x++) {
+                const uint32_t sx = std::min(g_bootSplash.sw - 1, uint32_t(uint64_t(x) * g_bootSplash.sw / w));
+                memcpy(drow + x * 4, srow + sx * 4, 4);
+            }
+        }
+        g_bootSplash.winW = w;
+        g_bootSplash.winH = h;
+        g_bootSplash.uploaded = false;
+    }
+    const size_t bytes = g_bootSplash.scaled.size();
+    if (g_bootSplash.bytes < bytes) {
+        if (g_bootSplash.mem) {  // (a dock/undock during the splash: a rare, one-frame wait)
+            dkQueueWaitIdle(R.queue);
+            dkMemBlockDestroy(g_bootSplash.mem);
+        }
+        g_bootSplash.bytes = uint32_t((bytes + 0xFFFF) & ~size_t(0xFFFF));
+        DkMemBlockMaker mm;
+        dkMemBlockMakerDefaults(&mm, R.device, g_bootSplash.bytes);
+        mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        log_flush();  // a failed creation aborts
+        g_bootSplash.mem = dkMemBlockCreate(&mm);
+        g_bootSplash.gpu = dkMemBlockGetGpuAddr(g_bootSplash.mem);
+        g_bootSplash.uploaded = false;
+    }
+    if (!g_bootSplash.uploaded) {
+        memcpy(dkMemBlockGetCpuAddr(g_bootSplash.mem), g_bootSplash.scaled.data(), bytes);
+        g_bootSplash.uploaded = true;
+    }
+    return true;
+}
+
+// the bar over the picture (or over black without one), in the image about to be presented
+void boot_bar_draw(DkCmdBuf cmd, const DkImageView& color, uint32_t w, uint32_t h, float progress) {
+    const bool image = boot_splash_scale(w, h);
+    if (image) {
+        const DkCopyBuf src = {g_bootSplash.gpu, w * 4, h * w * 4};
+        const DkImageRect rect = {0, 0, 0, w, h, 1};
+        dkCmdBufCopyBufferToImage(cmd, &src, &color, &rect, 0);
+        dkCmdBufBarrier(cmd, DkBarrier_Full, 0);  // the copy engine's writes before the clears below
+    }
+    const DkImageView* colors[] = {&color};
+    dkCmdBufBindRenderTargets(cmd, colors, 1, nullptr);
+    const DkViewport vp = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
+    dkCmdBufSetViewports(cmd, 0, &vp, 1);
+    // the bar laid out for 1280x720, scaled with the window
+    auto sx = [w](uint32_t v) { return v * w / 1280; };
+    auto sy = [h](uint32_t v) { return v * h / 720; };
+    auto fill = [&](uint32_t x, uint32_t y, uint32_t rw, uint32_t rh, float v) {
+        const DkScissor sc = {x, y, rw, rh};
+        dkCmdBufSetScissors(cmd, 0, &sc, 1);
+        dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, v, v, v, 1.0f);
+    };
+    if (!image) fill(0, 0, w, h, 0.0f);
+    fill(sx(240), sy(344), sx(800), sy(32), 0.2f);
+    const uint32_t done = uint32_t(float(sx(800)) * std::clamp(progress, 0.0f, 1.0f));
+    if (done) fill(sx(240), sy(344), std::min<uint32_t>(done, sx(800)), sy(32), 0.9f);
+}
+
 // start-up: a bar filling while shaders_init loads the DKSH caches (as gfx/gl shader_cache_progress), with its
 // own small command buffer: nothing else records yet, and each bar waits for the GPU before the next
-void shader_cache_progress(size_t done, size_t total) {
-    static uint64_t last = 0;
-    const uint64_t now = now_ns();
-    if (done < total && now - last < 100'000'000) return;
-    last = now;
-    static DkMemBlock mem = nullptr;
-    static DkCmdBuf cmd = nullptr;
+DkMemBlock g_bootBarMem = nullptr;
+DkCmdBuf g_bootBarCmd = nullptr;
+bool g_bootBarDrawn = false;
+void boot_bar_frame(float progress) {
     constexpr uint32_t kSize = 64u << 10;
-    if (!cmd) {
+    if (!g_bootBarCmd) {
         DkMemBlockMaker mm;
         dkMemBlockMakerDefaults(&mm, R.device, kSize);
         mm.flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
         log_flush();
-        mem = dkMemBlockCreate(&mm);
+        g_bootBarMem = dkMemBlockCreate(&mm);
         DkCmdBufMaker cm;
         dkCmdBufMakerDefaults(&cm, R.device);
-        cmd = dkCmdBufCreate(&cm);
+        g_bootBarCmd = dkCmdBufCreate(&cm);
     }
-    dkCmdBufClear(cmd);
-    dkCmdBufAddMemory(cmd, mem, 0, kSize);
+    dkCmdBufClear(g_bootBarCmd);
+    dkCmdBufAddMemory(g_bootBarCmd, g_bootBarMem, 0, kSize);
+    DkCmdBuf cmd = g_bootBarCmd;
     check_queue("acquiring a swapchain image for the start-up bar", 0);
     const int slot = dkQueueAcquireImage(R.queue, g_swapchain);
     DkImageView color;
     dkImageViewDefaults(&color, &g_swapImages[slot]);
-    const DkImageView* colors[] = {&color};
-    dkCmdBufBindRenderTargets(cmd, colors, 1, nullptr);
-    const DkViewport vp = {0.0f, 0.0f, float(g_winW), float(g_winH), 0.0f, 1.0f};
-    dkCmdBufSetViewports(cmd, 0, &vp, 1);
-    // the bar laid out for 1280x720, scaled with the window
-    auto sx = [](uint32_t v) { return v * g_winW / 1280; };
-    auto sy = [](uint32_t v) { return v * g_winH / 720; };
-    auto fill = [&](uint32_t x, uint32_t y, uint32_t w, uint32_t h, float v) {
-        const DkScissor sc = {x, y, w, h};
-        dkCmdBufSetScissors(cmd, 0, &sc, 1);
-        dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, v, v, v, 1.0f);
-    };
-    fill(0, 0, g_winW, g_winH, 0.0f);
-    fill(sx(240), sy(344), sx(800), sy(32), 0.2f);
-    const uint32_t w = uint32_t(sx(800) * done / std::max<size_t>(total, 1));
-    if (w) fill(sx(240), sy(344), std::min<uint32_t>(w, sx(800)), sy(32), 0.9f);
+    boot_bar_draw(cmd, color, g_winW, g_winH, progress);
     stream_copies_finish();  // (issue #145) the copy thread's bytes before the GPU can read them
     dkQueueSubmitCommands(R.queue, dkCmdBufFinishList(cmd));
     dkQueuePresentImage(R.queue, g_swapchain, slot);
     dkQueueWaitIdle(R.queue);  // (the command memory is reused by the next bar)
-    if (done >= total) {  // the last one: the bar's resources go
-        dkCmdBufDestroy(cmd);
-        dkMemBlockDestroy(mem);
-        cmd = nullptr;
-        mem = nullptr;
+}
+
+void boot_bar_end() {
+    dkQueueWaitIdle(R.queue);  // the last bar's copy, and the command memory it used
+    if (g_bootBarCmd) {
+        dkCmdBufDestroy(g_bootBarCmd);
+        g_bootBarCmd = nullptr;
+    }
+    if (g_bootBarMem) {
+        dkMemBlockDestroy(g_bootBarMem);
+        g_bootBarMem = nullptr;
+    }
+    if (g_bootSplash.mem) {
+        dkMemBlockDestroy(g_bootSplash.mem);
+        g_bootSplash.mem = nullptr;
+        g_bootSplash.gpu = 0;
+        g_bootSplash.bytes = 0;
+        g_bootSplash.uploaded = false;
+    }
+    g_bootSplash.source.clear();
+    g_bootSplash.scaled.clear();
+}
+
+void shader_cache_progress(size_t done, size_t total) {
+    if (!g_bootSplash.startNs) g_bootSplash.startNs = now_ns();
+    static uint64_t last = 0;
+    const uint64_t now = now_ns();
+    if (done < total && now - last < 100'000'000) return;
+    last = now;
+    g_bootBarDrawn = true;
+    boot_bar_frame(total ? float(done) / float(total) : 1.0f);
+}
+
+// A fast cache load leaves the bar on screen for less than a frame, and starts with no loading at all: hold it
+// for a full second before the game appears.
+void boot_bar_wait() {
+    if (!g_bootSplash.startNs) g_bootSplash.startNs = now_ns();
+    if (!g_bootBarDrawn) {
+        g_bootBarDrawn = true;
+        boot_bar_frame(1.0f);
+    }
+    while (now_ns() - g_bootSplash.startNs < kBootBarMinNs) {
+        boot_bar_frame(1.0f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+    }
+    boot_bar_end();
+    g_bootBarDrawn = false;
+}
+
+// Eden aborts when the start-up bar presents before the first game frame. There the same splash is drawn over
+// the first frames instead: started at the first present, kept for the same second.
+void boot_splash_present(DkCmdBuf cmd, const DkImageView& color, uint32_t w, uint32_t h) {
+    if (!g_bootSplash.deferred) return;
+    if (!g_bootSplash.startNs) {
+        g_bootSplash.startNs = now_ns();
+        boot_splash_load();
+    }
+    if (now_ns() - g_bootSplash.startNs < kBootBarMinNs) {
+        boot_bar_draw(cmd, color, w, h, 1.0f);
+    } else {
+        boot_bar_end();
+        g_bootSplash.deferred = false;
     }
 }
 
@@ -1627,11 +1797,19 @@ void init() {
     poll_operation_mode();
     window_wanted(g_winW, g_winH);  // the first swapchain at the current mode's size
     init_swapchain();
-    // Eden's release deko3d aborts when the start-up bar presents before the first game frame. The
-    // ordinary-memory fallback has no progress bar there; hardware keeps the cached start-up bar.
+    // Eden's release deko3d aborts when a swapchain image is presented before the first game frame. There
+    // the same bar and boot picture are drawn over the first frames instead (boot_splash_present); hardware
+    // keeps the cached start-up bar and holds it for at least a second.
     const bool emulated = core_switch::emulated_guest_memory();
-    if (emulated) LOG("[dk] start-up shader progress bar off (emulated guest memory)");
+    g_bootSplash.deferred = emulated;
+    if (emulated) {
+        LOG("[dk] start-up bar deferred to the first frame (emulated guest memory)");
+    } else {
+        g_bootSplash.startNs = now_ns();
+        boot_splash_load();
+    }
     shaders_init(emulated ? nullptr : shader_cache_progress);  // the game shaders' worker and caches (dk_shaders.h)
+    if (!emulated) boot_bar_wait();
     log_heap("after the deko3d setup");
     deko_batch::install();  // same-state draw runs: the hook once, before the game records (draw.cpp replays them)
     input::init();
@@ -1732,11 +1910,13 @@ bool draw_opt(int which) {
     case kOptRegGens: return g_regGens.load(std::memory_order_relaxed);
     case kOptSkipTv: return g_skipTv.load(std::memory_order_relaxed);
     case kOptTargetMemo2: return g_targetMemo2.load(std::memory_order_relaxed);
-    case kOptFixedMemo: return g_fixedMemo.load(std::memory_order_relaxed);
-    case kOptVtxIdentity: return g_vtxIdentity.load(std::memory_order_relaxed);
     case kOptAsyncCopy: return g_asyncCopy.load(std::memory_order_relaxed);
     case kOptDrawRuns: return deko_batch::runs_on();
     case kOptDrawReplay: return deko_batch::replay_on();
+    case kOptIndexDirect: return g_indexDirect.load(std::memory_order_relaxed);
+    case kOptRecentShaders: return g_recentShaders.load(std::memory_order_relaxed);
+    case kOptUboInputMemo: return g_uboInputMemo.load(std::memory_order_relaxed);
+    case kOptClearNewTargets: return g_clearNewTargets.load(std::memory_order_relaxed);
     default: return false;
     }
 }
@@ -1753,9 +1933,12 @@ void set_draw_opt(int which, bool on) {
         "targets, fixed state and viewport skipped while their registers are unchanged (WWHD_DK_REG_GENS)",
         "the TV picture not drawn while the window shows the GamePad's (WWHD_DK_SKIP_TV)",
         "target memo by state words, same-frame target checks skipped (WWHD_DK_TARGET_MEMO2)",
-        "fixed state in three memos (WWHD_DK_FIXED_MEMO)", "vertex states by layout identity (WWHD_DK_VTX_IDENTITY)",
         "vertex copies on the copy thread (WWHD_DK_ASYNC_COPY)",
-        "same-state draw runs (WWHD_DK_RUNS)", "replay held runs (WWHD_DK_REPLAY)"};
+        "same-state draw runs (WWHD_DK_RUNS)", "replay held runs (WWHD_DK_REPLAY)",
+        "little-endian index lists uploaded as written (WWHD_DK_INDEX_DIRECT)",
+        "front cache for program pairs that alternate in a frame (WWHD_DK_RECENT_SHADERS)",
+        "the ufBlock's inputs memoized per shader (WWHD_DK_UBO_INPUT_MEMO)",
+        "a reused color target cleared before its first draw (WWHD_DK_CLEAR_NEW_TARGETS)"};
     switch (which) {
     case kOptFixedSkip: g_fixedSkip = on; break;
     case kOptDepthOnly: g_depthOnly = on; break;
@@ -1770,11 +1953,13 @@ void set_draw_opt(int which, bool on) {
     case kOptRegGens: g_regGens = on; break;
     case kOptSkipTv: g_skipTv = on; break;
     case kOptTargetMemo2: g_targetMemo2 = on; break;
-    case kOptFixedMemo: g_fixedMemo = on; break;
-    case kOptVtxIdentity: g_vtxIdentity = on; break;
     case kOptAsyncCopy: g_asyncCopy = on; break;
     case kOptDrawRuns: deko_batch::set_runs(on); break;
     case kOptDrawReplay: deko_batch::set_replay(on); break;
+    case kOptIndexDirect: g_indexDirect = on; break;
+    case kOptRecentShaders: g_recentShaders = on; break;
+    case kOptUboInputMemo: g_uboInputMemo = on; break;
+    case kOptClearNewTargets: g_clearNewTargets = on; break;
     }
     LOG("[dk] A/B: %s %s from frame %llu (menu)", names[which], on ? "ON" : "OFF", (unsigned long long)R.frame + 1);
 }

@@ -1685,7 +1685,20 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
     bool belowContent = lo ? belowKey != 0 : false;
     for (uint32_t l = lo; l <= hi; l++) {
         Surface* src = l == 0 ? s : levels[l];
+        // A draw the renderer dropped after its targets were known (a shader still translating, the stream full)
+        // leaves this level as the earlier frame left it, where the console's draw - always ready - would have
+        // written it. Build the level by halving the level below, which is this frame's content blurred the way the
+        // game's own pass blurs it, instead of showing a picture from an earlier frame beside fresh ones. Level 0 is
+        // the pass's own picture, so there is nothing below it to build from: it keeps what it has and says so.
+        const bool dropped = src && src->drawFrame != R.frame && src->skippedDrawFrame == R.frame;
+        if (dropped && l > 0) src = nullptr;
         const uint64_t key = chain_key(src ? src->writeSeq : belowKey, l);
+        if (dropped && l == 0) {
+            static int loggedDropped = 0;
+            if (loggedDropped++ < 8)
+                LOG("[dk] mip chain of %s: the draw that renders level 0 was dropped in this frame; the chain keeps "
+                    "the earlier picture", describe(s).c_str());
+        }
         // A source whose image the game has not written since it was made holds image-heap residue: a new render
         // target before its first draw or clear, or one a state load reset. Copy nothing from it, leave the level
         // as it is (zero from the chain's creation) and try again at the next lookup. The game's own level

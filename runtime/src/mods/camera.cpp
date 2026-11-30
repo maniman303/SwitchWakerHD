@@ -151,6 +151,8 @@ bool g_left = false;            // left button held (captured)
 uint64_t g_manual_step = ~0ull, g_subject_step = ~0ull;  // last step manualCamera / subjectCamera ran
 std::atomic<uint32_t> g_link{0};
 std::atomic<uint32_t> g_cam{0};   // dCamera_c of the subject camera (traces)
+// (the Switch port) the manual camera's fractional angle carry (camera_angle.h; Dev tab, default on)
+std::atomic<bool> g_smooth_angle{true};
 uint64_t g_r3_from = 0, g_r3_to = 0;  // steps during which R3 is held by the wheel
 uint64_t g_r3_ready = 0;              // next step a wheel toggle may start
 bool g_synth = false;                 // filter_pad fed the mouse to the right stick this step
@@ -539,6 +541,12 @@ void aim_stick_filter(input::PadState& s) {
 // swing, which counts as the player's: Link keeps his way while it turns) drove it
 bool camera_turned_by_player() { return recent(g_manual_step, 2) || (g_synth && g_synth_step + 1 >= step()); }
 
+bool camera_smooth_angle() { return g_smooth_angle.load(std::memory_order_relaxed); }
+void set_camera_smooth_angle(bool on) {
+    if (g_smooth_angle.exchange(on) == on) return;
+    LOG("[camera] slow manual camera motion smoothing %s (Dev tab, not saved)", on ? "on" : "off");
+}
+
 }  // namespace mods
 
 using namespace mods;
@@ -755,7 +763,7 @@ extern "C" void site_02510EA0(Cpu* c) {
 #endif
     }
 #if defined(__SWITCH__) && !WWHD_DECOMP
-    else if (g_manual_angle.cam != ~0u) {
+    else if (g_smooth_angle.load(std::memory_order_relaxed) && g_manual_angle.cam != ~0u) {
         const int16_t diff = (int16_t)ld16(c->r[3]);
         const int16_t view = (int16_t)ld16(g_manual_angle.cam + 0x40);
         c->f[1].ps0 = c->f[1].ps1 = g_manual_angle.ease_v.factor(diff, c->f[1].ps0, view);
@@ -770,7 +778,7 @@ extern "C" void site_02510EE4(Cpu* c) {
 #endif
     }
 #if defined(__SWITCH__) && !WWHD_DECOMP
-    else if (g_manual_angle.cam != ~0u) {
+    else if (g_smooth_angle.load(std::memory_order_relaxed) && g_manual_angle.cam != ~0u) {
         const int16_t diff = (int16_t)ld16(c->r[3]);
         const int16_t view = (int16_t)ld16(g_manual_angle.cam + 0x42);
         c->f[1].ps0 = c->f[1].ps1 = g_manual_angle.ease_u.factor(diff, c->f[1].ps0, view);
@@ -797,7 +805,7 @@ extern "C" void site_02510DEC(Cpu* c) {
 // its discarded excess must not carry. Other normal-build hosts have a no-op site.
 extern "C" void site_02510E24(Cpu* c) {
 #if defined(__SWITCH__) && !WWHD_DECOMP
-    if (g_manual_angle.cam == ~0u) return;
+    if (!g_smooth_angle.load(std::memory_order_relaxed) || g_manual_angle.cam == ~0u) return;
     const bool clamped = g_manual_angle.limits_valid &&
         (c->f[8].ps0 == g_manual_angle.v_min || c->f[8].ps0 == g_manual_angle.v_max);
     c->f[6].ps0 = c->f[6].ps1 = g_manual_angle.target_v.units(

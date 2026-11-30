@@ -220,10 +220,6 @@ struct StateCache {
     uint32_t attribCount = ~0u, bufferStateCount = ~0u;
     DkVtxAttribState attribs[kVtxAttribs];
     DkVtxBufferState bufferStates[kVtxBuffers];
-    // (WWHD_DK_VTX_IDENTITY) the VertexLayout::build the bound attributes are (0: unknown); the one the buffer states
-    // were made with and its groups' strides
-    uint64_t attribBuild = 0, bufferBuild = 0;
-    uint32_t bufferStrides[kVtxBuffers]{};
     DkBufExtents vtx[kVtxBuffers];
     uint32_t vtxKnown = 0;  // bit per vertex buffer
     DkBufExtents ubo[2][kMaxUniformBuffers];
@@ -309,7 +305,7 @@ const int g_ufMode = [] {
 }();
 
 // Round 40 (the 22 fps views of Outset at stock clocks: the render thread at 998 ms/s). Each is on unless its
-// switch is 0 (settings.ini [dev]), and the Switch tab turns it off and on while the game runs (gfxsw::set_draw_opt):
+// switch is 0 (settings.ini [dev]), and the Dev tab turns it off and on while the game runs (gfxsw::set_draw_opt):
 // - WWHD_DK_DEPTH_ONLY: a draw with a depth buffer and no color target (the shadow maps: half the draws) whose
 //   pixel shader cannot change depth, stencil or memory (Shader::fragmentEffects: no discard, alpha test,
 //   gl_FragDepth or image stores) runs an empty pixel shader; its pixel stage's textures, uniform blocks and
@@ -340,11 +336,8 @@ struct ResourcePerf {
     // round 41: depth-only draws that kept their pixel shader, by what its GLSL does (Shader::fragmentWhy)
     uint64_t keptAlphaTest = 0, keptDiscard = 0, keptDepthOrMemory = 0;
     uint64_t targetMemoHits = 0;  // draws whose render targets came from the last draw's lookup (WWHD_DK_REG_GENS)
-    // the draw-memo round: draws among them that skipped the targets' scale and upload checks (WWHD_DK_TARGET_MEMO2);
-    // draws whose rasterizer, depth/stencil and color output were the last ones' (WWHD_DK_FIXED_MEMO); vertex
-    // attribute and buffer states found bound by layout identity (WWHD_DK_VTX_IDENTITY)
-    uint64_t targetChecksSkipped = 0, fixedRasterHits = 0, fixedDepthHits = 0, fixedColorHits = 0;
-    uint64_t attribSame = 0, bufferStateSame = 0;
+    // the draw-memo round: draws among them that skipped the targets' scale and upload checks (WWHD_DK_TARGET_MEMO2)
+    uint64_t targetChecksSkipped = 0;
 } g_res;
 
 // the draw's stage timer: lap() adds the time since the last mark to a stage total; sub() to one part of the
@@ -787,7 +780,8 @@ template <int Type> IndexList convert_typed(const uint8_t* src, uint32_t count, 
     // Little-endian native lists are already in the host's index format. Scan their range without materializing a
     // second cached copy, then upload the guest bytes directly (the common 32-bit title meshes).
     if constexpr (Type == 0 || Type == 1) {
-        if (!restart && prim != 5 && prim != 0x12 && prim != 0x13 && prim != 0x14) {
+        if (!restart && prim != 5 && prim != 0x12 && prim != 0x13 && prim != 0x14 &&
+            g_indexDirect.load(std::memory_order_relaxed)) {
             uint32_t m = 0, lo = ~0u;
 #ifdef __aarch64__
             if constexpr (Type == 0) {
@@ -994,9 +988,11 @@ std::atomic<bool> g_texSharedCache{env_switch("TEX_SHARED_CACHE", true)};
 std::atomic<bool> g_vtxLayoutCache{env_switch("VTX_LAYOUT_CACHE", true)};
 std::atomic<bool> g_regGens{env_switch("REG_GENS", true)};
 std::atomic<bool> g_targetMemo2{env_switch("TARGET_MEMO2", true)};
-// (fixed-state memos and vertex identity: off by default, no measurable gain at Outset, 2026-10-22: +0.03 / +0.09 fps)
-std::atomic<bool> g_fixedMemo{env_switch("FIXED_MEMO", false)};
-std::atomic<bool> g_vtxIdentity{env_switch("VTX_IDENTITY", false)};
+// (the title screen round) the three caches of draws and shader lookups, and the reused-target clear of the flicker
+// fix: all on unless their env switch is 0
+std::atomic<bool> g_indexDirect{env_switch("INDEX_DIRECT", true)};
+std::atomic<bool> g_recentShaders{env_switch("RECENT_SHADERS", true)};
+std::atomic<bool> g_clearNewTargets{env_switch("CLEAR_NEW_TARGETS", true)};
 std::atomic<bool> g_prefetch{env_switch("PREFETCH", true)};
 std::atomic<uint32_t> g_submitDraws{[] {
     const char* e = getenv("WWHD_DK_SUBMIT_DRAWS");
@@ -1117,8 +1113,13 @@ void draw_frame_start() {
                                           "(dkCmdBufPushConstants), no rebind"};
         LOG("[dk] round 40: depth-only draws with an empty pixel shader %s (WWHD_DK_DEPTH_ONLY), texture lookups at "
             "shared addresses cached %s (WWHD_DK_TEX_SHARED_CACHE), vertex layouts kept per vertex shader %s "
-            "(WWHD_DK_VTX_LAYOUT_CACHE); the Switch tab switches them while the game runs",
+            "(WWHD_DK_VTX_LAYOUT_CACHE); the Dev tab switches them while the game runs",
             g_depthOnly.load() ? "on" : "off", g_texSharedCache.load() ? "on" : "off", g_vtxLayoutCache.load() ? "on" : "off");
+        LOG("[dk] title caches: direct index uploads %s (WWHD_DK_INDEX_DIRECT), recent shader cache %s "
+            "(WWHD_DK_RECENT_SHADERS), ufBlock input memo %s (WWHD_DK_UBO_INPUT_MEMO); reused target clear %s "
+            "(WWHD_DK_CLEAR_NEW_TARGETS)",
+            g_indexDirect.load() ? "on" : "off", g_recentShaders.load() ? "on" : "off",
+            g_uboInputMemo.load() ? "on" : "off", g_clearNewTargets.load() ? "on" : "off");
         LOG("[dk] resources (P4): ufBlock mode %s (WWHD_DK_UF_CACHE=0|1|2); textures and uniform blocks bound only "
             "for slots that changed", kUf[g_ufMode]);
     }
@@ -1137,9 +1138,7 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         "textures %.2f calls %.2f handles of %.2f slots, uniform blocks %.2f calls %.2f buffers of %.2f slots; guest "
         "uniform blocks %.2f/draw (%.0f%% already in the stream, %.0f%% by the memo); ufBlock mode %d: %.0f/frame, "
         "%.0f%% unchanged, %.0f slices (%.0f KiB) + %.0f pushes (%.1f KiB) per frame; state us "
-        "per draw: ordering/targets/binds %.2f + fixed %.2f (%.0f%% skipped; kept by part (%s): rasterizer %.0f%%, "
-        "depth/stencil %.0f%%, color %.0f%%) + vertices %.2f (by layout identity (%s): attributes %.0f%%, buffer states "
-        "%.0f%%)",
+        "per draw: ordering/targets/binds %.2f + fixed %.2f (%.0f%% skipped) + vertices %.2f",
         us(p.targetNs), us(p.uboNs), us(p.textureNs), us(p.textureMissNs), perFrame(p.textureMisses),
         p.textureMisses ? double(p.textureMissNs) / 1e3 / double(p.textureMisses) : 0.0,
         pct(p.tableHits, p.tableLookups), perFrame(p.tableLookups), us(p.uniformNs), us(p.descriptorNs), us(p.bindNs),
@@ -1148,9 +1147,7 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         pct(p.uboMemoHits, p.uboBlocks), g_ufMode,
         perFrame(u.blocks), pct(u.unchanged, u.blocks), perFrame(u.slices), perFrame(u.sliceBytes) / 1024.0,
         perFrame(u.pushes), perFrame(u.pushBytes) / 1024.0, us(p.stateBindNs), us(p.stateFixedNs),
-        100.0 * perDraw(p.fixedSkips), g_fixedMemo.load() ? "on" : "OFF", 100.0 * perDraw(p.fixedRasterHits),
-        100.0 * perDraw(p.fixedDepthHits), 100.0 * perDraw(p.fixedColorHits), us(p.stateVertexNs),
-        g_vtxIdentity.load() ? "on" : "OFF", 100.0 * perDraw(p.attribSame), 100.0 * perDraw(p.bufferStateSame));
+        100.0 * perDraw(p.fixedSkips), us(p.stateVertexNs));
     LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame", perFrame(u.inputMemoHits));
     LOG("[dk] round 40 per frame: depth-only draws without their pixel shader %.0f (%s), with it %.0f (alpha test "
         "%.0f, other discard %.0f, depth output or memory writes %.0f); texture lookups at shared addresses %.1f (%s), "
@@ -1271,7 +1268,6 @@ struct VertexLayout {
         bool instance;          // read per instance
     } groups[kVtxBuffers];
     int groupCount = 0;
-    uint64_t build = 0;  // which build this is (unique over all layouts): draws compare it, not the attributes
 };
 namespace {
 const VertexLayout& vertex_layout(const uint32_t* r, LatteFetchShader* fs, Shader* vs) {
@@ -1288,8 +1284,6 @@ const VertexLayout& vertex_layout(const uint32_t* r, LatteFetchShader* fs, Shade
     }
     VertexLayout& L = cacheable ? *vs->vtx : scratch;
     g_res.layoutBuilds++;
-    static uint64_t builds = 0;
-    L.build = ++builds;
     L.fs = fs;
     L.bound = bound;
     L.attribCount = 0;
@@ -1636,7 +1630,8 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                                     memo.regsGen == g_shader_regs_gen;
         RecentShaderMemo* recent = nullptr;
         bool recentHit = false;
-        if (recentEligible) {
+        const bool recentOn = recentEligible && g_recentShaders.load(std::memory_order_relaxed);
+        if (recentOn) {
             uint64_t recentKey = primKey;
             for (uint32_t v : programs) recentKey = (recentKey ^ v) * 0x100000001B3ull;
             recent = &recentShaders[(recentKey ^ (recentKey >> 29)) & 255];
@@ -1758,7 +1753,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                 c.vsRef = c.psRef = nullptr;
             }
         }
-        if (recentEligible) {
+        if (recentOn) {
             if (fs && vs && ps && vs->ready() && ps->ready()) {
                 *recent = {frame, R.shaderEpoch, g_shader_regs_gen, primKey, {}, fs, vs, ps};
                 memcpy(recent->programs, programs, sizeof programs);
@@ -1840,6 +1835,18 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                          (unsigned long long)sh->glslHash);
                 log_once(sh->key ^ 0xFA11ED00ull, "[dk] draws with the failed %s skipped", what);
             }
+        }
+        // The draw is dropped: its targets keep the earlier frame's picture where the console's draw (whose shaders
+        // are always ready) would have written them. Record that before skipping, so a mip chain does not present
+        // the old picture as this frame's level (mip_chain: it halves the level below instead). Only here, where the
+        // targets are not resolved yet; the lookups are the ones the next, ready attempt would do anyway.
+        if (ps && ps->dec) {
+            const auto used = LatteMRT::GetActiveColorBufferMask(ps->dec, *reinterpret_cast<const LatteContextRegister*>(r));
+            for (int i = 0; i < 8; i++)
+                if ((used & (1 << i)) && r[mmCB_COLOR0_BASE + i]) {
+                    uint32_t slice = 0;
+                    if (Surface* c = color_target(r, i, &slice)) c->skippedDrawFrame = R.frame;
+                }
         }
         skip(failed || !vs || !ps ? g_drawSkips.shaderFailed : g_drawSkips.shaderPending);
         return;
@@ -2112,26 +2119,36 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // A newly made color target can sit in reused image-heap memory. Initialize it before any
     // fullscreen copy/draw or mip-chain read can observe the residue; a fullscreen draw need not
     // cover every pixel on every driver.
-    for (auto* c : colors) {
-        if (!c || c->isDepth || c->fmt.depth || c->drawFrame != ~0ull) continue;
-        sync_clear_begin(c);
-        const uint32_t w = c->img.pw, h = c->img.ph;
-        for (uint32_t layer = 0; layer < c->img.layers; ++layer) {
-            DkImageView v;
-            target_view(c, 0, layer, &v);
-            const DkImageView* targets[] = {&v};
-            dkCmdBufBindRenderTargets(R.cmd, targets, 1, nullptr);
-            const DkViewport vp = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
-            const DkScissor sc = {0, 0, w, h};
-            dkCmdBufSetViewports(R.cmd, 0, &vp, 1);
-            dkCmdBufSetScissors(R.cmd, 0, &sc, 1);
-            dkCmdBufClearColorFloat(R.cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (g_clearNewTargets.load(std::memory_order_relaxed)) {
+        for (auto* c : colors) {
+            if (!c || c->isDepth || c->fmt.depth || c->drawFrame != ~0ull) continue;
+            sync_clear_begin(c);
+            const uint32_t w = c->img.pw, h = c->img.ph;
+            for (uint32_t layer = 0; layer < c->img.layers; ++layer) {
+                DkImageView v;
+                target_view(c, 0, layer, &v);
+                const DkImageView* targets[] = {&v};
+                dkCmdBufBindRenderTargets(R.cmd, targets, 1, nullptr);
+                const DkViewport vp = {0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f};
+                const DkScissor sc = {0, 0, w, h};
+                dkCmdBufSetViewports(R.cmd, 0, &vp, 1);
+                dkCmdBufSetScissors(R.cmd, 0, &sc, 1);
+                dkCmdBufClearColorFloat(R.cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+            }
+            sync_clear_end(c, false, c->img.layers - 1);
+            mark_gpu_written(c);
+            forget_state();
         }
-        sync_clear_end(c, false, c->img.layers - 1);
-        mark_gpu_written(c);
-        forget_state();
     }
     lap.sub(g_res.targetNs);
+
+    // A draw the renderer drops from here on (its uniform blocks or vertex data did not fit the stream) leaves its
+    // targets as the earlier frame left them: record that, as the pending-shader skip above does, so a mip chain
+    // halves its level instead of showing the old picture (mip_chain).
+    const auto note_targets_dropped = [&] {
+        for (auto* c : colors)
+            if (c) c->skippedDrawFrame = R.frame;
+    };
 
     // ---- the scissor (before anything is uploaded for a draw that would be discarded)
     uint32_t sx, sy, sex, sey;
@@ -2195,6 +2212,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     if (!prepare_stage(r, vs, colors, depth, stages[kVertexStage], lap) ||
         (!depthOnly && !prepare_stage(r, ps, colors, depth, stages[kPixelStage], lap))) {
         R.perf.streamFullSkips++;
+        note_targets_dropped();
         skip(g_drawSkips.streamFull);
         return;
     }
@@ -2249,6 +2267,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                      : pack_uniforms(sh->vertex, *sh, r, g_drawScale, g_drawScale, texScale, aoNoise);
         if (!u) {
             R.perf.streamFullSkips++;
+            note_targets_dropped();
             skip(g_drawSkips.streamFull);
             return;
         }
@@ -2370,7 +2389,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     memcpy((void*)&clip, r + REGADDR::PA_CL_CLIP_CNTL, 4);
     // The fixed state (rasterizer, depth / stencil, color output) comes from these registers and the targets'
     // kinds only: when they are the last draw's (that bound it, same state cache epoch), nothing is rebuilt
-    // (WWHD_DK_FIXED_SKIP, on unless 0; the Switch tab turns it on and off)
+    // (WWHD_DK_FIXED_SKIP, on unless 0; the Dev tab turns it on and off)
     const bool fixedSkipOn = g_fixedSkip.load(std::memory_order_relaxed);
     struct FixedKey {
         uint32_t words[25];
@@ -2380,28 +2399,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     };
     static FixedKey lastFixed;
     static uint64_t lastFixedEpoch = ~0ull;
-    // In three parts (WWHD_DK_FIXED_MEMO): the rasterizer, the depth/stencil and the color output each skipped while
-    // their own register words (and the inputs from the targets) are the ones they were last built from in this state
-    // cache epoch; a draw that changes only the depth writes or a blend rebuilds that part alone, and A -> B -> A
-    // hits too. Each part is the only writer of its StateCache fields, so the last build of a part is what is bound.
-    struct RasterKey {
-        uint32_t words[4];  // PA_SU_SC_MODE_CNTL, PA_CL_CLIP_CNTL, the front poly offset and scale
-        uint32_t points, pointSize;
-        float pointScale;
-    };
-    struct DepthKey {
-        uint32_t words[3];  // DB_DEPTH_CONTROL, DB_STENCILREFMASK, DB_STENCILREFMASK_BF
-        uint32_t depth;     // 1: a depth buffer, 3: one with stencil
-    };
-    struct ColorKey {
-        uint32_t words[14];  // CB_COLOR_CONTROL, CB_TARGET_MASK, CB_BLEND0..7_CONTROL, CB_BLEND_RED..ALPHA
-        uint32_t colorMask, floatMask;
-    };
-    static RasterKey lastRaster;
-    static DepthKey lastDepth;
-    static ColorKey lastColor;
-    static uint64_t rasterEpoch = ~0ull, depthEpoch = ~0ull, colorEpoch = ~0ull;
-    const bool fixedParts = fixedSkipOn && g_fixedMemo.load(std::memory_order_relaxed);
     bool doRaster = true, doDepth = true, doColor = true;
     uint32_t colorMask = 0, floatMask = 0;
     for (uint32_t i = 0; i < 8; i++)
@@ -2409,32 +2406,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             colorMask |= 1u << i;
             if (colors[i]->fmt.kind == FormatInfo::FLOAT) floatMask |= 1u << i;
         }
-    if (fixedParts) {
-        const bool points = prim == 1;
-        const RasterKey rk = {{r[REGADDR::PA_SU_SC_MODE_CNTL], r[REGADDR::PA_CL_CLIP_CNTL],
-                               r[REGADDR::PA_SU_POLY_OFFSET_FRONT_OFFSET], r[REGADDR::PA_SU_POLY_OFFSET_FRONT_SCALE]},
-                              points, points ? r[REGADDR::PA_SU_POINT_SIZE] : 0u, points ? g_drawScale : 0.0f};
-        const DepthKey dk = {{r[REGADDR::DB_DEPTH_CONTROL], r[REGADDR::DB_STENCILREFMASK], r[REGADDR::DB_STENCILREFMASK_BF]},
-                             depth ? (depth->fmt.stencil ? 3u : 1u) : 0u};
-        ColorKey ck;
-        ck.words[0] = r[REGADDR::CB_COLOR_CONTROL];
-        ck.words[1] = r[REGADDR::CB_TARGET_MASK];
-        for (uint32_t i = 0; i < 8; i++) ck.words[2 + i] = r[REGADDR::CB_BLEND0_CONTROL + i];
-        for (uint32_t i = 0; i < 4; i++) ck.words[10 + i] = r[REGADDR::CB_BLEND_RED + i];
-        ck.colorMask = colorMask;
-        ck.floatMask = floatMask;
-        doRaster = !(rasterEpoch == gs.epoch && gs.rasterKnown && same_bytes(rk, lastRaster));
-        doDepth = !(depthEpoch == gs.epoch && gs.depthStencilKnown && same_bytes(dk, lastDepth));
-        doColor = !(colorEpoch == gs.epoch && gs.colorKnown && gs.colorWriteKnown && same_bytes(ck, lastColor));
-        g_res.fixedRasterHits += !doRaster;
-        g_res.fixedDepthHits += !doDepth;
-        g_res.fixedColorHits += !doColor;
-        if (doRaster) lastRaster = rk, rasterEpoch = gs.epoch;  // (gs.epoch: the parts below change no epoch)
-        if (doDepth) lastDepth = dk, depthEpoch = gs.epoch;
-        if (doColor) lastColor = ck, colorEpoch = gs.epoch;
-        if (doRaster || doDepth || doColor) lastFixedEpoch = ~0ull;  // (the single memo's key no longer what is bound)
-        else g_res.fixedSkips++;
-    } else {
     FixedKey fk;
     memset(&fk, 0, sizeof fk);
     {
@@ -2469,8 +2440,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     } else {
         lastFixed = fk;
         lastFixedEpoch = gs.epoch;
-        rasterEpoch = depthEpoch = colorEpoch = ~0ull;  // (the three memos' keys: not what this build binds)
-    }
     }
     if (doRaster) {
         DkRasterizerState rs = zeroed<DkRasterizerState>();
@@ -2661,6 +2630,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             stream_guest_vertices(g.addr + uint32_t(skipBytes), uint32_t(std::max<uint64_t>(g.copied - skipBytes, 4)), 16);
         if (!slice) {
             R.perf.streamFullSkips++;
+            note_targets_dropped();
             skip(g_drawSkips.streamFull);
             return;
         }
@@ -2681,29 +2651,17 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         vtx[g.index] = {slice.gpu, slice.size};
         vtxMask |= 1u << g.index;
     }
-    // (WWHD_DK_VTX_IDENTITY) the attributes bound are this layout's while it is the build they came from (a layout only
-    // changes in a new build); the buffer states are made from its groups (slots, instancing) and the strides only
-    const bool identity = g_vtxIdentity.load(std::memory_order_relaxed);
-    if (identity && gs.attribBuild == layout.build) g_res.attribSame++;
-    else if (gs.attribCount != attribCount || memcmp(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState))) {
+    // the attributes and buffer states are bound while they are the last draw's
+    if (gs.attribCount != attribCount || memcmp(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState))) {
         dkCmdBufBindVtxAttribState(R.cmd, attribs, attribCount);
         memcpy(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState));
         gs.attribCount = attribCount;
-        gs.attribBuild = layout.build;
-    } else
-        gs.attribBuild = layout.build;  // (the same attributes)
-    bool stridesSame = identity && gs.bufferBuild == layout.build;
-    for (int i = 0; stridesSame && i < groupCount; i++) stridesSame = gs.bufferStrides[i] == groups[i].stride;
-    if (stridesSame) g_res.bufferStateSame++;
-    else {
-        if (gs.bufferStateCount != bufferCount ||
-            memcmp(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState))) {
-            dkCmdBufBindVtxBufferState(R.cmd, bufferStates, bufferCount);
-            memcpy(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState));
-            gs.bufferStateCount = bufferCount;
-        }
-        gs.bufferBuild = layout.build;
-        for (int i = 0; i < groupCount; i++) gs.bufferStrides[i] = groups[i].stride;
+    }
+    if (gs.bufferStateCount != bufferCount ||
+        memcmp(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState))) {
+        dkCmdBufBindVtxBufferState(R.cmd, bufferStates, bufferCount);
+        memcpy(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState));
+        gs.bufferStateCount = bufferCount;
     }
     bind_runs(vtx, vtxMask, gs.vtx, gs.vtxKnown, [&](uint32_t first, const DkBufExtents* e, uint32_t n) {
         dkCmdBufBindVtxBuffers(R.cmd, first, e, n);

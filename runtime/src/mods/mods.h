@@ -25,6 +25,10 @@ namespace mods {
 bool camera_directed_items();
 void set_camera_directed_items(bool on);
 bool direct_camera();
+// (the Switch port) keep the fractional part of a manual-camera angle step instead of truncating it: smooth slow
+// stick motion on the normal 30 Hz path (the Dev tab's A/B; default on)
+bool camera_smooth_angle();
+void set_camera_smooth_angle(bool on);
 int targeting_letterbox_mode(); // 0: On, 1: Off with enemies, 2: Always off during targeting
 void set_targeting_letterbox_mode(int mode);
 bool letterbox_while_targeting();

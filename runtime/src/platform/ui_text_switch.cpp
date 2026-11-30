@@ -547,7 +547,7 @@ const MenuTexts kMenuEnglish = {
         "faster in the busiest views (Outset's tall grass, the lookout); the real shadows stay. Default: on.",
     .fxaa = "Edge smoothing (FXAA)",
     .fxaaHelp = "Smoother edges in the 3D world; the HUD stays sharp.\n"
-        "Costs a little GPU time (about 2 ms a frame).",
+        "Costs a little GPU time (about 2 ms a frame). Applies at once; saved.",
     .bloom = "Bloom",
     .bloomHelp = "The glow around the sky and bright places, as on the Wii U.\n"
         "Costs a little GPU time.",
@@ -631,13 +631,14 @@ const MenuTexts kMenuEnglish = {
     .devWarn = "Tests and diagnostics for developers. Nothing here is needed to play.",
     .devShow = "Show developer options",
     .devShowHelp = "Shows the tests and diagnostics below (debug server, A/B switches, captures). Off by default.\n"
-        "A debug server that is already running keeps running whether this is ticked or not.",
+        "The list opens and closes at once. A debug server that is already running keeps running whether this is\n"
+        "ticked or not.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Updates",
     .updateCheck = "Check for updates at start",
     .updateCheckHelp = "At start, asks GitHub whether a new SwitchWakerHD version is out and says so for a few seconds "
         "(needs the internet; it never delays the game). Nothing is downloaded: you update with the "
-        "installer.",
+        "installer. Applies at once.",
     .updateNotice = "SwitchWakerHD %s is out (you have %s): run the installer and choose Update; your saves stay.",
     .updateNewer = "%s is out (you have %s). Run the installer and choose Update (or build it and copy wwhd.nro, INSTALL.md "
         "\"Updating\"): your saves, settings and compiled graphics stay.",
@@ -710,7 +711,7 @@ const MenuTexts kMenuSpanish = {
         "reales se quedan. Por defecto: activada.",
     .fxaa = "Suavizado de bordes (FXAA)",
     .fxaaHelp = "Bordes más suaves en el mundo 3D; el HUD sigue nítido.\n"
-        "Cuesta un poco de GPU (unos 2 ms por fotograma).",
+        "Cuesta un poco de GPU (unos 2 ms por fotograma). Se aplica al momento; guardado.",
     .bloom = "Resplandor (bloom)",
     .bloomHelp = "El brillo alrededor del cielo y de los lugares luminosos, como en Wii U.\n"
         "Cuesta un poco de GPU.",
@@ -802,12 +803,13 @@ const MenuTexts kMenuSpanish = {
     .devShow = "Mostrar opciones de desarrollador",
     .devShowHelp = "Muestra debajo las pruebas y diagnósticos (servidor de depuración, interruptores A/B, capturas). "
         "Desactivado por defecto.\n"
-        "Un servidor de depuración que ya esté en marcha sigue funcionando, esté marcado o no.",
+        "La lista se abre y se cierra al momento. Un servidor de depuración que ya esté en marcha sigue funcionando,\n"
+        "esté marcado o no.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Actualizaciones",
     .updateCheck = "Buscar actualizaciones al arrancar",
     .updateCheckHelp = "Al arrancar pregunta a GitHub si hay una versión nueva de SwitchWakerHD y lo avisa unos segundos "
-        "(necesita internet; nunca retrasa el juego). No descarga nada: se actualiza con el instalador.",
+        "(necesita internet; nunca retrasa el juego). No descarga nada: se actualiza con el instalador. Se aplica al momento.",
     .updateNotice = "Ya está SwitchWakerHD %s (tienes la %s): abre el instalador y elige Actualizar; tus partidas se conservan.",
     .updateNewer = "Ya está la %s (tienes la %s). Abre el instalador y elige Actualizar (o compílala y copia wwhd.nro, "
         "INSTALL.md, \"Updating\"): partidas, ajustes y gráficos compilados se conservan.",
@@ -880,7 +882,7 @@ const MenuTexts kMenuFrench = {
         "la tour de guet) ; les vraies ombres restent. Par défaut : activée.",
     .fxaa = "Lissage des contours (FXAA)",
     .fxaaHelp = "Contours plus doux dans le monde 3D ; l'interface reste nette.\n"
-        "Coûte un peu de temps GPU (environ 2 ms par image).",
+        "Coûte un peu de temps GPU (environ 2 ms par image). S'applique tout de suite ; enregistré.",
     .bloom = "Halo lumineux (bloom)",
     .bloomHelp = "La lueur autour du ciel et des endroits lumineux, comme sur Wii U.\n"
         "Coûte un peu de temps GPU.",
@@ -973,13 +975,14 @@ const MenuTexts kMenuFrench = {
     .devShow = "Afficher les options développeur",
     .devShowHelp = "Affiche ci-dessous les tests et diagnostics (serveur de débogage, interrupteurs A/B, captures). "
         "Désactivé par défaut.\n"
-        "Un serveur de débogage déjà lancé continue de tourner, que la case soit cochée ou non.",
+        "La liste s'ouvre et se ferme tout de suite. Un serveur de débogage déjà lancé continue de tourner, que la\n"
+        "case soit cochée ou non.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Mises à jour",
     .updateCheck = "Rechercher les mises à jour au démarrage",
     .updateCheckHelp = "Au démarrage, demande à GitHub si une nouvelle version de SwitchWakerHD est sortie et l'indique "
         "quelques secondes (il faut Internet ; le jeu n'attend jamais). Rien n'est téléchargé : la mise à "
-        "jour se fait avec l'installateur.",
+        "jour se fait avec l'installateur. S'applique tout de suite.",
     .updateNotice = "SwitchWakerHD %s est sortie (vous avez la %s) : lancez l'installateur et choisissez Update ; vos sauvegardes "
         "sont conservées.",
     .updateNewer = "La %s est sortie (vous avez la %s). Lancez l'installateur et choisissez Update (ou compilez-la et copiez "
@@ -1053,7 +1056,7 @@ const MenuTexts kMenuGerman = {
         "Ausguck); die echten Schatten bleiben. Standard: an.",
     .fxaa = "Kantenglättung (FXAA)",
     .fxaaHelp = "Weichere Kanten in der 3D-Welt; die Anzeige bleibt scharf.\n"
-        "Kostet etwas GPU-Zeit (etwa 2 ms pro Bild).",
+        "Kostet etwas GPU-Zeit (etwa 2 ms pro Bild). Wirkt sofort; gespeichert.",
     .bloom = "Leuchten (Bloom)",
     .bloomHelp = "Das Leuchten um den Himmel und helle Orte, wie auf der Wii U.\n"
         "Kostet etwas GPU-Zeit.",
@@ -1144,13 +1147,14 @@ const MenuTexts kMenuGerman = {
     .devWarn = "Tests und Diagnosen für Entwickler. Nichts hier wird zum Spielen gebraucht.",
     .devShow = "Entwickleroptionen anzeigen",
     .devShowHelp = "Zeigt unten die Tests und Diagnosen (Debug-Server, A/B-Schalter, Aufnahmen). Standardmäßig aus.\n"
-        "Ein bereits laufender Debug-Server läuft weiter, ob dies angehakt ist oder nicht.",
+        "Die Liste öffnet und schließt sofort. Ein bereits laufender Debug-Server läuft weiter, ob dies angehakt\n"
+        "ist oder nicht.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Updates",
     .updateCheck = "Beim Start nach Updates suchen",
     .updateCheckHelp = "Fragt beim Start bei GitHub nach, ob eine neue SwitchWakerHD-Version erschienen ist, und zeigt es "
         "ein paar Sekunden an (braucht Internet; das Spiel wartet nie). Es wird nichts heruntergeladen: "
-        "Aktualisiert wird mit dem Installer.",
+        "Aktualisiert wird mit dem Installer. Wirkt sofort.",
     .updateNotice = "SwitchWakerHD %s ist erschienen (du hast %s): starte den Installer und wähle Update; deine Spielstände "
         "bleiben.",
     .updateNewer = "%s ist erschienen (du hast %s). Starte den Installer und wähle Update (oder baue sie und kopiere wwhd.nro, "
@@ -1225,7 +1229,7 @@ const MenuTexts kMenuItalian = {
         "vedetta); le ombre vere restano. Predefinito: attivata.",
     .fxaa = "Smussatura dei bordi (FXAA)",
     .fxaaHelp = "Bordi più morbidi nel mondo 3D; l'interfaccia resta nitida.\n"
-        "Costa un po' di tempo di GPU (circa 2 ms per fotogramma).",
+        "Costa un po' di tempo di GPU (circa 2 ms per fotogramma). Ha effetto subito; salvato.",
     .bloom = "Bagliore (bloom)",
     .bloomHelp = "Il bagliore intorno al cielo e ai luoghi luminosi, come su Wii U.\n"
         "Costa un po' di tempo di GPU.",
@@ -1316,12 +1320,13 @@ const MenuTexts kMenuItalian = {
     .devShow = "Mostra le opzioni sviluppatore",
     .devShowHelp = "Mostra qui sotto test e diagnostica (server di debug, interruttori A/B, catture). Disattivato per "
         "impostazione predefinita.\n"
-        "Un server di debug già avviato continua a funzionare, che la casella sia spuntata o no.",
+        "L'elenco si apre e si chiude subito. Un server di debug già avviato continua a funzionare, che la casella\n"
+        "sia spuntata o no.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Aggiornamenti",
     .updateCheck = "Cerca aggiornamenti all'avvio",
     .updateCheckHelp = "All'avvio chiede a GitHub se è uscita una nuova versione di SwitchWakerHD e lo segnala per qualche "
-        "secondo (serve Internet; il gioco non aspetta mai). Non scarica nulla: si aggiorna con l'installer.",
+        "secondo (serve Internet; il gioco non aspetta mai). Non scarica nulla: si aggiorna con l'installer. Ha effetto subito.",
     .updateNotice = "È uscito SwitchWakerHD %s (hai la %s): apri l'installer e scegli Update; i salvataggi restano.",
     .updateNewer = "È uscita la %s (hai la %s). Apri l'installer e scegli Update (o compilala e copia wwhd.nro, INSTALL.md "
         "\"Updating\"): salvataggi, impostazioni e grafica compilata restano.",
@@ -1390,7 +1395,7 @@ const MenuTexts kMenuPortuguese = {
         "Padrão: ativada.",
     .fxaa = "Suavização de bordas (FXAA)",
     .fxaaHelp = "Bordas mais suaves no mundo 3D; o HUD continua nítido.\n"
-        "Custa um pouco de tempo de GPU (cerca de 2 ms por quadro).",
+        "Custa um pouco de tempo de GPU (cerca de 2 ms por quadro). Vale na hora; salvo.",
     .bloom = "Brilho (bloom)",
     .bloomHelp = "O brilho em volta do céu e dos lugares claros, como no Wii U.\n"
         "Custa um pouco de tempo de GPU.",
@@ -1483,13 +1488,14 @@ const MenuTexts kMenuPortuguese = {
     .devShow = "Mostrar opções de desenvolvedor",
     .devShowHelp = "Mostra os testes e diagnósticos abaixo (servidor de depuração, chaves A/B, capturas). Desativado por "
         "padrão.\n"
-        "Um servidor de depuração que já esteja rodando continua rodando, marcado ou não.",
+        "A lista abre e fecha na hora. Um servidor de depuração que já esteja rodando continua rodando, marcado ou\n"
+        "não.",
     // Dev tab > Updates (update_notice_switch.h)
     .updateHeading = "Atualizações",
     .updateCheck = "Procurar atualizações ao iniciar",
     .updateCheckHelp = "Ao iniciar, pergunta ao GitHub se saiu uma versão nova do SwitchWakerHD e avisa por alguns "
         "segundos (precisa de internet; nunca atrasa o jogo). Nada é baixado: a atualização é feita com o "
-        "instalador.",
+        "instalador. Vale na hora.",
     .updateNotice = "Saiu o SwitchWakerHD %s (você tem a %s): abra o instalador e escolha Atualizar; seus salvamentos ficam.",
     .updateNewer = "Saiu a %s (você tem a %s). Abra o instalador e escolha Atualizar (ou compile e copie o wwhd.nro, INSTALL.md, "
         "\"Updating\"): seus salvamentos, configurações e gráficos compilados ficam.",

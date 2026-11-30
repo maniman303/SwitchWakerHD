@@ -552,6 +552,16 @@ def main():
         shutil.rmtree(gdst, ignore_errors=True)
         for part in ("code", "content", "meta"):
             shutil.copytree(os.path.join(game, part), os.path.join(gdst, part))
+    # The runtime draws meta/bootTvTex.tga behind the start-up shader bar. The whole game folder above has it,
+    # but keep the copy explicit: an older/incomplete game folder on the SD may not, and the boot picture is
+    # never required for the game itself.
+    boot_src = os.path.join(game, "meta", "bootTvTex.tga")
+    boot_dst = os.path.join(gdst, "meta", "bootTvTex.tga")
+    if os.path.isfile(boot_src) and not os.path.isfile(boot_dst):
+        os.makedirs(os.path.dirname(boot_dst), exist_ok=True)
+        shutil.copyfile(boot_src, boot_dst)
+    elif not os.path.isfile(boot_dst):
+        print("  warning: no meta/bootTvTex.tga in the game files: the start-up bar has no boot picture", flush=True)
     # the forwarder (optional, it never stops the install): with the pinned toolchain too when the game used it
     if (native or pinned) and not args.no_forwarder:
         forwarder(args, out, args.icon or game, pinned)

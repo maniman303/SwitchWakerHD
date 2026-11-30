@@ -1482,4 +1482,22 @@ tools/switch/perf_test.py toggle --nro build/switch-dk/wwhd.nro \
 Read the verdict, render-thread busy, `us per draw`, and `[gx2] draw runs` / `[dk] draw runs`. A gain
 only in the second A/B is replay; a loss in the hold-only window means the hold overhead is real.
 
+### Console A/B (outset_grass, ~6 900 draws, 22:32-22:48)
+
+| window | render thread | main thread | fps |
+|---|---|---|---|
+| runs off | 25.14 ms | 15.19 ms | 30.00 |
+| O1 | 24.92 ms | 15.27 ms | 30.00 |
+| hold-only (runs on, replay off) | 28.31 ms | 15.30 ms | 30.00 |
+| replay (runs on, replay on) | 24.95 ms | 15.27 ms | 30.00 |
+
+The replay itself is a solid **-3.36 ms/frame** against hold-only, but the first A/B showed only
+-0.21 ms net: holding the run cost +3.17 ms. The per-join `can_hold` re-check scanned all 16 blocks with
+a snapshot binary search at every piece; a run never crosses a display-list call, so that scan only
+needs to happen at run start. It is replaced by one `submitted_uniforms_id()` compare per join, and
+`set_vs_block_addrs` now writes only the changed block words. Eden after the change: hold-only is level
+with runs off (4.8-4.9 us/draw) and replay is 4.1-4.2 us/draw. The console A/B above is the pre-change
+build; rerun it with the rebuilt NRO to confirm the net.
+
+
 

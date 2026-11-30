@@ -58,8 +58,10 @@ inline void vs_block_addrs(uint32* out) {
 // then draws each piece, and the restore after the run, with the same addresses)
 inline void set_vs_block_addrs(const uint32* addrs) {
     for (uint32 i = 0; i < 16; ++i) {
-        g_regs[kVsBlocks + i * 7] = addrs[i];
-        forward::note(kVsBlocks + i * 7, &g_regs[kVsBlocks + i * 7], 1);
+        const uint32 reg = kVsBlocks + i * 7;
+        if (g_regs[reg] == addrs[i]) continue;
+        g_regs[reg] = addrs[i];
+        forward::note(reg, &g_regs[reg], 1);
     }
 }
 inline uint32 draw_instances(Op op, const uint32* p) { return op == OP_DRAW ? p[3] : p[5]; }
@@ -80,6 +82,7 @@ struct Held {
     Op op = OP_NOP;
     uint32 n = 0;
     uint32 args[6] = {};
+    uint64 snapshot = 0;  // the submitted-uniforms id the run began in (a run never crosses a display-list call)
     draw_batch::Batch batch;
 };
 inline Held g_held;
@@ -172,9 +175,10 @@ inline bool held_join_or_flush(Op op, const uint32* p, uint32 n) {
     if (!g_held.on) return false;
     draw_batch::Batch& b = g_held.batch;
     if (op == g_held.op && n == g_held.n && !memcmp(p, g_held.args, n * 4) && b.count < draw_batch::kMaxPieces) {
-        // The renderer's hold condition can change between pieces (deko3d: a block not pinned by the submitted
-        // display-list snapshot). A draw it refuses is not joined; the run ends before it.
-        if (draw_batch::can_hold() && !draw_batch::can_hold()(g_regs)) {
+        // A display-list call flushes every run, so the submitted-uniform snapshot cannot change inside one. The
+        // blocks were checked at run start; only the id is compared here (the per-block scan was thousands of
+        // binary searches a frame and cost more than the replay saved).
+        if (gx2::submitted_uniforms_id() != g_held.snapshot) {
             held_flush();
             return false;
         }
@@ -198,6 +202,7 @@ inline bool held_take(Op op, const uint32* p, uint32 n) {
         g_held.on = true;
         g_held.op = op;
         g_held.n = n;
+        g_held.snapshot = gx2::submitted_uniforms_id();
         memcpy(g_held.args, p, n * 4);
         g_held.batch.count = 1;
         g_held.batch.blocks = 0;

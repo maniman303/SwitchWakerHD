@@ -52,7 +52,7 @@ float dynamic_res_scale();  // the internal resolution dynamic resolution has ch
 // any thread: the internal resolution (the most dynamic resolution may use) and whether dynamic resolution
 // may lower it, from the next frame on (the handheld / docked profiles, platform/settings_switch.h)
 void set_resolution_profile(float scale, bool dynamic);
-// per-draw optimizations the Switch tab turns on and off for A/B tests (not saved; settings.ini's [dev] section sets them at start):
+// per-draw optimizations the Dev tab turns on and off for A/B tests (not saved; settings.ini's [dev] section sets them at start):
 // fixed state skipped while unchanged (WWHD_DK_FIXED_SKIP); round 40: depth-only draws without their pixel
 // shader (WWHD_DK_DEPTH_ONLY), texture lookups at shared addresses cached (WWHD_DK_TEX_SHARED_CACHE), vertex
 // layouts kept per vertex shader (WWHD_DK_VTX_LAYOUT_CACHE), a submit every 1024 draws instead of 256
@@ -66,13 +66,17 @@ enum DrawOpt : int {
     kOptRegGens,  // round 41: targets, fixed state and viewport skipped while their registers are unchanged
     kOptSkipTv,   // the TV picture not drawn while the window shows the GamePad's (Off-TV Play; WWHD_DK_SKIP_TV)
     // the draw-memo round (gfx/deko dk_draw.h): the target memo by state words and its same-frame skip
-    // (WWHD_DK_TARGET_MEMO2), the fixed state in three memos (WWHD_DK_FIXED_MEMO), vertex states by layout identity
-    // (WWHD_DK_VTX_IDENTITY)
-    kOptTargetMemo2, kOptFixedMemo, kOptVtxIdentity,
+    // (WWHD_DK_TARGET_MEMO2)
+    kOptTargetMemo2,
     kOptAsyncCopy,  // (issue #145) the draws' vertex copies on a copy thread (WWHD_DK_ASYNC_COPY; on with core 3)
     // same-state draw runs (gfx/deko/batch_dk.h; off by default): hold consecutive draws that differ only in their
     // vertex-shader matrix blocks, and replay them with only those blocks changed (docs/grass-batching-o1-replay-plan.md)
     kOptDrawRuns, kOptDrawReplay,
+    // the title screen round: little-endian index lists uploaded as written (WWHD_DK_INDEX_DIRECT), a front cache for
+    // program pairs that alternate within a frame (WWHD_DK_RECENT_SHADERS), and the ufBlock's inputs memoized per
+    // shader (WWHD_DK_UBO_INPUT_MEMO); the flicker fix that initializes a reused color target before its first draw
+    // (WWHD_DK_CLEAR_NEW_TARGETS)
+    kOptIndexDirect, kOptRecentShaders, kOptUboInputMemo, kOptClearNewTargets,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

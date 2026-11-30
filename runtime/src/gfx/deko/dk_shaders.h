@@ -104,6 +104,9 @@ struct alignas(64) Shader {
 // the hot fields' cache lines and the per-shader caches they point to, toward the cache (draw.cpp, WWHD_DK_PREFETCH)
 void prefetch_shader(const Shader* sh);
 void prefetch_shader_caches(const Shader* sh);
+// the title screen round: a shader's packed ufBlock is rebuilt only when its submitted block inputs changed
+// (WWHD_DK_UBO_INPUT_MEMO; the Dev tab's "Memoize uniform-block inputs")
+extern std::atomic<bool> g_uboInputMemo;
 
 // ---- lookup (as gfx/gl/shaders.h)
 // frame: program bytes are rehashed once per frame

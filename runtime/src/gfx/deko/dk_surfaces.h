@@ -150,6 +150,10 @@ struct Surface {
     bool evicted = false;
     uint64_t drawFrame = ~0ull;  // the last frame a draw rendered to it, and how many draws did
     uint32_t frameDraws = 0;
+    // the last frame a draw into it was dropped by the renderer itself after its targets were known (a shader still
+    // translating, the stream full): the surface keeps the earlier frame's picture where the console's draw would
+    // have run. A mip chain builds its level by halving the level below instead of showing that (mip_chain).
+    uint64_t skippedDrawFrame = ~0ull;
     // the GamePad picture (gamepad_only, dk_draw.h), as gfx/gl's
     uint64_t drcScanFrame = ~0ull, tvScanFrame = ~0ull, readFrame = ~0ull;
     bool gamepadSource = false;
@@ -277,7 +281,9 @@ Surface* volume_source(Surface* s, const uint32_t* texWords);
 // Only the levels the sampler's LOD clamp lets it read are brought up to date. Nothing is ever written into the
 // game's own surfaces here (a level's picture is the pass's own output, and on the Wii U the levels are one
 // image's mips): a level whose source was not written since its image was made (Surface::imageWritten) keeps its
-// zeroed or older content and is retried at the next lookup.
+// zeroed or older content and is retried at the next lookup. A level whose draw the renderer itself dropped in this
+// frame (Surface::skippedDrawFrame: a shader still translating, the stream full) is halved from the level below
+// instead, so a pending pass shows a blur of this frame and not an earlier frame's picture.
 // A draw that renders into one of the levels its sampler can read gets s itself, as before the chains: the game's
 // depth reduction renders level 1 of F40E8000 sampling that texture with the LOD clamped to 1, which the one-level
 // target answers with level 0; read from the chain, level 1 would be made from itself and keep old depths (shadows
