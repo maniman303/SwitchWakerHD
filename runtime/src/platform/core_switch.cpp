@@ -15,6 +15,7 @@
 #include "../runtime.h"
 #include "../mods/guest_builtin.h"  // (this fork) guest mods built into the NRO: their guest memory
 #include "debug_server.h"
+#include "guest_memory_ranges.h"
 #include "host.h"
 
 // The log is a file on the SD card: a write can take milliseconds, and the thread that logs (render,
@@ -139,16 +140,7 @@ extern "C" int __wrap_thrd_create(void* thread, int (*fn)(void*), void* arg) {
 // desktop builds can touch (all of it is mapped there) except the large gaps is backed. Eden rejects the
 // code-memory SVC: there the same ranges use ordinary mappings in a general ASLR window instead.
 namespace {
-struct GuestRange { uint32_t start, size; };
 bool g_emulatedGuestMemory = false;
-constexpr GuestRange kGuestRanges[] = {
-    {0x00010000, 0x04000000 - 0x00010000},  // low memory and .text / .rodata of cking.rpx
-    {mem::kMem2Start, mem::kMem2End - mem::kMem2Start},
-    {mem::kRuntimeStart, mem::kRuntimeEnd - mem::kRuntimeStart},
-    {0xC0000000, 0x02100000},          // import slots, data imports, host function addresses
-    {mem::kFgBucket, mem::kFgBucketSize},
-    {mem::kMem1, mem::kMem1Size},
-};
 }  // namespace
 void core_switch::init_memory() {
     if (!envIsSyscallHinted(0x77) || !envIsSyscallHinted(0x73))
@@ -166,12 +158,12 @@ void core_switch::init_memory() {
     uint64_t total = 0;
     bool codeMemory = true;  // hardware path; Eden currently rejects svcMapProcessCodeMemory's process handle
     // the guest memory of the guest mods built into the NRO (mods/guest_builtin.h), when it has any
-    GuestRange ranges[std::size(kGuestRanges) + 1];
+    guest_memory::Range ranges[std::size(guest_memory::kRanges) + 1];
     size_t n = 0;
-    for (const auto& r : kGuestRanges) ranges[n++] = r;
+    for (const auto& r : guest_memory::kRanges) ranges[n++] = r;
     if (const guestbuiltin::Region mods = guestbuiltin::memory(); mods.size) ranges[n++] = {mods.start, mods.size};
     for (size_t i = 0; i < n; i++) {
-        const GuestRange& r = ranges[i];
+        const guest_memory::Range& r = ranges[i];
         uint8_t* dst = (uint8_t*)window + r.start;
         void* backing = aligned_alloc(0x1000, r.size);
         if (!backing)

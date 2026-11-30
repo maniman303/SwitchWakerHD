@@ -233,7 +233,7 @@ std::string current() {
 
 void service() {
     static uint32_t gen = 0;
-    static uint64_t loads = ~0ull;
+    static uint64_t loads = 0;  // both load markers are zero before the first save-state load
     static int frame = 0, lastScan = -100000;
     static int current = -2;   // -2 not known, -1 the game's Link, -3 a model that isn't installed, else g_set->models' index
     static std::string extra;  // a model a save state brought that no file has (to take it out again)
@@ -242,7 +242,7 @@ void service() {
     frame++;
     // a save state brought a model in (the area's note): known only while a set is made
     const uint64_t lc = ss::last_load_frame() ^ (ss::last_arrival_frame() << 32);
-    const bool loaded = lc != loads;
+    const bool loaded = lc != 0 && lc != loads;  // no state at startup: do not probe the model area
     if (loaded && !g_set && !g_any.load(std::memory_order_relaxed)) {
         loads = lc;
         const std::string n = noted(kGuest);

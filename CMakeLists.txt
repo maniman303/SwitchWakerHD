@@ -555,6 +555,17 @@ target_include_directories(gcmodel_test PRIVATE runtime/src runtime/tools)
 target_link_libraries(gcmodel_test PRIVATE wwhd_gcmodel)
 target_compile_options(gcmodel_test PRIVATE -UNDEBUG "SHELL:-include \"${CEMU_DIR}/cemu_shim.h\"")
 add_test(NAME gcmodel COMMAND gcmodel_test)
+
+# Switch guest-memory ranges and the no-model startup path (the desktop maps the gaps the Switch does not).
+add_executable(guest_memory_ranges_test runtime/tools/guest_memory_ranges_test.cpp)
+target_include_directories(guest_memory_ranges_test PRIVATE runtime/include runtime/src)
+add_test(NAME guest_memory_ranges COMMAND guest_memory_ranges_test)
+add_executable(player_models_service_test runtime/tools/player_models_service_test.cpp runtime/src/mods/player_models.cpp)
+target_include_directories(player_models_service_test PRIVATE runtime/include runtime/src runtime/tools)
+target_compile_options(player_models_service_test PRIVATE -UNDEBUG)
+target_link_libraries(player_models_service_test PRIVATE Threads::Threads)
+add_test(NAME player_models_service COMMAND player_models_service_test)
+
 add_executable(gcmodel_tool runtime/tools/gcmodel_tool.cpp)
 target_include_directories(gcmodel_tool PRIVATE runtime/src runtime/tools)
 target_link_libraries(gcmodel_tool PRIVATE wwhd_gcmodel)
