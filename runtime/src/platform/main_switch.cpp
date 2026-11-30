@@ -292,8 +292,7 @@ void apply_migrated_mods() {
 
 // first thing in main(): working folder, session log, debug server, boot lines, saved settings
 void main_switch::start() {
-    render::register_deko3d();  // the renderer (gfx/renderer_ext.h), before render::choose()
-    overlay_switch::register_ext();  // the menu's Switch parts (overlay/extensions.h), before its first frame
+    main_switch::install_crash_handler();  // before Sphaira/core probing or renderer registration can abort
     // everything lives in sdmc:/switch/wwhd: game/ (extracted dump), save/, shader cache, logs/
     mkdir(host::config_dir().c_str(), 0777);
     chdir(host::config_dir().c_str());
@@ -311,6 +310,9 @@ void main_switch::start() {
     // which round of docs/switch-port.md this runtime is (to tell builds apart in the logs)
     LOG("[boot] recompiled code: %s; runtime: round 48 (upstream v0.2.11 sync: European game support; round 47 = vertex shaders with an input no fetch attribute fills translated with the GPU's multiplication: the post office letters; round 46 = upstream v0.2.8 sync, portable save states, rumble; round 45 = fast detiling, translation records, register writes merged in display lists, 2-way shader combinations; round 44 = round 43's helper-thread copies and render priority removed; register writes dispatched directly; round 42 = shader hot data packed and prefetched, one register-class pass; round 41 = context loads copy only written registers, targets/fixed state/viewport skipped by register generations, submit every 1024 draws, per-core load line; round 40 = deko3d: depth-only draws without their pixel shader, shared-surface texture lookups cached, vertex layouts kept, profiler off; round 39 = session log only in logs/, the newest 10 kept; round 38 = deko3d only: the OpenGL renderer removed; round 37 = CPU clock in the system table's steps, default 1224 MHz; settings menu on a Minus press; round 36 = shader budget: new shaders over frames, their draws skipped; round 35 = texture uploads from client memory again; round 34 = no framebuffer status query; round 33 = Warp tab; round 32 = queued texture uploads, texture error check after the GL thread finish; round 31 = CPU 1785 / GPU 614 options; round 30 = settings overlay on Minus; round 29 = official GPU profile 460.8 MHz handheld; round 28 = round 27 with the near-plane clip distance off, searchlight probe frames after a capture, per-draw trace in captures)",
         g_recomp_variant);
+    log_flush();  // a renderer registration failure still leaves the session/boot lines on disk
+    render::register_deko3d();  // the renderer (gfx/renderer_ext.h), before render::choose()
+    overlay_switch::register_ext();  // the menu's Switch parts (overlay/extensions.h), before its first frame
     early_settings::log_messages();  // settings.ini's [dev] section, env.txt converted
     host::place_thread(0);
     LOG("[boot] code at %p (for crash reports)", (void*)host::executable_base());
