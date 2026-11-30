@@ -285,6 +285,7 @@ void stop_rumble() {
 bool has_rumble() { return true; }
 
 void init() {
+    input_map::load_startup();  // restore stick tuning and bindings saved by the in-game Controls page
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     hidInitializeTouchScreen();  // the GamePad's touch screen while its picture is shown (gfxsw::gamepad_view)
     LOG("[input] Switch controller acts as %s", g_pro.load() ? "Pro Controller" : "GamePad");
@@ -385,14 +386,18 @@ void update() {
         axis(-s.ly, kPadLSUp, kPadLSDown);  // stick up is +y on the Switch
         axis(s.rx, kPadRSLeft, kPadRSRight);
         axis(-s.ry, kPadRSUp, kPadRSDown);
-        // the virtual inputs (Jump anywhere, the moon jump: input::kVirt*) on their inputs of the mapping, L by
-        // default (Mapping::defaults), as the desktop hosts' controller_state gives them. The mods read only these
-        // bits since the upstream sync (daf1a05), never the game's L; without them neither ever started on the
-        // console (issue #141)
+        // Adopt the mapped stick axes (including the configured dead zone/range and custom stick bindings)
+        // and virtual inputs, but keep the Switch button routing above: in particular its Minus long-press
+        // suppression and pulse. v stays raw for the overlay; injected sticks replaced the raw axes before it.
         static Mapping map = current();
         static uint32_t gen = generation();
         if (const uint32_t g = generation(); g != gen) map = current(), gen = g;
-        s.virt = controller_state(map, v).virt;
+        const input::PadState mapped = controller_state(map, v);
+        s.lx = mapped.lx;
+        s.ly = mapped.ly;
+        s.rx = mapped.rx;
+        s.ry = mapped.ry;
+        s.virt = mapped.virt;
     }
     // the console's touch screen (1280x720 panel) is the GamePad's while the window shows the GamePad picture
     if (gfxsw::gamepad_view()) {

@@ -264,6 +264,14 @@ def compat_hook_files(directory=None):
     return files + ([extra] if os.path.exists(extra) else [])
 
 
+def normal_only_hook_files(directory=None):
+    """Instruction/function hooks for the normal Switch/players recompile only (WWHD_RECOMP_SWITCH_SKIP).
+    The decomp build has its own source-level implementations (and True 60 carry), and desktop generated code
+    does not need these sites, so they must not keep decompiled functions recompiled or add desktop overhead."""
+    d = directory or HERE
+    return sorted(glob.glob(os.path.join(glob.escape(d), "normal_only_hooks_*.txt")))
+
+
 def decomp_only_hook_files(directory=None):
     """Hooks for the decomp build only (recomp.py --decomp-hooks, tools/decomp_build/gen.py): runtime
     replacements of game modules the decompilation leaves out, e.g. the scalable font

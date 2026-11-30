@@ -1,0 +1,3 @@
+# Normal Switch/players recompile only (WWHD_RECOMP_SWITCH_SKIP, without --decomp-hooks).
+# The decomp/True 60 manual camera already carries fractions inside its frame and must keep its own path.
+@02510E24  # manualCamera: both final angle products exist, before either fctiwz (V is already range-clamped)

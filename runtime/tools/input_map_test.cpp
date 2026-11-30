@@ -1025,6 +1025,18 @@ static void test_stick_range() {
     float w[kPadCount] = {};
     w[kPadLSRight] = 0.6f;
     CHECK(near(controller_state(d, w).lx, 0.75f));
+    // controller_state resolves a private copy: the Switch host can keep publishing these raw values
+    // to the overlay while giving the game this mapped/filtered result.
+    float raw[kPadCount] = {};
+    raw[kPadLSRight] = 0.6f;
+    const auto mapped = controller_state(d, raw);
+    CHECK(near(mapped.lx, 0.75f));
+    for (int p = 0; p < kPadCount; ++p) CHECK(raw[p] == (p == kPadLSRight ? 0.6f : 0.0f));
+    // A custom stick-direction binding reaches the same mapped result as a physical stick.
+    d.pad[kLDown] = kPadDDown;
+    raw[kPadLSRight] = 0.0f;
+    raw[kPadDDown] = 1.0f;
+    CHECK(controller_state(d, raw).ly == -1.0f);
     w[kPadLSRight] = 0.15f;  // inside the dead zone stays exactly neutral
     CHECK(controller_state(d, w).lx == 0);
     // out-of-range values in the struct are clamped when applied

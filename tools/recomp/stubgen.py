@@ -27,13 +27,16 @@ def hook_lists(decomp=False):
     if decomp:  # the decomp build's own runtime replacements, as recomp.py --decomp-hooks reads them
         files += sorted(glob.glob(os.path.join(glob.escape(here), "decomp_only_hooks_*.txt")))
         files.append(os.path.join(here, "decomp_hostrt_hooks.txt"))  # the guest runtime's host replacements
+    elif os.environ.get("WWHD_RECOMP_SWITCH_SKIP"):
+        files += sorted(glob.glob(os.path.join(glob.escape(here), "normal_only_hooks_*.txt")))
     for hp in files:
-        for line in open(hp):
-            line = line.split("#")[0].strip()
-            if line.startswith("@"):
-                sites.add(int(line[1:], 16))
-            elif line:
-                hooks.add(int(line, 16))
+        with open(hp, encoding="utf-8") as f:
+            for line in f:
+                line = line.split("#")[0].strip()
+                if line.startswith("@"):
+                    sites.add(int(line[1:], 16))
+                elif line:
+                    hooks.add(int(line, 16))
     return hooks, sites
 
 

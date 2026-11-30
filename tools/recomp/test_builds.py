@@ -8,9 +8,11 @@ real binaries).
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import builds  # noqa: E402
+import stubgen  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -231,6 +233,23 @@ class Hooks(unittest.TestCase):
         self.assertIn(("hooks_language.txt", "USA"), skipped)
         self.assertFalse(any(where.startswith("hooks_language.txt") for _, _, _, where in entries))
 
+    def test_normal_only_hooks_stay_out_of_the_decomp_list(self):
+        """normal_only_hooks_*.txt are read only by the normal Switch/players recompile. A site that corrects
+        30 Hz truncation must not keep the decompiled True 60 function recompiled or affect desktop code."""
+        normal = builds.hook_files()
+        normal_only = builds.normal_only_hook_files()
+        self.assertIn("normal_only_hooks_camera.txt", [os.path.basename(p) for p in normal_only])
+        self.assertFalse(set(normal) & set(normal_only))
+        self.assertFalse(set(builds.decomp_only_hook_files()) & set(normal_only))
+        entries, skipped = builds.read_hooks(normal + normal_only, builds.canonical_build())
+        self.assertEqual(skipped, [])
+        sites = {canon for site, canon, _, where in entries if site and where.startswith("normal_only_hooks_camera.txt")}
+        self.assertEqual(sites, {0x02510E24})
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(stubgen.hook_lists()[1] & sites)
+        with patch.dict(os.environ, {"WWHD_RECOMP_SWITCH_SKIP": "1"}, clear=True):
+            self.assertTrue(stubgen.hook_lists()[1] & sites)
+
     def test_decomp_only_hooks_stay_out_of_the_normal_list(self):
         """decomp_only_hooks_*.txt (the scalable font stand-in) apply to every build, but only the decomp
         build reads them (recomp.py --decomp-hooks): the normal build runs the game's own code."""
@@ -253,7 +272,7 @@ class Hooks(unittest.TestCase):
         one exact instruction, so its function must be the same code in that build. A new hook that
         breaks this for a build fails here, without needing the game."""
         for build in builds.all_builds():
-            entries, _ = builds.read_hooks(builds.hook_files(), build)
+            entries, _ = builds.read_hooks(builds.hook_files() + builds.normal_only_hook_files(), build)
             for site, canon, addr, where in entries:
                 if site:
                     self.assertFalse(build.body_differs(canon),

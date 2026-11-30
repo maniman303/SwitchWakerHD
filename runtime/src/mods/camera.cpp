@@ -78,6 +78,11 @@
 //
 // Logic only runs on logic passes: the sites run inside the camera's execute, and the camera's
 // manual and subject modes run at 30 Hz with frame interpolation, so the per-step amounts above hold in all modes; interpolation blends the drawn camera.
+//
+// Normal Switch 30 Hz manual camera: the final V/U targets and the V/U view easing both truncate a
+// fractional s16 step towards zero. camera_angle.h carries the discarded fraction to the next logic
+// step at @02510E24 and the existing easing sites, so slow stick motion advances smoothly without
+// replacing the game's response curve. The decomp/True 60 path keeps its own frame carry.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -90,6 +95,7 @@
 
 #include "../camera_invert.h"
 #include "aim_stick.h"
+#include "camera_angle.h"
 #include "camera_mouse.h"
 #include "camera_swipe.h"
 #include "mouse_wheel.h"
@@ -158,6 +164,19 @@ bool g_subject_own_angle = false;  // subjectCamera computes the subject angle i
 bool g_in_subject_camera = false;  // inside dCamera_c::subjectCamera (its CalcSubjectAngle call is the camera's, not Link's)
 float g_frame_dx = 0, g_frame_dy = 0;  // true 60: the 30 Hz frame's mouse-look degrees not yet given to its steps
 uint32_t g_look_used_key = ~0u;        // true 60: the step (wwhd_t60_step_counter) that took its share
+
+#if defined(__SWITCH__) && !WWHD_DECOMP
+// Normal 30 Hz manual camera only. The decomp/True 60 path has its own within-frame carry.
+struct ManualAngleCarry {
+    uint32_t cam = ~0u, style = ~0u;
+    uint64_t last_step = ~0ull;
+    double v_min = 0, v_max = 0;
+    bool limits_valid = false;
+    camera_angle::TargetCarry target_v, target_u;
+    camera_angle::EaseCarry ease_v, ease_u;
+};
+ManualAngleCarry g_manual_angle;
+#endif
 
 bool recent(uint64_t s, uint64_t n) { return s != ~0ull && step() <= s + n; }
 // the swing's degrees -> the swipe path's (mouse right = +): the camera's angle grows the other way (measured:
@@ -729,10 +748,34 @@ void manual_pitch_rate(Cpu* c, double per) {
 extern "C" void site_0251053C(Cpu* c) { mods::manual_pitch_rate(c, ldf32(c->r[1] + 0x14)); }
 // V smoothing (cSAngle * f1, f1 = [sp+0x18]) and U smoothing (f1 = [sp+0x1C])
 extern "C" void site_02510EA0(Cpu* c) {
-    if (mouse_step()) c->f[1].ps0 = 1.0;
+    if (mouse_step()) {
+        c->f[1].ps0 = 1.0;
+#if defined(__SWITCH__) && !WWHD_DECOMP
+        g_manual_angle.ease_v.reset();
+#endif
+    }
+#if defined(__SWITCH__) && !WWHD_DECOMP
+    else if (g_manual_angle.cam != ~0u) {
+        const int16_t diff = (int16_t)ld16(c->r[3]);
+        const int16_t view = (int16_t)ld16(g_manual_angle.cam + 0x40);
+        c->f[1].ps0 = c->f[1].ps1 = g_manual_angle.ease_v.factor(diff, c->f[1].ps0, view);
+    }
+#endif
 }
 extern "C" void site_02510EE4(Cpu* c) {
-    if (mouse_step() || direct_camera()) c->f[1].ps0 = 1.0;
+    if (mouse_step() || direct_camera()) {
+        c->f[1].ps0 = 1.0;
+#if defined(__SWITCH__) && !WWHD_DECOMP
+        g_manual_angle.ease_u.reset();
+#endif
+    }
+#if defined(__SWITCH__) && !WWHD_DECOMP
+    else if (g_manual_angle.cam != ~0u) {
+        const int16_t diff = (int16_t)ld16(c->r[3]);
+        const int16_t view = (int16_t)ld16(g_manual_angle.cam + 0x42);
+        c->f[1].ps0 = c->f[1].ps1 = g_manual_angle.ease_u.factor(diff, c->f[1].ps0, view);
+    }
+#endif
 }
 
 // manualCamera's latitude-only limited_range_addition call. f1 is the pitch delta,
@@ -742,6 +785,28 @@ extern "C" void site_02510EE4(Cpu* c) {
 extern "C" void site_02510DEC(Cpu* c) {
     look_pitch_give(c);
     c->f[1].ps0 = camera_invert::manual_pitch_delta(c->f[1].ps0, c->f[2].ps0, c->f[3].ps0);
+#if defined(__SWITCH__) && !WWHD_DECOMP
+    g_manual_angle.v_min = c->f[2].ps0;
+    g_manual_angle.v_max = c->f[3].ps0;
+    g_manual_angle.limits_valid = true;
+#endif
+}
+
+// Final manual targets, immediately before their two fctiwz conversions (normal_only_hooks_camera.txt).
+// Both products exist at @02510E24; V has already passed limited_range_addition, and at an endpoint
+// its discarded excess must not carry. Other normal-build hosts have a no-op site.
+extern "C" void site_02510E24(Cpu* c) {
+#if defined(__SWITCH__) && !WWHD_DECOMP
+    if (g_manual_angle.cam == ~0u) return;
+    const bool clamped = g_manual_angle.limits_valid &&
+        (c->f[8].ps0 == g_manual_angle.v_min || c->f[8].ps0 == g_manual_angle.v_max);
+    c->f[6].ps0 = c->f[6].ps1 = g_manual_angle.target_v.units(
+        c->f[6].ps0, (int16_t)ld16(g_manual_angle.cam + 0x3B0), clamped);
+    c->f[13].ps0 = c->f[13].ps1 = g_manual_angle.target_u.units(
+        c->f[13].ps0, (int16_t)ld16(g_manual_angle.cam + 0x3B2));
+#else
+    (void)c;
+#endif
 }
 
 // ---- Invert camera up/down: right after the camera's CPad_GET_SUBSTICK_POS_Y calls (f1 = stick y)
@@ -855,6 +920,16 @@ extern "C" void hook_0250FDC8(Cpu* c) {
     g_manual_step = step();
     g_manual_style = c->r[4];
     uint32_t cam = c->r[3];
+#if defined(__SWITCH__) && !WWHD_DECOMP
+    const uint64_t now = step();
+    if (g_manual_angle.cam != cam || g_manual_angle.style != c->r[4] || ld32(cam + 0x11C) == 0 ||
+        (g_manual_angle.last_step != ~0ull && (now < g_manual_angle.last_step || now > g_manual_angle.last_step + 1)))
+        g_manual_angle = {};
+    g_manual_angle.cam = cam;
+    g_manual_angle.style = c->r[4];
+    g_manual_angle.last_step = now;
+    g_manual_angle.limits_valid = false;
+#endif
     int16_t before = (int16_t)ld16(cam + 0x42);
     f_0250FDC8_orig(c);
     camera_trace(cam, "manual", before);

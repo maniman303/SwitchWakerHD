@@ -186,6 +186,8 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
             if not os.path.isfile(hostrt):  # (read_hooks skips missing files: a release without it linked nothing)
                 sys.exit("recomp.py --decomp-hooks: %s is missing" % hostrt)
             hook_list += game_builds.decomp_only_hook_files() + [hostrt]
+        elif os.environ.get("WWHD_RECOMP_SWITCH_SKIP"):
+            hook_list += game_builds.normal_only_hook_files()  # normal Switch/players code, never decomp or desktop
         hook_entries, self.skipped_hooks = game_builds.read_hooks(hook_list, self.build)
         hook_entries = self.fork_switch_skip(hook_entries, game_builds.read_hooks)  # (this fork)
         self.canon_of = {}              # this build's address -> canonical address (for symbol names)
@@ -534,7 +536,7 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
                 f.write("\n/* decomp build: listed functions kept as they are (table.c g_recomp_decomp_kept) */\n")
                 for a, _ in self.decomp_kept:
                     f.write("void f_%08X_orig(Cpu* __restrict c);\n" % self.sym(a))
-            f.write("\n/* instruction-level hooks (\"@ADDR\" in hooks.txt), run before the instruction at ADDR */\n")
+            f.write("\n/* instruction-level hooks (\"@ADDR\" in hooks.txt), run after the instruction at ADDR */\n")
             for e in sorted(self.sym(a) for a in self.sites):
                 f.write("void site_%08X(Cpu* c);\n" % e)
             f.write("\n/* imported functions */\n")
