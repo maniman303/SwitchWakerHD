@@ -371,9 +371,22 @@ void tab_picture() {
     }
 }
 
-// Controls: rumble and gyro aiming
+// Controls: stick tuning, rumble and gyro aiming
 void tab_controller() {
     const ui_text::MenuTexts& tx = ui_text::menu();
+    // Switch uses this tab instead of the desktop Controls page. Keep the shared mapping persistence:
+    // input_map::set_current saves controls.json and immediately updates the game's controller filter.
+    heading("Sticks");
+    {
+        input_map::Mapping m = input_map::current();
+        float deadzone = m.deadzone * 100.0f;
+        if (ImGui::SliderFloat(lbl("Stick dead zone", "stick_deadzone").c_str(), &deadzone, 0.0f, 90.0f, "%.0f%%")) {
+            m.deadzone = deadzone / 100.0f;
+            input_map::set_current(m);
+        }
+        help("Default: 15%. Ignores a circular resting-stick area on both sticks; deflection outside it is rescaled.");
+    }
+
     // the controller's motors follow the game's rumble requests (input_switch.cpp update_rumble; saved as
     // "rumble" as on the desktop)
     heading(tx.rumbleHeading);
