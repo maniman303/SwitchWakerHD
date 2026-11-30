@@ -1738,7 +1738,6 @@
   *(.text.f_0218F380 .text.f_0218F380.*)
   *(.text.f_028481F8 .text.f_028481F8.*)
   *(.text.f_02029638 .text.f_02029638.*)
-  *(.text._ZN12frame_pacing10on_presentEPN2dk6detail6CmdBufEm .text._ZN12frame_pacing10on_presentEPN2dk6detail6CmdBufEm.*)
   *(.text.hook_0246BD4C .text.hook_0246BD4C.*)
   *(.text.f_0264B900 .text.f_0264B900.*)
   *(.text.f_0252AE04 .text.f_0252AE04.*)

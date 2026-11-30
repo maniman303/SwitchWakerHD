@@ -14,7 +14,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "dk_shaders.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
-#include "frame_pacing.h"  // (this fork, #23) vblank statistics and pacing modes
+#include "frame_pacing.h"  // (this fork, #23) hardware NWindow swap interval selection
 #include "../../platform/background_shaders_switch.h"  // (this fork) the counter's shader line
 #include "../../platform/thread_sampler.h"  // (this fork) the sampler's hitch mode
 #include "../../platform/saltynx_switch.h"  // (this fork) the overlays' frame rate
@@ -64,6 +64,9 @@ namespace gfxdk {
 Renderer R;
 
 namespace {
+// OS-owned triple buffering. NWindow selects the displayed image and the next renderable image, and
+// dkQueueAcquireImage waits on the compositor's release fences. The extra queued image lets rendering overlap
+// scanout without a renderer-side swap index or software vblank scheduler.
 constexpr uint32_t kSwapImages = 3;
 // the window (swapchain images): 1280x720 handheld, 1920x1080 docked (window_wanted below); the game's picture is
 // scaled into it by the present pass. Render thread only once the device exists.
@@ -227,19 +230,20 @@ void init_swapchain() {
     LOG("[dk] creating the swapchain on the default window");
     log_flush();  // a failed creation aborts (debug_message)
     g_swapchain = dkSwapchainCreate(&m);
-    dkSwapchainSetSwapInterval(g_swapchain, 1);
+    const uint32_t interval = frame_pacing::swap_interval();
+    dkSwapchainSetSwapInterval(g_swapchain, interval);
     u32 nw = 0, nh = 0;
     nwindowGetDimensions(nwindowGetDefault(), &nw, &nh);
-    LOG("[dk] swapchain: %u RGBA8 images of %ux%u on the default window (%ux%u), swap interval 1 until the first present (frame_pacing)", kSwapImages, g_winW,
-        g_winH, nw, nh);
+    LOG("[dk] swapchain: %u RGBA8 images of %ux%u on the default window (%ux%u), hardware vsync swap interval %u",
+        kSwapImages, g_winW, g_winH, nw, nh, interval);
 }
 
 // a new window size (the operation mode changed): the GPU finishes what was submitted (the previous present
 // passes into the old images), the old swapchain releases the window's buffers (nwindowReleaseBuffers), and new
 // images and a new swapchain of the new size take their place (deko3d sets the window's dimensions from them,
-// nwindowSetDimensions). The old images' memory is freed once the GPU is done with this frame. The next present
-// sets the swap interval again (frame_pacing, #23: the game's, 2 at 30 fps); relaxed vsync is gx2_core's own
-// pacing (steady clock, 59.94 Hz), the same in both modes.
+// nwindowSetDimensions). The old images' memory is freed once the GPU is done with this frame. The new chain
+// applies the hardware swap interval immediately (2 at 30 fps, 1 at 60); gx2_core's virtual vsync is separate
+// guest API bookkeeping and does not pace the display.
 void resize_window(uint32_t w, uint32_t h, uint64_t frame) {
     const uint64_t t0 = now_ns();
     const uint32_t ow = g_winW, oh = g_winH;
@@ -254,8 +258,9 @@ void resize_window(uint32_t w, uint32_t h, uint64_t frame) {
     g_winH = h;
     init_swapchain();
     g_windowResizes++;
-    LOG("[dk] frame %llu: window %ux%u -> %ux%u: swapchain recreated in %.1f ms (GPU idle wait %.1f ms), swap interval set again at the next present",
-        (unsigned long long)frame, ow, oh, w, h, double(now_ns() - t0) / 1e6, double(t1 - t0) / 1e6);
+    LOG("[dk] frame %llu: window %ux%u -> %ux%u: swapchain recreated in %.1f ms (GPU idle wait %.1f ms), hardware swap interval %u",
+        (unsigned long long)frame, ow, oh, w, h, double(now_ns() - t0) / 1e6, double(t1 - t0) / 1e6,
+        frame_pacing::swap_interval());
 }
 
 // ---- state for the renderer's own passes
@@ -1108,7 +1113,6 @@ void frame_stats() {
         }
         R.perf = {};  // (swap() takes the hitch base after present)
     }
-    LOG("[dk] pacing: %s", frame_pacing::report().c_str());  // (this fork, #23)
     if (std::string passes = gpuPasses.report(); !passes.empty()) LOG("[dk] GPU passes: %s", passes.c_str());
     if (std::string sync = sync_report(frames); !sync.empty()) LOG("[dk] GPU sync %s", sync.c_str());
     {  // (issue #145) the vertex copies on the copy thread
@@ -1305,16 +1309,14 @@ void present() {
         }
     }
     {
-        // (this fork, #23) the swap interval of the pacing mode (frame_pacing.h): 1, or the game's
-        static DkSwapchain set = nullptr;
-        static uint32_t interval = 1;
+        // NWindow owns vsync. init_swapchain applies this after every recreation; only a live mode change
+        // needs to update it here. No pointer-identity cache: a recreated handle may reuse the same address.
+        static uint32_t interval = 0;
         const uint32_t want = frame_pacing::swap_interval();
-        if (set != g_swapchain || want != interval) {
+        if (want != interval) {
             dkSwapchainSetSwapInterval(g_swapchain, want);
-            if (want != interval) LOG("[dk] frame %llu: swap interval %u", (unsigned long long)frame, want);
-            set = g_swapchain;
+            LOG("[dk] frame %llu: hardware swap interval %u", (unsigned long long)frame, want);
             interval = want;
-            frame_pacing::set_interval(want);
         }
     }
     // (this fork, #49) a frame drawn while draws wait, with shaders still compiling: they are compiled now (all at
@@ -1333,7 +1335,6 @@ void present() {
         S.scanSrc = nullptr;
         if (S.tvSource) S.tvSource->hudFull = false;
         gpuPasses.frame_end();
-        frame_pacing::on_present(R.cmd, frame);
         frame_end();
         check_queue("the submit (frame held)", frame);
         stream_copies_finish();  // (issue #145) the copy thread's bytes before the GPU can read them
@@ -1417,7 +1418,6 @@ void present() {
     // (the window's real size: the UI grows with it, overlay.cpp)
     if (ImDrawData* ui = overlay::frame(float(g_winW), float(g_winH), overlay_renderer_init)) overlay_draw(ui, int(g_winW), int(g_winH));
     gpuPasses.frame_end();
-    frame_pacing::on_present(R.cmd, frame);  // (this fork, #23) the GPU writes the frame number when done
     frame_end();
     const uint64_t t3 = now_ns();
     check_queue("the submit", frame);
@@ -1624,7 +1624,6 @@ void init() {
     poll_operation_mode();
     window_wanted(g_winW, g_winH);  // the first swapchain at the current mode's size
     init_swapchain();
-    frame_pacing::start();  // (this fork, #23)
     // Eden's release deko3d aborts when the start-up bar presents before the first game frame. The
     // ordinary-memory fallback has no progress bar there; hardware keeps the cached start-up bar.
     const bool emulated = core_switch::emulated_guest_memory();

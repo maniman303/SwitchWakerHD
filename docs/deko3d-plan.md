@@ -484,8 +484,10 @@ Ahorro esperado frente a GL: ~320 MiB de programas Mesa y gran parte de los ~140
 
 ## 4. Presentación
 
-- Swapchain de 3 imágenes RGBA8 sobre `nwindowGetDefault()` a 1280×720, intervalo 1; relaxed vsync sigue en
-  `gx2_core.cpp`. Docked 1080p en P4.
+- Swapchain de 3 imágenes RGBA8 sobre `nwindowGetDefault()` a 1280×720. `NWindow` posee la imagen mostrada, las
+  imágenes en cola, la espera de liberación y el vsync; `dkSwapchainSetSwapInterval` llega a `nwindowSetSwapInterval` (intervalo 2
+  a 30 fps, 1 con interpolación/true 60). No hay hilo de vblank, reloj de vsync de pantalla ni índice de swap en
+  el renderizador. El vsync virtual de `gx2_core.cpp` sólo emula las llamadas GX2 del juego. Docked 1080p en P4.
 - **Docked 1080p (carril `p4-docked`; probado en hardware el 2026-10-07: salida 1920x1080 en la TV; con los perfiles por modo, 1.5x = 1080p internos en dock, mediana 29,9 fps).** El host loop lee `appletGetOperationMode`
   (libnx lo actualiza con `AppletMessage_OperationModeChanged`) y registra cada cambio (`[dk] operation mode changed`);
   el siguiente present recrea el swapchain a 1920×1080 docked y 1280×720 handheld (`dkQueueWaitIdle`, destruir el

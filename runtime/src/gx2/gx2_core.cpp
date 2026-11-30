@@ -1749,7 +1749,8 @@ static uint64_t g_swap_count = 0, g_flip_count = 0;
 static bool g_c2_swapped = false;  // drawoff c2: no GX2WaitForVsync since the last swap (game thread)
 #endif
 namespace gx2 { uint64_t flips_presented() { return __atomic_load_n(&g_flip_count, __ATOMIC_RELAXED); } }  // live fps in the title
-static uint32 g_swap_interval = 1;  // as set by the game (frame interpolation halves it)
+static std::atomic<uint32> g_swap_interval{1};  // as set by the game (frame interpolation halves it)
+namespace gx2 { uint32_t swap_interval() { return g_swap_interval.load(std::memory_order_relaxed); } }
 namespace interp { uint32_t effective_swap_interval(uint32_t game); uint64_t logic_steps(); uint32_t vsync_granule_ticks(); uint64_t step_ticks(uint32_t game); bool paced_step_schedule(); int64_t frame_interval_ns(); int mode(); bool dump_pass_take(int want, uint64_t* step); }
 static std::mutex g_flip_mutex;
 static const auto g_vsync_epoch = std::chrono::steady_clock::now();
@@ -1794,7 +1795,7 @@ static std::chrono::steady_clock::time_point tick_time(uint64_t tick) {
 static int64_t g_step_slot = -1;  // g_flip_mutex held
 static bool step_slots() { return interp::paced_step_schedule(); }
 static int64_t step_ns() {  // the frames of a step, one (virtual) vsync each: the game's swap interval, two vsyncs
-    return kVsyncClock.granule_ns(interp::step_ticks(g_swap_interval));
+    return kVsyncClock.granule_ns(interp::step_ticks(g_swap_interval.load(std::memory_order_relaxed)));
 }
 // the first tick at which this flip may execute: `swap interval` vsyncs after the previous flip, and
 // a step's first frame not before its step's slot. (On hardware also the vsync after its swap, which
@@ -1802,7 +1803,8 @@ static int64_t step_ns() {  // the frames of a step, one (virtual) vsync each: t
 // as soon as it is ready: vsync_pacing.h.)
 static uint64_t flip_due(const PendingFlip& f) {
     const uint64_t g = vsync_granule();
-    const uint64_t due = g_last_flip_vsync + interp::effective_swap_interval(g_swap_interval) * g;
+    const uint64_t due =
+        g_last_flip_vsync + interp::effective_swap_interval(g_swap_interval.load(std::memory_order_relaxed)) * g;
     if (!f.step || !step_slots()) return due;
     return vsync_pacing::step_due(kVsyncClock, due, g_step_slot, g_vsync_shift.load(std::memory_order_relaxed), g);
 }
@@ -2535,7 +2537,8 @@ HLE(gx2, GX2SwapScanBuffers) {
             "%.0f GX2 commands per frame executed; per frame: %.0f GX2 calls recorded into display lists, %.0f staged "
             "by the main thread, %.0f register writes merged into the command before (WWHD_GX2_COALESCE), %.0f "
             "hand-overs to the render thread (%.0f woke it)",
-            (unsigned long long)g_swap_count, 300 / s, g_swap_interval, (unsigned long long)(g_late_flips - lastLate),
+            (unsigned long long)g_swap_count, 300 / s, g_swap_interval.load(std::memory_order_relaxed),
+            (unsigned long long)(g_late_flips - lastLate),
             double(commands - lastCommands) / 300.0, double(recorded) / 300.0,
             double(staged) / 300.0, double(merged) / 300.0, double(publishes) / 300.0, double(wakes) / 300.0);
         lastCommands = commands;
@@ -2562,7 +2565,7 @@ HLE(gx2, GX2GetSwapStatus) {
     if (arg(c, 2)) st64(arg(c, 2), timebase::to_guest(g_last_flip_time));
     if (arg(c, 3)) st64(arg(c, 3), timebase::guest_now());
 }
-HLE(gx2, GX2SetSwapInterval) { g_swap_interval = std::max<uint32>(arg(c, 0), 1); }
+HLE(gx2, GX2SetSwapInterval) { g_swap_interval.store(std::max<uint32>(arg(c, 0), 1), std::memory_order_relaxed); }
 HLE(gx2, GX2WaitForVsync) {
 #ifdef WWHD_VK_SMOOTH
     struct VsyncRow {  // (gfx/vulkan/frame_breakdown.h)
@@ -2747,7 +2750,7 @@ void gx2_ss_save(ss::Writer& w) {
         w.bytes(g_contexts[k].data(), g_contexts[k].size() * 4);
     }
     w.u32(active);
-    w.u32(g_swap_interval);
+    w.u32(g_swap_interval.load(std::memory_order_relaxed));
     std::lock_guard<std::mutex> fl(g_flip_mutex);
     w.u64(g_swap_count + g_count_offset);
 }
@@ -2786,7 +2789,7 @@ void gx2_ss_load(ss::Reader& r) {
     g_shader_state_gen++;
     note_full_state_change();
     g_shader_regs_gen++;
-    g_swap_interval = std::max<uint32>(r.u32(), 1);
+    g_swap_interval.store(std::max<uint32>(r.u32(), 1), std::memory_order_relaxed);
     stereo::layoutDrawDepth = 0;
     uint64_t guest_swaps = r.u64();
     {

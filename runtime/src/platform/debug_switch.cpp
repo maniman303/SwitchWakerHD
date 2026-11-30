@@ -235,8 +235,8 @@ debugsrv::Reply blur(const debugsrv::Args& a) {
     return debugsrv::ok(std::string("blur ") + (gfxsw::distance_blur() ? "on" : "off"));
 }
 
-// "pacing [0|1]": frame pacing mode (gfx/deko/frame_pacing.h, #23): 1 swap interval the game's (the default),
-// 0 swap interval 1 (as before); not saved
+// "pacing [0|1]": hardware swap interval mode (gfx/deko/frame_pacing.h, #23): 1 the game's interval (the default),
+// 0 interval 1 (as before); NWindow owns vsync and buffer swapping; not saved
 // "clockrate [1-4]": the game clock's rate as the fast forward mod sets it (timebase::set_clock_rate): the
 // sessions after a fast forward, reproduced without a dialogue
 debugsrv::Reply clockrate(const debugsrv::Args& a) {

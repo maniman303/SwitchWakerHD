@@ -4,6 +4,14 @@ Branch `fix/frame-pacing`. Issue #23 ("Uneven/inconsistent frametime": slight ju
 v0.4.4, OLED handheld). Status: measured and decided handheld (2026-10-12); final build checked handheld, docked and with 60 fps
 interpolation (2026-10-13).
 
+## Current implementation (2026-11-30)
+
+Presentation uses a three-image `NWindow` swapchain. `NWindow` owns the displayed image, queued images, release
+fences and vsync; deko3d only acquires an image, renders it and queues it with a GPU fence. The hardware swap interval is 2 at
+30 fps and 1 with interpolation / true 60, using the interval actually requested by `GX2SetSwapInterval`.
+The software vblank thread, GPU timing report and inferred scanout model described below were removed. The guest's
+virtual vsync in `gx2_core.cpp` remains GX2 API emulation, not display pacing.
+
 ## Cause
 
 Two clocks that nothing ties together:
@@ -17,7 +25,7 @@ The phase between the two drifts through a whole refresh every ~15 s. While the 
 edge, a few ms of variation in frame time move them across it, and frames are shown for 1 and 3 refreshes instead of
 2. That 1/3 alternation is the judder.
 
-## Measurement (kept, `[dk] pacing` in the 5 s stats line)
+## Measurement (historical investigation; removed from the player path)
 
 `gfx/deko/frame_pacing.cpp`: a thread waits on the display's vsync event (`viGetDisplayVsyncEvent`) and reads, at
 each vblank, the number of the last frame whose present pass the GPU has finished (the GPU writes it,
@@ -82,6 +90,7 @@ Same spot (Outset, the pier by Link's house), modes 1 / 0 interleaved twice, 30 
 - 60 fps interpolation (Switch tab > Debug > Frame rate (test), not saved): `[dk] frame N: swap interval 1` at once,
   and `swap interval 2` again back at 30 fps.
 
-## Pending
+## Hardware validation
 
-- Whether the "Internal" vsync event is the TV's vblank when docked (only the statistics depend on it).
+The three-image chain and removal of the software vblank observer compile into `build/switch-dk/wwhd.nro`.
+Console validation is still needed for camera-turn cadence, docked/handheld resize and 60 fps interpolation.

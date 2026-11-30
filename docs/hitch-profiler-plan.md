@@ -5,7 +5,8 @@ Branch `feature/hitch-profiler`. Status: steps 1-2 done, checked on the console 
 ## Why
 
 Frame pacing reports (#23, #102) say "it stutters at a steady 30 fps". The log tells how many frames took longer
-than 33 ms (`[dk] pacing`, `[hitch]` for frames over 55 ms, with the render thread's breakdown) but not what the
+than 33 ms (`[hitch]` for frames over 55 ms, with the render thread's breakdown; the hardware swap interval is
+logged when it changes) but not what the
 **main thread** was doing in them, and the sampler (`thread_sampler_switch.cpp`, the debug server's `profile`) needs
 a computer on the same network, runs for seconds, and averages slow and normal frames together.
 

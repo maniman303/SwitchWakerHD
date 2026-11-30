@@ -47,6 +47,9 @@ void normalize_fetch_shader(LatteFetchShader* fetch);
 // Not saved.
 bool uncapped();
 void set_uncapped(bool on);
+// The interval the guest asked for in GX2SetSwapInterval. Switch presentation uses this same value for
+// NWindow's hardware swap interval instead of keeping a second copy.
+uint32_t swap_interval();
 // Paced frame interpolation at 120/240 fps (interp.cpp): the time the next logic step's frame is due
 // on the virtual vsync (its step's slot, gx2/vsync_pacing.h); false if there is none yet
 bool next_step_time(std::chrono::steady_clock::time_point& at);
