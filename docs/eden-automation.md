@@ -173,6 +173,35 @@ So a 30 fps camera on a 60 Hz panel is shown 2:2: the same picture twice. That r
 30 fps itself, not a pacing defect - it does not go away by changing the swap interval, only by
 interpolation (`WWHD_INTERP` / the 60 fps modes).
 
+## Frametime spikes during a long camera sweep (measured Nov 2026, Eden)
+
+Long holds (20 s each way) that turn the camera across the dense part of Outset:
+
+- guest work per frame: **11 000 -> 27 500 GX2 commands** (draws stay ~5 200; register writes
+  13 700 -> 20 600);
+- `render thread busy 972-980 ms/s` of a 1000 ms second, i.e. ~32 ms of the 33.3 ms budget - **no
+  headroom**;
+- flips: p95 36-48 ms, and in the worst window 235 of 300 frames over 34 ms; the logged hitches are
+  55-95 ms with `render` and `draws` dominating and **`shaders 0.0 ms (0 DKSH loads)`, `uploads 0`,
+  `0 stream full`, `0 frames over the 4 MiB command slice`**.
+
+So the spike is not shader, upload or stream-ring streaming: it is per-draw CPU on the render thread
+reaching the frame budget. Per draw the port spends (host numbers, x86): total 5.5 us = lookup 0.4 +
+indices 0.6-1.1 + resources 2.5-2.8 (targets 0.47, uniform blocks 0.39, textures 0.53, **ufBlock
+1.00**) + state 1.1 + submit 0.1. The index path already has NEON specialisations for the console, so
+the host overstates `indices`.
+
+With `WWHD_LOG_HITCH_MS=34` (every three-vblank frame) the breakdown is unambiguous - 568 of 568 slow
+frames in gameplay were **draw-bound** (`shaders 0.0 ms`, `uploads 0`, clears/submits ~0), p50 35 ms,
+p90 40 ms, at **6 700-7 250 draws** a frame and 33-39 ms of draw time. The draw count itself rises
+with the view (the file select is ~1 000, a wide Outset view ~5 200, the sweep's dense view ~7 200).
+
+Verdict: a camera turn across the dense view raises the draw count, the render thread is already at
+its budget (~3 us of CPU per draw over 7 000 draws is 21+ ms before anything else), and frames slip to
+three vblanks (35-50 ms). The lever is per-draw CPU (ufBlock packing ~7 ms/frame at that draw count,
+target/texture lookups, state), not streaming - and it is a console measurement that decides whether a
+change is a win.
+
 ## Pitfalls
 
 - **Stale PowerShell type.** `Add-Type` is skipped when the type name already exists, so a session that
