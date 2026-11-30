@@ -595,6 +595,7 @@ void create_surface_image(Surface* s) {
     if (oneD) s->height = 1;
     if (threeD || s->mips != 1 || s->slices != 1 || oneD) s->scale = 1.0f;
     make_image(s, s->img, scaled_size(s->width, s->scale), scaled_size(s->height, s->scale));
+    s->imageWritten = false;  // a new image, at a reused heap address: nobody has written it yet
 }
 
 void destroy_surface_image(Surface* s) {
@@ -604,6 +605,7 @@ void destroy_surface_image(Surface* s) {
     before_write(s);
     free_image(s->img);
     free_image(s->twin);
+    s->imageWritten = false;
 }
 
 uint32_t sampled_view_id(Surface* s, const uint32_t* texWords) {
@@ -848,12 +850,12 @@ bool needs_allocation(const Surface* s, float scale) {
     return pool_find(s, scaled_size(s->width, scale), scaled_size(s->height, scale)) < 0;
 }
 // the old picture resampled into the new image (2D engine; linear for float color, else nearest)
-void resample(Surface* s, SurfaceImage& from, SurfaceImage& to) {
+bool resample(Surface* s, SurfaceImage& from, SurfaceImage& to) {
     if (!format_can_2d(s->fmt.image)) {
         static int logged = 0;
         if (logged++ < 10)
             LOG("[dk] rescale of %s: format 0x%X has no 2D-engine path, contents not kept", describe(s).c_str(), s->format);
-        return;
+        return false;
     }
     transfer_begin();
     DkImageView sv, dv;
@@ -863,6 +865,7 @@ void resample(Surface* s, SurfaceImage& from, SurfaceImage& to) {
     const bool linear = !s->fmt.depth && s->fmt.kind == FormatInfo::FLOAT;
     dkCmdBufBlitImage(R.cmd, &sv, &sr, &dv, &dr, linear ? DkBlitFlag_FilterLinear : DkBlitFlag_FilterNearest, 0);
     transfer_end();
+    return true;
 }
 }  // namespace
 
@@ -941,6 +944,7 @@ void rescale_surface(Surface* s, float scale, bool keepContents, bool keepOld) {
     // (never scaled; the shadow maps' array is, without its contents: it is drawn anew every frame)
     if (!is_shadow_map(s) && (s->img.type != DkImageType_2D || s->mips != 1 || s->img.layers != 1)) return;
     before_write(s);
+    const bool hadContents = s->imageWritten;
     SurfaceImage old = std::move(s->img);
     s->img = SurfaceImage{};
     const float oldScale = s->scale;
@@ -968,7 +972,9 @@ void rescale_surface(Surface* s, float scale, bool keepContents, bool keepOld) {
             }
         }
     }
-    if (keepContents && !is_shadow_map(s)) resample(s, old, s->img);
+    bool kept = false;
+    if (keepContents && !is_shadow_map(s)) kept = resample(s, old, s->img);
+    s->imageWritten = kept && hadContents;  // the new image holds the old picture only when there was one
     if (keepOld) {
         s->twin = std::move(old);
         s->twinScale = oldScale;
@@ -1081,7 +1087,7 @@ size_t evict_surface(Surface* s) {
     image_free_now(s->img.mem);
     s->img = SurfaceImage{};
     s->evicted = true;
-    s->bloomInitialized = false;
+    s->imageWritten = false;
     // the next upload reads the guest data in full
     s->dirty = true;
     s->lastCheckedFrame = ~0ull;
@@ -1434,9 +1440,9 @@ bool same_2d_class(const Surface* a, const Surface* b) {
 }
 }  // namespace
 
-void blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint32_t sh, Surface* dst, uint32_t dstLevel,
+bool blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint32_t sh, Surface* dst, uint32_t dstLevel,
           uint32_t dstLayer, uint32_t dw, uint32_t dh) {
-    if (!src || !dst || !src->img.valid || !dst->img.valid) return;
+    if (!src || !dst || !src->img.valid || !dst->img.valid) return false;
     // guest sizes -> image pixels (scaled surfaces have one level)
     sw = scaled_size(sw, src->scale);
     sh = scaled_size(sh, src->scale);
@@ -1446,8 +1452,9 @@ void blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint3
     sh = std::min(sh, std::max(src->img.ph >> srcLevel, 1u));
     dw = std::min(dw, std::max(dst->img.pw >> dstLevel, 1u));
     dh = std::min(dh, std::max(dst->img.ph >> dstLevel, 1u));
-    if (!sw || !sh || !dw || !dh) return;
+    if (!sw || !sh || !dw || !dh) return false;
     transfer_begin();
+    bool copied = true;
     if (same_2d_class(src, dst) && !src->fmt.compressed) {
         // 2D engine (depth always: plan section 3)
         DkImageView sv = transfer_view(src->img, srcLevel), dv = transfer_view(dst->img, dstLevel);
@@ -1464,8 +1471,10 @@ void blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint3
         if (logged++ < 20)
             LOG("[dk] blit %s (%ux%u) -> %s (%ux%u) skipped: formats 0x%X -> 0x%X have no 2D-engine path", describe(src).c_str(),
                 sw, sh, describe(dst).c_str(), dw, dh, src->format, dst->format);
+        copied = false;
     }
     transfer_end();
+    return copied;
 }
 
 Surface* feedback_copy(Surface* s) {
@@ -1504,6 +1513,7 @@ Surface* feedback_copy(Surface* s) {
                        s->img.type == DkImageType_3D ? std::max(s->slices, 1u) : layers);
             transfer_end();
         }
+        copy->imageWritten = true;  // (a 1-level snapshot: a mip chain may copy it as its level 0)
         seq = s->writeSeq;
     }
     return copy.get();
@@ -1559,8 +1569,9 @@ bool env_on(const char* name) {
 // WWHD_NO_RT_MIPS=1 turns every chain off
 std::atomic<bool> g_bloom{env_on("WWHD_BLOOM")}, g_blur{env_on("WWHD_DISTANCE_BLUR")};
 const bool g_noChains = getenv("WWHD_NO_RT_MIPS") != nullptr;
-// A private chain has no guest image to upload. Its first levels can be sampled before the game has
-// rendered every one (bloom after a stage load), so start from zero rather than reused image-heap data.
+// A private chain has no guest image to upload. Its levels can be sampled before the game has rendered every
+// one (bloom after a stage load), so start from zero rather than reused image-heap data. Only ever called on the
+// chain's own image (a Surface with no guest address): the game's surfaces are read, never written, below.
 void clear_chain_image(Surface* s) {
     sync_clear_begin(s);
     for (uint32_t level = 0; level < s->mips; ++level) {
@@ -1578,6 +1589,11 @@ void clear_chain_image(Surface* s) {
     sync_clear_end(s, false, 0);
     g_clearWork++;
     forget_state();
+}
+// what a chain level holds: a mix of its source's writeSeq and the level (a writeSeq is a plain counter; the mix
+// keeps one level's key from matching another's). 0 is reserved for "never built".
+inline uint64_t chain_key(uint64_t source, uint32_t level) {
+    return ((source + 1) * 0x9E3779B97F4A7C15ull ^ (uint64_t(level) + 1) * 0xC2B2AE3D27D4EB4Full) | 1;
 }
 }
 bool bloom_enabled() { return g_bloom.load(std::memory_order_relaxed); }
@@ -1608,11 +1624,10 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
         levels[l] = gfx::render_mips::game_level(d, l, S.byAddr);
         if (levels[l] && (!levels[l]->img.valid || !same_2d_class(levels[l], s))) levels[l] = nullptr;
     }
-    // per level, what it was last copied from (the surface and its writeSeq; a halved level: none)
+    // per level, what the chain's level holds: a key of its source (see chain_key; 0: never built)
     struct Chain {
         std::unique_ptr<Surface> c;
-        const Surface* from[16] = {};
-        uint64_t seq[16] = {};
+        uint64_t key[16] = {};
     };
     static std::unordered_map<Surface*, Chain> chains;
     Chain& ch = chains[s];
@@ -1632,7 +1647,7 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
         c->gpuWritten = true;
         create_surface_image_or_reset(c);
         clear_chain_image(c.get());
-        for (uint32_t l = 0; l < 16; l++) ch.seq[l] = ~0ull;
+        for (uint32_t l = 0; l < 16; l++) ch.key[l] = 0;
     }
     // The levels this lookup can read: the sampler's LOD clamp (as make_sampler gives it to deko3d). The game
     // renders its chain a level at a time and samples it after each pass with the LOD clamped to one level, so
@@ -1659,50 +1674,57 @@ Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* sampler
                 return s;
             }
     // Level 0 from the surface (its internal resolution down to the guest size), each further level the game's
-    // own when it rendered one, else the previous level halved (again when that one was copied); only levels whose
-    // source changed are copied
-    static uint64_t g_lookups = 0, g_levelCopies = 0, g_logFrame = 0;
+    // own when it rendered one, else the previous level halved. A level is rebuilt when what it is made from
+    // changed; a halved level's key is made from the level below's, so a change there reaches every level above
+    // it (on the Wii U they are one image's mips, which is why a level is never allowed to lag behind its source).
+    static uint64_t g_lookups = 0, g_levelCopies = 0, g_logFrame = 0, g_noContent = 0;
     g_lookups++;
-    bool copied = false, below = false;  // below: the previous level was copied now
+    bool copied = false;
+    // what the level below this range holds, for a first level that has no surface of its own (0: never built)
+    uint64_t belowKey = lo ? ch.key[lo - 1] : 0;
+    bool belowContent = lo ? belowKey != 0 : false;
     for (uint32_t l = lo; l <= hi; l++) {
         Surface* src = l == 0 ? s : levels[l];
-        uint64_t seq = src ? src->writeSeq : 0;
-        if (src ? ch.from[l] == src && ch.seq[l] == seq : !below && ch.from[l] == nullptr && ch.seq[l] != ~0ull) {
-            below = false;
-            continue;
+        const uint64_t key = chain_key(src ? src->writeSeq : belowKey, l);
+        // A source whose image the game has not written since it was made holds image-heap residue: a new render
+        // target before its first draw or clear, or one a state load reset. Copy nothing from it, leave the level
+        // as it is (zero from the chain's creation) and try again at the next lookup. The game's own level
+        // surfaces are only ever read here: their picture is a pass's own output (the bloom's extract, a blur
+        // stage), which clearing "to be safe" would erase for the draw that is asking for it.
+        const bool content = src ? src->imageWritten : belowContent;
+        if (key != ch.key[l]) {
+            if (content) {
+                if (!copied && g_traceFrame)
+                    trace_event("mip chain of %s (%u levels) from level %u", trace_name(s).c_str(), mips, l);
+                const uint32_t w = std::max(c->width >> l, 1u), h = std::max(c->height >> l, 1u);
+                const bool ok =
+                    src ? blit(src, 0, 0, src->width, src->height, c.get(), l, 0, w, h)
+                        : blit(c.get(), l - 1, 0, std::max(c->width >> (l - 1), 1u), std::max(c->height >> (l - 1), 1u),
+                               c.get(), l, 0, w, h);
+                if (ok) {
+                    ch.key[l] = key;
+                    copied = true;
+                    g_levelCopies++;
+                }
+            } else if (!ch.key[l]) {
+                g_noContent++;
+                static int logged = 0;
+                if (logged++ < 8)
+                    LOG("[dk] mip chain of %s: level %u's source (%s) was not written yet; the level keeps its "
+                        "contents", describe(s).c_str(), l, src ? describe(src).c_str() : "the level below");
+            }
         }
-        // A bloom level can be GPU-written by a clear/copy or reused from an earlier title pass without
-        // ever having been initialized for the bloom chain. Zero each source once before its first copy;
-        // normal frames keep their rendered contents. A state load resets the flag with the surfaces.
-        if (mips > 2 && src && !src->bloomInitialized) {
-            clear_chain_image(src);
-            mark_gpu_written(src);
-            src->bloomInitialized = true;
-            src->drawFrame = R.frame;
-            src->frameDraws = 0;
-            seq = src->writeSeq;
-            static int logged = 0;
-            if (logged++ < 8)
-                LOG("[dk] bloom level %u of %s cleared before its first chain copy", l, describe(src).c_str());
-        }
-        if (!copied && g_traceFrame) trace_event("mip chain of %s (%u levels) from level %u", trace_name(s).c_str(), mips, l);
-        const uint32_t w = std::max(c->width >> l, 1u), h = std::max(c->height >> l, 1u);
-        if (src)
-            blit(const_cast<Surface*>(src), 0, 0, src->width, src->height, c.get(), l, 0, w, h);
-        else
-            blit(c.get(), l - 1, 0, std::max(c->width >> (l - 1), 1u), std::max(c->height >> (l - 1), 1u), c.get(), l, 0, w, h);
-        ch.from[l] = src;
-        ch.seq[l] = seq;
-        below = copied = true;
-        g_levelCopies++;
+        belowKey = ch.key[l] ? ch.key[l] : key;
+        belowContent = ch.key[l] != 0 || content;
     }
     if (copied) note_write(c.get());
     if (R.frame >= g_logFrame + 600) {
         if (g_logFrame)
-            LOG("[dk] mip chains: %.1f lookups, %.2f level copies per frame", double(g_lookups) / double(R.frame - g_logFrame),
-                double(g_levelCopies) / double(R.frame - g_logFrame));
+            LOG("[dk] mip chains: %.1f lookups, %.2f level copies per frame (%llu levels had no source content yet)",
+                double(g_lookups) / double(R.frame - g_logFrame), double(g_levelCopies) / double(R.frame - g_logFrame),
+                (unsigned long long)g_noContent);
         g_logFrame = R.frame;
-        g_lookups = g_levelCopies = 0;
+        g_lookups = g_levelCopies = g_noContent = 0;
     }
     static int logged = 0;
     if (copied && logged++ < 8) {
@@ -2246,7 +2268,9 @@ void ss_reset_surfaces() {
         // Treat that pass as first use so a newly exposed level is initialized.
         s->drawFrame = ~0ull;
         s->frameDraws = 0;
-        s->bloomInitialized = false;
+        // what its image held belongs to the state before the load: a mip chain must not copy it, and the
+        // first draw or clear that writes the target again marks it written (Surface::imageWritten)
+        s->imageWritten = false;
     }
 }
 

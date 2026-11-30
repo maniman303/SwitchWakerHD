@@ -133,7 +133,11 @@ struct Surface {
     uint32_t addr = 0, mipAddr = 0, width = 0, height = 0, slices = 1, pitch = 0, mips = 1, format = 0, dim = 1,
              tileMode = 0, swizzle = 0;
     bool isDepth = false, gpuWritten = false, dirty = true;
-    bool bloomInitialized = false;  // its first bloom-chain copy zeroed it (title/heap residue)
+    // its image holds something the game wrote (a draw, a clear, a copy, an upload) since that image was made.
+    // A new image (a render target created at a reused heap address, a rescale, or a save state's reset) holds
+    // image-heap residue until then, which neither the mip chains nor a fullscreen draw may show. Zeroed by
+    // create_surface_image / rescale / evict / ss_reset_surfaces; set by note_write (every write records one).
+    bool imageWritten = false;
     uint64_t writeSeq = 0, contentHash = 0, lastCheckedFrame = ~0ull, sparseHash = 0;
     // writes (new writeSeq values) to any surface at its address: one counter shared by them all (S.addrWrites).
     // Which of several surfaces at one address a texture lookup finds depends on their writeSeq order, so the
@@ -188,6 +192,7 @@ uint64_t next_write_seq();
 // s was written (by the GPU, an upload or a copy): its new place in the write order
 inline void note_write(Surface* s) {
     s->writeSeq = next_write_seq();
+    s->imageWritten = true;
     if (s->addrWrites) ++*s->addrWrites;
 }
 // Color surfaces with linear tiling are read by the game's CPU: the Picto Box copies the picture it keeps
@@ -265,19 +270,24 @@ Surface* feedback_copy(Surface* s);
 Surface* volume_source(Surface* s, const uint32_t* texWords);
 // the surface a draw samples for texture words that ask for more levels than a render target s has: a copy
 // with the mip chain, its levels the game's own rendered ones (GPU-written surfaces at the descriptor's mip
-// addresses: the bloom chain, the light buffer) or else s halved; made again when one of them was written.
+// addresses: the bloom chain, the light buffer) or else s halved; rebuilt per level from the changed level up.
 // As gfx/vulkan's with_mip_chain (upstream e40b7e6, after GreenNaugahyde/ZeldaWWHDRecompAndroid 73b54e1);
 // The bloom's chain and the distance blur's are the Switch tab's options (bloom_enabled, blur_enabled); off, s itself
 // (issue #15: the bloom read only level 0). WWHD_NO_RT_MIPS=1: no chains at all.
-// Only the levels the sampler's LOD clamp lets it read are brought up to date (and the ones they are halved from).
+// Only the levels the sampler's LOD clamp lets it read are brought up to date. Nothing is ever written into the
+// game's own surfaces here (a level's picture is the pass's own output, and on the Wii U the levels are one
+// image's mips): a level whose source was not written since its image was made (Surface::imageWritten) keeps its
+// zeroed or older content and is retried at the next lookup.
 // A draw that renders into one of the levels its sampler can read gets s itself, as before the chains: the game's
 // depth reduction renders level 1 of F40E8000 sampling that texture with the LOD clamped to 1, which the one-level
 // target answers with level 0; read from the chain, level 1 would be made from itself and keep old depths (shadows
 // darkening while the camera turns, issue #15).
 Surface* mip_chain(Surface* s, const uint32_t* texWords, const uint32_t* samplerWords, Surface* const* targets,
                    size_t numTargets);
-// copy (scaled) between two surfaces' levels/layers; depth always through dkCmdBufBlitImage (plan section 3)
-void blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint32_t sh, Surface* dst,
+// copy (scaled) between two surfaces' levels/layers; depth always through dkCmdBufBlitImage (plan section 3).
+// false: nothing was copied (no image, or a format pair with no 2D-engine path; logged) - the caller must not
+// record the destination as up to date then
+bool blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint32_t sh, Surface* dst,
           uint32_t dstLevel, uint32_t dstLayer, uint32_t dw, uint32_t dh);
 
 // ---- GX2 operations (render::Backend entries)
