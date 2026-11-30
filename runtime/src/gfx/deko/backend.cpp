@@ -1309,14 +1309,16 @@ void present() {
         }
     }
     {
-        // NWindow owns vsync. init_swapchain applies this after every recreation; only a live mode change
-        // needs to update it here. No pointer-identity cache: a recreated handle may reuse the same address.
-        static uint32_t interval = 0;
+        // NWindow owns vsync, and its swap_interval is what nwindowQueueBuffer sends with every present.
+        // Compare against that live value rather than a renderer-side cache, so another overlay/plugin that
+        // changes it is corrected on the next frame instead of leaving the display with an unpaced cadence.
         const uint32_t want = frame_pacing::swap_interval();
-        if (want != interval) {
-            dkSwapchainSetSwapInterval(g_swapchain, want);
-            LOG("[dk] frame %llu: hardware swap interval %u", (unsigned long long)frame, want);
-            interval = want;
+        if (NWindow* nw = nwindowGetDefault()) {
+            const uint32_t was = nw->swap_interval;
+            if (was != want) {
+                dkSwapchainSetSwapInterval(g_swapchain, want);
+                LOG("[dk] frame %llu: hardware swap interval %u (was %u)", (unsigned long long)frame, want, was);
+            }
         }
     }
     // (this fork, #49) a frame drawn while draws wait, with shaders still compiling: they are compiled now (all at

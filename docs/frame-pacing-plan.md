@@ -10,7 +10,9 @@ Presentation uses a three-image `NWindow` swapchain. `NWindow` owns the displaye
 fences and vsync; deko3d only acquires an image, renders it and queues it with a GPU fence. The hardware swap interval is 2 at
 30 fps and 1 with interpolation / true 60, using the interval actually requested by `GX2SetSwapInterval`.
 The software vblank thread, GPU timing report and inferred scanout model described below were removed. The guest's
-virtual vsync in `gx2_core.cpp` remains GX2 API emulation, not display pacing.
+virtual vsync in `gx2_core.cpp` remains GX2 API emulation, but on Switch its clock matches the compositor's 60.000 Hz
+(not Wii U's 59.94 Hz), so a 30 fps target lands exactly every two refreshes instead of drifting into periodic
+three-refresh holds. Presentation re-reads NWindow's live swap interval and restores it if another overlay changes it.
 
 ## Cause
 

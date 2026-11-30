@@ -124,6 +124,10 @@ of `settings.ini`, one `NAME=value` per line, read at the next start; the menu k
 is. Over the debug server: `get settings.ini`, edit, `put` it back and `reload`
 ([docs/debug-server.md](docs/debug-server.md)).
 
+Without a console the same build runs in Eden on the PC: starting it, giving the emulator window
+keyboard focus (never a click - the picture is a touch surface), sending keys and reading the port's
+log markers: [docs/eden-automation.md](docs/eden-automation.md).
+
 ## Install on the Switch
 
 ### What you need

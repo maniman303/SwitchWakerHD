@@ -1743,7 +1743,7 @@ using namespace gx2;
 // times per 59.94 Hz vsync, and 40 fps (4 flips per 3 steps) every 1.5 vsyncs. The clock counts
 // quarter vsyncs ("ticks"); a vsync at the current rate is a granule of ticks (interp::
 // vsync_granule_ticks: 4, 2, 1; 6 at 40 fps), and every vsync count below is in ticks, rounded to
-// granules, so at 30/60 fps (granule 4) the timing is the 59.94 Hz one exactly.
+// granules, so at 30/60 fps (granule 4) one step or frame is exactly one kVsyncPeriod.
 static uint64_t g_swap_count = 0, g_flip_count = 0;
 #ifdef WWHD_DECOMP_FAST
 static bool g_c2_swapped = false;  // drawoff c2: no GX2WaitForVsync since the last swap (game thread)
@@ -1754,7 +1754,14 @@ namespace gx2 { uint32_t swap_interval() { return g_swap_interval.load(std::memo
 namespace interp { uint32_t effective_swap_interval(uint32_t game); uint64_t logic_steps(); uint32_t vsync_granule_ticks(); uint64_t step_ticks(uint32_t game); bool paced_step_schedule(); int64_t frame_interval_ns(); int mode(); bool dump_pass_take(int want, uint64_t* step); }
 static std::mutex g_flip_mutex;
 static const auto g_vsync_epoch = std::chrono::steady_clock::now();
+#if defined(__SWITCH__)
+// The Switch compositor runs the panel/TV output at 60.000 Hz. Keeping the guest at Wii U's
+// 59.94 Hz makes 30 fps drift against the hardware by one refresh every ~15 s, which turns a
+// steady 2-vblank cadence into periodic 1/3-vblank holds. Match the compositor instead.
+static constexpr std::chrono::nanoseconds kVsyncPeriod(16666667);  // 60.000 Hz
+#else
 static constexpr std::chrono::nanoseconds kVsyncPeriod(16683333);  // 59.94 Hz
+#endif
 static constexpr uint64_t kTicksPerVsync = 4;
 // a flip also waits for the GPU to finish that frame, as on hardware: the game reuses a frame's
 // buffers once its flip has executed

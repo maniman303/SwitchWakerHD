@@ -38,6 +38,14 @@ Options and A/B switches for a test go into the in-game menu (Dev tab, behind it
 `settings.ini`'s `[dev]` section; `[dev]` is for developer variables read at start (docs/switch-port.md,
 "Rule for test builds").
 
+### Without the console: Eden
+
+The NRO also runs in Eden on the PC. Input only reaches the game when the *emulator* window (the
+console window's largest child) has keyboard focus, and **a click is a touch in the game** - one
+click advances menus and breaks the run. Launch, focus, the keys to get from the title to gameplay,
+the `settings.ini [dev]` options and the log markers:
+[docs/eden-automation.md](docs/eden-automation.md).
+
 The Switch-port agent's design and rules: [.github/agents/switch-port.agent.md](.github/agents/switch-port.agent.md).
 
 ## Performance: is a change faster or slower?
