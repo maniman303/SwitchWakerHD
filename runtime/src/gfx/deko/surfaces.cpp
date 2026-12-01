@@ -35,6 +35,7 @@
 #include "gx2/gx2.h"
 #include "gfx/switch_renderer.h"
 #include "gx2_texture_regs.h"
+#include "mods/mods.h"
 #include "runtime.h"
 #include "surf_internal.h"
 
@@ -998,6 +999,10 @@ namespace {
 SurfaceImage g_fxaaImage;
 uint64_t g_fxaaImageUsed = 0;  // the last frame the full-resolution path used it
 constexpr uint64_t kFxaaImageIdle = 300;
+// Radial screen blur (Switch/deko3d only): the half-resolution image the sharp current picture is
+// downsampled into. It is private to the mod; recreated on a size or format change.
+SurfaceImage g_radialImage;
+uint64_t g_radialImageUsed = 0;
 }  // namespace
 
 bool fxaa_scene(Surface* s) {
@@ -1048,6 +1053,48 @@ bool fxaa_scene(Surface* s) {
     s->syncWrite = sync_epoch();
     R.perf.fxaaPasses++;
     return true;
+}
+
+// Radial screen blur (Switch/deko3d only): the current frame is snapshotted with feedback_copy, downsampled
+// into a half-size image and composited back with a dithered radial mask. No previous frame is read. The
+// caller supplies the strength (the game's rate byte / 255) and clears the request on success.
+bool radial_blur_scene(Surface* s, float strength) {
+    static uint64_t doneFrame = ~0ull;
+    if (!s || !s->img.valid || s->fmt.depth || !(strength > 0.0f) || doneFrame == R.frame) return false;
+    doneFrame = R.frame;  // tried once a frame: a later HUD draw must not blur what was already drawn
+    // (no before_write: s is the finished picture, and the present reads it after this pass; a pending scan
+    // copy of s must show the blurred image, not a snapshot taken before it)
+    Surface* sharp = feedback_copy(s);
+    if (!sharp || !sharp->img.valid) return false;
+    const uint32_t w = std::max(1u, (s->img.pw + 1) / 2), h = std::max(1u, (s->img.ph + 1) / 2);
+    SurfaceImage& blur = g_radialImage;
+    if (blur.valid && (blur.pw != w || blur.ph != h || blur.format != s->img.format)) free_image(blur);
+    if (!blur.valid) {
+        try {
+            make_image(s, blur, w, h);
+        } catch (const std::exception& e) {
+            static int logged = 0;
+            if (logged++ < 4)
+                LOG("[dk] radial blur: no half-size image for %s (%s)", describe(s).c_str(), e.what());
+            return false;
+        }
+        LOG("[dk] radial blur: a %ux%u image for the TV picture (%s)", blur.pw, blur.ph, describe(s).c_str());
+    }
+    g_radialImageUsed = R.frame;
+    if (!radial_down_pass(sharp->img, blur)) return false;
+    if (!radial_blur_pass(sharp->img, blur, s->img, strength)) return false;
+    note_write(s);  // feedback_copy's cache must see this write next frame
+    s->syncWrite = sync_epoch();
+    R.perf.radialBlurPasses++;
+    return true;
+}
+
+// The frame's end (copy_to_scan) for a picture no HUD switch reached: apply the pending request to the finished
+// picture before it is copied for showing. A HUD already drawn would be blurred too: accepted, and rare.
+void radial_blur_frame_end(Surface* shown) {
+    const int req = mods::radial_blur_peek();
+    if (req <= 0 || !mods::radial_blur()) return;
+    if (radial_blur_scene(shown, float(req) / 255.0f)) mods::radial_blur_clear();
 }
 
 // ---------------------------------------------------------------- eviction (issue #11, docs/texture-eviction-plan.md)
@@ -2087,6 +2134,9 @@ void copy_to_scan(uint32_t cb, uint32_t target) {
     // (this fork, #58) the picture shown, finished: FXAA here when this frame's HUD mark did not come
     if (src && !src->fmt.depth && src->img.valid && (g_padShown.load(std::memory_order_relaxed) ? target != 1 : target == 1))
         hud_mark_missed(src);
+    // (this fork, radial screen blur) the mod's blur for a frame whose HUD switch never came (a cutscene, no layouts)
+    if (src && !src->fmt.depth && src->img.valid && (g_padShown.load(std::memory_order_relaxed) ? target != 1 : target == 1))
+        radial_blur_frame_end(src);
     if (g_traceFrame && target != 1) trace_event("GamePad scan copy of %s", trace_name(src).c_str());
     if (src && target != 1) {  // the GamePad picture: copied while it is drawn (gfxsw::gamepad_picture_drawn)
         if (src->drcScanFrame == ~0ull)
@@ -2415,6 +2465,13 @@ void surfaces_frame_start() {
             fxaa_enabled() ? "unused at full resolution for a while" : "FXAA off");
         free_image(g_fxaaImage);
     }
+    if (g_radialImage.valid && (!mods::radial_blur() || R.frame - g_radialImageUsed > kFxaaImageIdle)) {
+        LOG("[dk] radial blur: its %ux%u image freed (%s)", g_radialImage.pw, g_radialImage.ph,
+            mods::radial_blur() ? "unused for a while" : "the mod is off");
+        free_image(g_radialImage);
+    }
+    // a request the previous frame did not consume (no HUD switch, no scan copy) must not blur this one
+    mods::radial_blur_clear();
     evict_idle();
     surface_stats();
 }
@@ -2433,6 +2490,10 @@ void surface_memory(size_t& total, size_t& targets, size_t& count) {
     if (g_fxaaImage.valid) {  // (FXAA's second image: a render target of the TV buffer's size)
         total += g_fxaaImage.mem.size;
         targets += g_fxaaImage.mem.size;
+    }
+    if (g_radialImage.valid) {  // (the radial blur's half-size image)
+        total += g_radialImage.mem.size;
+        targets += g_radialImage.mem.size;
     }
 }
 

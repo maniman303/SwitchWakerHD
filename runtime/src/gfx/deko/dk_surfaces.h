@@ -346,6 +346,14 @@ bool fxaa_scene(Surface* tv);
 // one FXAA pass (backend.cpp): src sampled at its own grid, drawn over all of dst; linear: the samples are linear
 // light. Uses the present shaders with identity grading and no encoding. Forgets the draw state (forget_state)
 bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear);
+// Radial screen blur (Switch/deko3d only, backend.cpp/surfaces.cpp): a half-resolution downsample and a
+// composite with a dithered radial mask. The current picture is snapshotted with feedback_copy; no previous
+// frame is read. The caller owns the request (mods::radial_blur_peek/clear).
+bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst);
+bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const SurfaceImage& dst, float strength);
+bool radial_blur_scene(Surface* shown, float strength);
+// the frame end (copy_to_scan): the pending request applied to a picture no HUD switch reached
+void radial_blur_frame_end(Surface* shown);
 size_t rescale_pool_bytes();      // images a rescale let go, kept for the next one (stats)
 
 // once per frame from begin_commands: retire freed descriptor slots and images the GPU is done with

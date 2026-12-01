@@ -145,6 +145,9 @@ extern "C" void site_025C6C50(Cpu* c) {
 }
 ```
 
+(The `radial_blur` mod of section 9 only sees shocks that keep this rate, so this one wins for tree
+cuts.)
+
 The camera still does the position/FOV/bank kick; only the previous-frame overlay is left out. Off,
 the original `-33` shock runs, bit for bit. The switch is in **Settings -> Mods -> Built-in** (saved
 as `mod.better-tree-cuts.enabled`); `WWHD_MOD_BETTER_TREE_CUTS=0` turns it off for a run.
@@ -192,3 +195,19 @@ the camera fields still change but `mBlure` stays 0.
 
 Any of these needs a console or Eden A/B; the FPS counter alone cannot tell this apart from a frame
 pace problem.
+
+## 9. Radial blur instead of the previous frame (built-in mod)
+
+The built-in mod **Radial screen blur** (Switch/deko3d only, on by default) replaces the
+previous-frame overlay with a blur of the current frame: sharp in the center, softer toward the
+edges, with a dithered mask. It serves every user of the blur (tree cuts, the Swift Sail, boss
+attacks), not only the tree cut. The guest side is the existing `hook_02732D3C`: the rate byte is used
+as the strength and the original pass still runs with a zero rate, so scene pass 13 stays fresh
+without the blend. The renderer applies the blur at the HUD switch, or at the frame end when no HUD
+switch came. The design, the pass placement and the A/B list are in
+[docs/radial-blur-plan.md](radial-blur-plan.md). Its **Blur strength** slider (0-10, default 7.5) is in
+the mod's settings page.
+
+**Disable tree cuts blur** (on by default) wins for tree cuts: while it is on, its instruction hook
+removes `SHAKE_BLURE_RATE` from that one shock, so a tree cut has no frame blur at all, not even the
+radial one. With that mod off, a tree cut gets the radial effect like the other shocks.

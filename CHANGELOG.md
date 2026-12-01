@@ -35,6 +35,13 @@ what is on `devel` and not released yet (also in the
   opposite-phase image and looked like the game stuttering even at a steady 30 fps. Off, the original effect
   runs unchanged. Settings › Mods › Built-in, or `mod.better-tree-cuts.enabled`; the effect's full
   implementation is in [docs/tree-cut-shake-blur.md](docs/tree-cut-shake-blur.md).
+- **Radial screen blur** (built-in mod, on by default, Switch only). Replaces the game's previous-frame
+  frame blur (tree cuts, the Swift Sail, boss attacks) with a blur of the current frame: the center stays
+  sharp and the blur grows toward the edges, so the blur reads as a lens effect rather than a held frame.
+  The game's rate still sets the strength, and a **Blur strength** slider (0-10) in the mod's settings
+  page scales it. Settings › Mods › Built-in, or `mod.radial-screen-blur.enabled` /
+  `mod.radial-screen-blur.strength`; design and A/B list in
+  [docs/radial-blur-plan.md](docs/radial-blur-plan.md).
 - **Zoom the camera with the mouse wheel** (#696, thanks @Eggtooth). A new choice, **Mouse wheel** in **Settings ›
   Controls › Camera**: *First person* (forward enters first person, back leaves it: the former First-person shortcut
   switch), *Zoom* (forward brings the camera closer, back further) or *Bindings* (the Wheel up / Wheel down bindings,

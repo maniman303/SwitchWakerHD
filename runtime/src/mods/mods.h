@@ -112,6 +112,18 @@ void set_fix_game_bugs(bool on);
 // exactly.
 bool better_tree_cuts();
 void set_better_tree_cuts(bool on);
+// Radial screen blur (radial_blur.cpp, Switch/deko3d only): replaces the game's previous-frame blur with a
+// current-frame radial blur; the guest hook posts the rate, the deko3d HUD switch consumes it.
+bool radial_blur();
+void set_radial_blur(bool on);
+// 0..10 (mod settings slider): 5 the first version's strength, 7.5 the default, 10 twice as strong;
+// radial_blur_gain is the shader's mask multiplier (0..2)
+float radial_blur_strength();
+void set_radial_blur_strength(float value);
+float radial_blur_gain();
+void radial_blur_request(int strength);
+int radial_blur_peek();
+void radial_blur_clear();
 void instant_text_step();
 
 // Optional enemy targeting assistance. Off preserves the game's targeting unchanged.

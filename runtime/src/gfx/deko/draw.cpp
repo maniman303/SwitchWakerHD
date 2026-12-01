@@ -38,6 +38,7 @@
 #include "dk_sync.h"
 #include "gfx/switch_renderer.h"
 #include "gx2/gx2_cmd.h"
+#include "mods/mods.h"
 #include "runtime.h"
 
 using namespace Latte;
@@ -2474,8 +2475,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // fallback, for frames whose previous frame had no mark (hud_mark_missed: one that had, and this one none): a 2D
     // draw before the HUD (a fade quad, a pass with only game textures after the bloom's read) no longer starts FXAA
     // early once the marks come. (A mark needs the read too: the read alone gates both.)
+    // The radial-blur mod uses the same switch: the scene is blurred here (before the HUD), then FXAA runs on it.
     if (!depth && colors[0] == target && target->readFrame == R.frame && !g_drawSamplesRendered &&
-        (target->scale < 1.0f || fxaa_enabled()) && target == shown_source()) {
+        (target->scale < 1.0f || fxaa_enabled() || mods::radial_blur_peek() > 0) && target == shown_source()) {
         const bool smooth = fxaa_enabled();
         const bool marked = smooth && g_hudMarkFrame == R.frame;
         const bool guessed = !(smooth && hud_marks_trusted());
@@ -2485,6 +2487,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         if (single) {
             const bool scaled = target->scale < 1.0f;
             if (marked) g_hudMarkUsed = R.frame;  // (the next frame waits for its mark too)
+            // (this fork, radial screen blur) the current frame blurred before the HUD is drawn, then FXAA
+            if (mods::radial_blur_peek() > 0 && radial_blur_scene(target, float(mods::radial_blur_peek()) / 255.0f))
+                mods::radial_blur_clear();
             const bool smoothed = smooth && fxaa_scene(target);
             if (smoothed && marked) {
                 R.perf.hudMarks++;

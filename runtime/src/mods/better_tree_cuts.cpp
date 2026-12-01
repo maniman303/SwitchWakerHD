@@ -38,6 +38,9 @@ void set_better_tree_cuts(bool on) {
 // dTree_data_c::WorkAt, just before the StartShock call (the EU build's 025C6C10, canonical
 // 025C6C50). r5 is the flags (-33); r4 = pattern 4, r3 = the vibration state, r6 = the shock
 // direction. The site runs before the bl, so the call takes the changed flags.
+//
+// This mod owns tree cuts: while it is on, a tree cut has no frame blur at all, not even the radial
+// one ("Radial screen blur" only sees the rate this clears for other shocks).
 extern "C" void site_025C6C50(Cpu* c) {
     if (mods::better_tree_cuts()) c->r[5] &= ~0x10u;
 }

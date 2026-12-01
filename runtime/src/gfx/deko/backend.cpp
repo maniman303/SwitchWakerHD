@@ -42,6 +42,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "gx2/gx2.h"
 #include "imgui.h"
 #include "input.h"
+#include "mods/mods.h"
 #include "overlay/hostui.h"
 #include "overlay/overlay.h"
 #include "platform/core_switch.h"
@@ -58,6 +59,8 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "imgui_vsh_dksh.h"
 #include "present_fsh_dksh.h"
 #include "present_vsh_dksh.h"
+#include "radial_blur_fsh_dksh.h"
+#include "radial_down_fsh_dksh.h"
 #include "text_fsh_dksh.h"
 #include "text_vsh_dksh.h"
 
@@ -147,7 +150,9 @@ DkImage g_depth;
 DkShader g_shaders[kShaderCount];
 bool g_shaderOk[kShaderCount] = {};
 DkShader g_presentShaders[2];  // the present pass of the game's picture (vertex, fragment)
+DkShader g_radialShaders[2];   // radial screen blur: half-size downsample, composite (Switch only)
 bool g_presentOk = false;
+bool g_radialOk = false;
 std::atomic<int> g_debugMessages{0};
 
 // deko3d's messages. Only the debug library (libdeko3dd, WWHD_DEKO3D_DEBUG_LIB) calls this: its checks of
@@ -194,9 +199,12 @@ void load_shaders() {
     }
     g_presentOk = code_load(g_presentShaders[0], present_vsh_dksh, uint32_t(present_vsh_dksh_size), "present_vsh") &&
                   code_load(g_presentShaders[1], present_fsh_dksh, uint32_t(present_fsh_dksh_size), "present_fsh");
-    bytes += present_vsh_dksh_size + present_fsh_dksh_size;
-    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s (%zu bytes of DKSH)", ok, int(kShaderCount),
-        g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown", bytes);
+    g_radialOk = code_load(g_radialShaders[0], radial_down_fsh_dksh, uint32_t(radial_down_fsh_dksh_size), "radial_down_fsh") &&
+                 code_load(g_radialShaders[1], radial_blur_fsh_dksh, uint32_t(radial_blur_fsh_dksh_size), "radial_blur_fsh");
+    bytes += present_vsh_dksh_size + present_fsh_dksh_size + radial_down_fsh_dksh_size + radial_blur_fsh_dksh_size;
+    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s, radial blur %s (%zu bytes of DKSH)", ok, int(kShaderCount),
+        g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown",
+        g_radialOk ? "loaded" : "NOT loaded", bytes);
 }
 
 ImageAlloc g_swapMem[kSwapImages], g_depthMem;
@@ -1184,6 +1192,88 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
     dkCmdBufBindUniformBuffers(R.cmd, DkStage_Fragment, 0, &ubo, 1);
     const DkResHandle tex = dkMakeTextureHandle(src.imageId, kPresentLinearSamplerId);
     dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, &tex, 1);
+    dkCmdBufBindVtxAttribState(R.cmd, nullptr, 0);
+    dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
+    dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    return true;
+}
+
+// Radial screen blur (Switch/deko3d only): the half-size downsample (radial_down_fsh) and the composite
+// (radial_blur_fsh). Both use the present vertex shader's full-screen triangle. The caller (surfaces.cpp
+// radial_blur_scene) has snapshotted the current picture and owns the barriers around the passes.
+bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst) {
+    if (!g_presentOk || !g_radialOk || !src.valid || !dst.valid) return false;
+    if (g_traceFrame) trace_event("radial blur downsample %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
+    gpu_pass_mark("radial down", nullptr, nullptr);
+    forget_state();
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    commit_descriptors();
+    static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
+                                                DkSwizzle_PositiveW};
+    dkCmdBufSetViewportSwizzles(R.cmd, 0, &kIdentity, 1);
+    dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
+    DkImageView color;
+    dkImageViewDefaults(&color, &dst.image);
+    const DkImageView* colors[] = {&color};
+    dkCmdBufBindRenderTargets(R.cmd, colors, 1, nullptr);
+    bind_pass_state(false, false);
+    set_view(0, 0, dst.pw, dst.ph);
+    const DkShader* sh[] = {&g_presentShaders[0], &g_radialShaders[0]};
+    dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, sh, 2);
+    const DkResHandle tex = dkMakeTextureHandle(src.imageId, kPresentLinearSamplerId);
+    dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, &tex, 1);
+    dkCmdBufBindVtxAttribState(R.cmd, nullptr, 0);
+    dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
+    dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    return true;
+}
+
+struct RadialUbo {
+    float params[4];  // strength, inner radius, outer radius, frame seed
+    float texel[4];   // 1 / sharp size, 1 / blur size
+};
+
+bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const SurfaceImage& dst, float strength) {
+    if (!g_presentOk || !g_radialOk || !sharp.valid || !blur.valid || !dst.valid) return false;
+    constexpr uint32_t kUboSize = 256;
+    StreamAlloc u = stream_alloc(kUboSize, DK_UNIFORM_BUF_ALIGNMENT);
+    if (!u) return false;
+    RadialUbo p{};
+    // the game's rate (the old overlay's alpha) times the mod settings strength: 5 = the first version's
+    // look, 7.5 = the default (1.5x), 10 = 2x; the center mask is smaller than the first version's.
+    p.params[0] = std::clamp(strength * mods::radial_blur_gain(), 0.0f, 1.0f);
+    p.params[1] = 0.12f;  // inner: the sharp center is a little smaller than the first version's 0.18
+    p.params[2] = 0.90f;  // outer: full strength at the corners
+    p.params[3] = float(R.frame & 63u) * 0.61803398875f;
+    p.texel[0] = 1.0f / float(sharp.pw);
+    p.texel[1] = 1.0f / float(sharp.ph);
+    p.texel[2] = 1.0f / float(blur.pw);
+    p.texel[3] = 1.0f / float(blur.ph);
+    memcpy(u.cpu, &p, sizeof p);
+    if (g_traceFrame)
+        trace_event("radial blur %ux%u + %ux%u -> %ux%u, strength %.2f", sharp.pw, sharp.ph, blur.pw, blur.ph, dst.pw,
+                    dst.ph, double(p.params[0]));
+    gpu_pass_mark("radial blur", nullptr, nullptr);
+    forget_state();
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    commit_descriptors();
+    static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
+                                                DkSwizzle_PositiveW};
+    dkCmdBufSetViewportSwizzles(R.cmd, 0, &kIdentity, 1);
+    dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
+    DkImageView color;
+    dkImageViewDefaults(&color, &dst.image);
+    const DkImageView* colors[] = {&color};
+    dkCmdBufBindRenderTargets(R.cmd, colors, 1, nullptr);
+    bind_pass_state(false, false);
+    set_view(0, 0, dst.pw, dst.ph);
+    const DkShader* sh[] = {&g_presentShaders[0], &g_radialShaders[1]};
+    dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, sh, 2);
+    const DkBufExtents ubo = {u.gpu, kUboSize};
+    dkCmdBufBindUniformBuffers(R.cmd, DkStage_Fragment, 0, &ubo, 1);
+    const DkResHandle tex[2] = {dkMakeTextureHandle(sharp.imageId, kPresentLinearSamplerId),
+                                dkMakeTextureHandle(blur.imageId, kPresentLinearSamplerId)};
+    dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, tex, 2);
     dkCmdBufBindVtxAttribState(R.cmd, nullptr, 0);
     dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
     dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);

@@ -115,6 +115,13 @@ const Entry catalogue[] = {
      "frame: that blur holds the opposite-phase image on two of the seven shake frames, which looks like the game "
      "stuttering. Off: the original effect exactly.",
      "WWHD_MOD_BETTER_TREE_CUTS", better_tree_cuts, set_better_tree_cuts, false, true},
+#ifdef __SWITCH__
+    {"radial-screen-blur", "Radial screen blur", "Gameplay",
+     "Replaces the game's previous-frame blur (tree cuts, the Swift Sail, boss attacks) with a current-frame "
+     "radial blur: sharp in the center, softer toward the edges. Switch (deko3d) only. Off: the original frame "
+     "blur.",
+     "WWHD_MOD_RADIAL_BLUR", radial_blur, set_radial_blur, false, true},
+#endif
     // shown in Mods > More > Speedrun (overlay/mods_tab.h), not in the built-in list
     {"classic-wind-waker", "Classic Wind Waker (dive and storage)", "Speedrun",
      "Brings back the original GameCube Wind Waker behaviour that speedrun tricks use: the dive out of a ledge climb "
@@ -215,6 +222,9 @@ void load_saved() {
                [](float value) { if (std::floor(value) == value) set_targeting_letterbox_mode(int(value)); });
     number("mod.lock-on.range", "WWHD_MOD_LOCK_ON_RANGE", 1.f, 3.f, set_lock_on_range);
     number("mod.leaf-rise.height", "WWHD_MOD_LEAF_HEIGHT", 25.f, 400.f, set_leaf_rise_height);
+#ifdef __SWITCH__
+    number("mod.radial-screen-blur.strength", "WWHD_MOD_RADIAL_BLUR_STRENGTH", 0.f, 10.f, set_radial_blur_strength);
+#endif
     if (!std::getenv("WWHD_MOD_PROGRESS_ON_SCREEN")) {
         std::string v;
         if (hostui::get("mod.game-progress.on-screen", v) && (v == "0" || v == "1")) game_progress::set_on_screen(v == "1");

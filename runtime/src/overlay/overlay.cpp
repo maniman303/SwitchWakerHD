@@ -2188,6 +2188,18 @@ void builtin_options(const std::string& id) {
         help("Always off also removes bars while holding target without an enemy. Cutscenes and scripted cameras keep their bars.");
         if (const char* value = std::getenv("WWHD_TARGET_LETTERBOX_MODE"))
             note("WWHD_TARGET_LETTERBOX_MODE=%s overrides the saved choice at startup.", value);
+    } else if (id == "radial-screen-blur") {
+        option_slider(menu_i18n::tr("Blur strength"), mods::radial_blur_strength(), 0.f, 10.f, "%.1f",
+                      mods::set_radial_blur_strength, [](float value) {
+                          mods::set_radial_blur_strength(value);
+                          hostui::set("mod.radial-screen-blur.strength", std::to_string(value));
+                          mods::packages::remember_option("radial-screen-blur.strength", value);
+                      });
+        help(menu_i18n::tr("0: no blur (the mod stays on); 5: the first version's strength; 7.5: the default; "
+                           "10: twice as strong. The center of the screen stays sharp and the blur grows toward "
+                           "the edges."));
+        if (const char* override = std::getenv("WWHD_MOD_RADIAL_BLUR_STRENGTH"))
+            note(menu_i18n::tr("WWHD_MOD_RADIAL_BLUR_STRENGTH=%s overrides the saved strength at startup."), override);
     } else if (id == "direct-camera") {
         option_slider(menu_i18n::tr("Camera speed"), mods::camera_speed(), .5f, 2.f, "%.2fx", mods::set_camera_speed,
             [](float speed) { game_settings::set_camera_speed(speed); });  // as the item menu's settings page (game_settings.h)

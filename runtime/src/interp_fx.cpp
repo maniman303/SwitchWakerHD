@@ -48,6 +48,7 @@
 #include "interp_fade.h"
 #include "interp_slots.h"
 #include "interp_trail.h"
+#include "mods/mods.h"
 #include "runtime.h"
 #ifdef WWHD_DECOMP_FAST
 #include "cheapib/cheapib_s2.h"  // (stage 2: material animations noted on the logic pass)
@@ -3177,6 +3178,19 @@ void fx_ss_reset() {
 namespace interp { int output_fps(); }
 extern "C" void f_02732D3C_orig(Cpu*);
 extern "C" void hook_02732D3C(Cpu* c) {
+#ifdef __SWITCH__
+    // Radial screen blur (built-in mod, deko3d only): replace the previous-frame overlay with a
+    // current-frame radial blur. The rate byte is the original overlay's alpha; post it and let the
+    // original pass run with a zero rate, which keeps scene pass 13 fresh without the blend.
+    if (mods::radial_blur() && ld8(GD(0x101F4825))) {
+        const uint8_t rate = ld8(GD(0x101F4826));
+        mods::radial_blur_request(rate);
+        st8(GD(0x101F4826), 0);
+        f_02732D3C_orig(c);
+        st8(GD(0x101F4826), rate);
+        return;
+    }
+#endif
     static const bool off = getenv("WWHD_INTERP_BLUR") && !atoi(getenv("WWHD_INTERP_BLUR"));
     const uint32_t enabled = GD(0x101F4825), alpha_a = GD(0x101F4826), mtx = GD(0x1048CF84);
     const float n = interp::enabled() ? interp::output_fps() / 30.0f : 1.0f;
