@@ -18,7 +18,7 @@ Rules:
 | A1 | USA and EUR NROs build from the release zip (`package_release.sh`, then `make_sd.py`) | Both build; `tools/release/guard.py` passes |
 | A2 | `info` and the boot log of a build from the zip | The version is the tag (`vX.Y.Z+N (hash)`), not "dev (unknown)" (#20) |
 | A3 | Windows installer, `docs/installer-windows-tests.md` section A | All pass (#1, #28, #30) |
-| A3m | macOS installer: the zip from `publish-release.yml` (workflow_dispatch with `dry_run` checked), quarantined like a download | Opens after *Open Anyway*; a fresh `~/SwitchWakerHD-Build` installs, builds and copies to a card (`docs/mac-installer-plan.md` step 8) |
+| A3m | macOS installer: the zip from `publish-release.yml` (workflow_dispatch with `dry_run` and `macos` checked), quarantined like a download | Opens after *Open Anyway*; a fresh `~/SwitchWakerHD-Build` installs, builds and copies to a card (`docs/mac-installer-plan.md` step 8) |
 | A3l | Linux installer: the archive from `publish-release.yml` (`dry_run`), on a desktop | Extracts and opens; installs, builds and copies (`docs/linux-installer-plan.md` step 6) |
 | A3v | The SD card copy check (a card reader, each installer that ran in A3) | The log says "Copy checked: all N files on the card match"; a file changed on the card is copied again (#48) |
 | A3g | `make_sd.py` step 2 with the USA and EUR dumps | `content/: every file as in the USA/EU list: OK` (#48) |
@@ -116,8 +116,8 @@ release's commit or just after the tag.
 ## H. Publish
 
 1. **Publish:** Actions → **publish-release** → *Run workflow* with `version` (`vX.Y.Z`) and `annotation` (the tag
-   message). The run creates the annotated tag at the run's commit, builds the installers (a platform that fails is
-   a warning as long as one built), packages `SwitchWakerHD-vX.Y.Z.zip`, attaches the pinned shader template when
+   message, tick **macos** if this release ships the macOS installers). The run creates the annotated tag at the run's
+   commit, builds the installers (a requested platform that fails is a warning as long as one built), packages `SwitchWakerHD-vX.Y.Z.zip`, attaches the pinned shader template when
    `SHADER_TEMPLATE_DEPLOY_KEY` is set (#88), and leaves a **draft** release with every asset. Open the draft, check
    the description, click **Publish release**; nothing is public before that. Plan and the workflows to keep
    disabled: `docs/publish-release-plan.md`. The installer test path (A3m/A3l) is the same workflow with `dry_run`

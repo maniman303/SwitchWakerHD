@@ -1,7 +1,8 @@
 # Release, by hand: the "Run workflow" button is the decision. It creates the annotated tag at the commit the
-# run was started on, builds the installers tolerantly (a platform that fails is a warning, not a red run, as
-# long as one built), packages the source zip from the tag and leaves a COMPLETE DRAFT release. A human edits
-# the description and clicks "Publish release"; nothing is public before that. No PGO profiles are built.
+# run was started on, builds the installers tolerantly (Windows and Linux, plus macOS when the `macos` input is
+# checked; a requested platform that fails is a warning, not a red run, as long as one built), packages the source
+# zip from the tag and leaves a COMPLETE DRAFT release. A human edits the description and clicks "Publish release";
+# nothing is public before that. No PGO profiles are built.
 #
 # Plan and the list of workflows that must be disabled: docs/publish-release-plan.md
 name: publish-release
@@ -18,6 +19,10 @@ on:
         required: false
         default: ""
         type: string
+      macos:
+        description: "Also build the macOS installers (Apple silicon + Intel; the slowest runner)"
+        type: boolean
+        default: false
       dry_run:
         description: "Rehearse: no tag push, no release; installers + source zip become run artifacts"
         type: boolean
@@ -145,6 +150,8 @@ jobs:
 
   build-macos:
     needs: prepare
+    # Optional (input `macos`, off by default): the macOS runner is the slowest and the usual casualty.
+    if: inputs.macos
     runs-on: macos-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -241,6 +248,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       WINDOWS: ${{ needs.build-windows.outputs.built }}
       MACOS: ${{ needs.build-macos.outputs.built }}
+      MACOS_REQUESTED: ${{ inputs.macos }}
       LINUX: ${{ needs.build-linux.outputs.built }}
     steps:
       - uses: actions/checkout@v5
@@ -253,20 +261,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Gate (fail only if every platform failed)
+      - name: Gate (fail only if every requested platform failed)
         id: gate
         run: |
           ok=0; failed=""
-          for p in windows macos linux; do
-            case "$p" in
-              windows) b="$WINDOWS" ;;
-              macos) b="$MACOS" ;;
-              linux) b="$LINUX" ;;
-            esac
-            if [ "$b" = "true" ]; then ok=$((ok + 1)); else failed="$failed $p"; fi
-          done
+          if [ "$WINDOWS" = "true" ]; then ok=$((ok + 1)); else failed="$failed windows"; fi
+          if [ "$MACOS_REQUESTED" = "true" ]; then
+            if [ "$MACOS" = "true" ]; then ok=$((ok + 1)); else failed="$failed macos"; fi
+          fi
+          if [ "$LINUX" = "true" ]; then ok=$((ok + 1)); else failed="$failed linux"; fi
           if [ "$ok" -eq 0 ]; then
-            echo "::error::every platform failed; nothing to publish"
+            echo "::error::every requested platform failed; nothing to publish"
             exit 1
           fi
           if [ -n "$failed" ]; then
@@ -279,7 +284,11 @@ jobs:
             echo "| Platform | Built |"
             echo "|---|---|"
             echo "| Windows | $([ "$WINDOWS" = true ] && echo yes || echo no) |"
-            echo "| macOS | $([ "$MACOS" = true ] && echo yes || echo no) |"
+            if [ "$MACOS_REQUESTED" = "true" ]; then
+              echo "| macOS | $([ "$MACOS" = true ] && echo yes || echo no) |"
+            else
+              echo "| macOS | not requested |"
+            fi
             echo "| Linux | $([ "$LINUX" = true ] && echo yes || echo no) |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -393,7 +402,7 @@ jobs:
           echo "shader template: $got"
 
       - name: Upload the rehearsal artifacts
-        if: inputs.dry_run == true
+        if: inputs.dry_run
         uses: actions/upload-artifact@v5
         with:
           name: release-rehearsal
@@ -401,7 +410,7 @@ jobs:
           retention-days: 7
 
       - name: Replace any existing release for this tag
-        if: inputs.dry_run != true
+        if: ${{ !inputs.dry_run }}
         run: |
           ids=$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate -q ".[] | select(.tag_name == \"$VERSION\") | .id")
           for id in $ids; do
@@ -410,7 +419,7 @@ jobs:
           done
 
       - name: Push the tag
-        if: inputs.dry_run != true
+        if: ${{ !inputs.dry_run }}
         run: |
           remote=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | awk 'END { print $1 }')
           if [ "$TAG_STATE" = "absent" ]; then
@@ -430,7 +439,7 @@ jobs:
           fi
 
       - name: Create the draft release
-        if: inputs.dry_run != true
+        if: ${{ !inputs.dry_run }}
         env:
           FAILED: ${{ steps.gate.outputs.failed }}
         run: |
@@ -446,6 +455,10 @@ jobs:
             echo "- **By hand**: \`SwitchWakerHD-$VERSION.zip\` (see \`INSTALL.md\` inside)"
             echo
             echo "Your saves and settings stay when you build a newer release over the old one."
+            if [ "$MACOS_REQUESTED" != "true" ]; then
+              echo
+              echo "macOS installers are not included in this release (not requested)."
+            fi
             if [ -n "$FAILED" ]; then
               echo
               echo "> [!WARNING]"
@@ -463,7 +476,12 @@ jobs:
           {
             echo "## $VERSION"
             echo
-            echo "Platforms: Windows $([ "$WINDOWS" = true ] && echo yes || echo no), macOS $([ "$MACOS" = true ] && echo yes || echo no), Linux $([ "$LINUX" = true ] && echo yes || echo no)"
+            if [ "$MACOS_REQUESTED" = "true" ]; then
+              mac="macOS $([ "$MACOS" = true ] && echo yes || echo no)"
+            else
+              mac="macOS not requested"
+            fi
+            echo "Platforms: Windows $([ "$WINDOWS" = true ] && echo yes || echo no), $mac, Linux $([ "$LINUX" = true ] && echo yes || echo no)"
             echo
             echo "| Asset | Size | SHA256 |"
             echo "|---|---|---|"

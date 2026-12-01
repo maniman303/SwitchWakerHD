@@ -16,7 +16,7 @@ Nothing is public until step 3. This document replaces the previous drafts.
 | Manual only; the button is the decision | §2 |
 | Inputs: version + annotation (tag message) | §2 |
 | The workflow creates the annotated tag; never by hand | §5, §7 |
-| Build Windows, macOS and Linux installers | §6 |
+| Build Windows and Linux installers; macOS only when the `macos` input is checked (off by default) | §6 |
 | Fail only if **all** platforms fail; warnings otherwise | §6 |
 | `SwitchWakerHD-<tag>.zip` + `.sha256` in the release | §5 |
 | All assets the installer downloads, correctly named | §8 |
@@ -53,6 +53,10 @@ on:
         required: false
         default: ""
         type: string
+      macos:
+        description: "Also build the macOS installers (Apple silicon + Intel; the slowest runner)"
+        type: boolean
+        default: false
       dry_run:
         description: "Rehearse (no tag push, no release); everything becomes run artifacts"
         type: boolean
@@ -69,6 +73,9 @@ on:
 - `dry_run` is optional but keeps the installer test path that checklist A3m/A3l use today (see §7). It rehearses
   everything except the remote side: local tag, source zip, verification, merged assets and hashes are uploaded as
   run artifacts; nothing is pushed or created.
+- `macos` is **off by default**: the macOS runner is the slowest and the usual casualty. With it unchecked the
+  `build-macos` job is skipped entirely and the draft simply has no macOS installers (a note in the description);
+  checking it makes macOS a requested platform like Windows and Linux.
 
 ---
 
@@ -135,7 +142,7 @@ Set `user.name=github-actions[bot]` + its users.noreply email first: annotated t
 | Job | Runner | Command |
 |---|---|---|
 | `build-windows` | `windows-latest` | `dotnet publish installer/windows/SwitchWakerHD.Installer.csproj -c Release -p:Version=$SEMVER -p:WwhdRelease=$WWHD_RELEASE -o installer/bin` |
-| `build-macos` | `macos-latest` | `DOTNET=dotnet installer/build-mac.sh "$VERSION"` → AppleSilicon + Intel zips |
+| `build-macos` | `macos-latest` | **only when `macos` is checked:** `DOTNET=dotnet installer/build-mac.sh "$VERSION"` → AppleSilicon + Intel zips |
 | `build-linux` | `ubuntu-24.04` | `DOTNET=dotnet installer/build-linux.sh "$VERSION"` → x64 + arm64 tarballs |
 
 - `WWHD_RELEASE` stays empty (the installers then follow `releases/latest` at run time, which is correct: the
@@ -148,19 +155,21 @@ Set `user.name=github-actions[bot]` + its users.noreply email first: annotated t
   a timeout or a dead runner fails the job outside any step; without it the run turns red.
 - The trap: with job-level `continue-on-error`, **`needs.<job>.result` reports `success` even for a failed job**.
   The gate must use the jobs' `built` **outputs** (empty when the job never ran), never `needs.*.result`.
-- The gate is the first step of `publish`:
+- The gate is the first step of `publish`; only requested platforms count:
   ```bash
   ok=0; failed=""
-  for p in windows macos linux; do
-    case "$p" in windows) b="$WINDOWS";; macos) b="$MACOS";; linux) b="$LINUX";; esac
-    if [ "$b" = "true" ]; then ok=$((ok+1)); else failed="$failed $p"; fi
-  done
-  [ "$ok" -gt 0 ] || { echo "::error::every platform failed; nothing to publish"; exit 1; }
+  [ "$WINDOWS" = true ] && ok=$((ok+1)) || failed="$failed windows"
+  if [ "$MACOS_REQUESTED" = true ]; then
+    [ "$MACOS" = true ] && ok=$((ok+1)) || failed="$failed macos"
+  fi
+  [ "$LINUX" = true ] && ok=$((ok+1)) || failed="$failed linux"
+  [ "$ok" -gt 0 ] || { echo "::error::every requested platform failed; nothing to publish"; exit 1; }
   ```
-  (`$WINDOWS` etc. come from the `built` outputs through `env:`.)
+  (`$WINDOWS`, `$MACOS` come from the `built` outputs; `$MACOS_REQUESTED` from the input.)
 - A failed platform is a red job inside a green run, a warning annotation and a summary row; it is not "skipped"
-  (GitHub only shows skipped for conditionals), and the draft's description names it. If all three fail: no tag,
-  no draft, red run.
+  (GitHub only shows skipped for conditionals), and the draft's description names it. **A macOS job skipped because
+  `macos` was off is not a failure**: the summary says "not requested" and the draft says macOS is not included.
+  If every requested platform fails: no tag, no draft, red run.
 
 ---
 
@@ -204,14 +213,14 @@ The workflow **never publishes**. Step 3 of the user's flow is a human click.
 |---|---|---|
 | `SwitchWakerHD-vX.Y.Z.zip` + `.sha256` | `publish` (tag) | yes |
 | `SwitchWakerHD-Installer.exe` + `.sha256` | `build-windows` | yes* |
-| `SwitchWakerHD-Installer-macOS-AppleSilicon.zip` + `.sha256` | `build-macos` | yes* |
-| `SwitchWakerHD-Installer-macOS-Intel.zip` + `.sha256` | `build-macos` | yes* |
+| `SwitchWakerHD-Installer-macOS-AppleSilicon.zip` + `.sha256` | `build-macos` (when `macos` is checked) | optional |
+| `SwitchWakerHD-Installer-macOS-Intel.zip` + `.sha256` | `build-macos` (when `macos` is checked) | optional |
 | `SwitchWakerHD-Installer-linux-x64.tar.gz` + `.sha256` | `build-linux` | yes* |
 | `SwitchWakerHD-Installer-linux-arm64.tar.gz` + `.sha256` | `build-linux` | yes* |
 | `shader-template.sealed` + `.sha256` | private repo, pinned | optional |
 
-\* present only for platforms that built; at least one full set is guaranteed by the gate. **No PGO** profiles
-(`pgo-profile-*.zip`) are produced — deferred, and the installers/`make_sd.py` handle their absence.
+\* present only for requested platforms that built; at least one full set is guaranteed by the gate. **No PGO**
+profiles (`pgo-profile-*.zip`) are produced — deferred, and the installers/`make_sd.py` handle their absence.
 
 Names are fixed: the installers compose URLs from the tag and these names, and `INSTALL.md` links to
 `/releases/latest/download/<fixed name>`.
@@ -322,13 +331,15 @@ pressing Run workflow.
 ## 13. Test plan
 
 1. YAML parses; every `needs.*.outputs.*` exists.
-2. `dry_run: true`: three builds (or a tolerated failure), zip + verification, merged `dist/` as a run artifact,
-   no pushed tag, no release.
+2. `dry_run: true` with **`macos` unchecked (the default)**: Windows + Linux build, no macOS job runs, zip +
+   verification, merged `dist/` as a run artifact, no pushed tag, no release. Repeat with `macos` checked: three
+   builds.
 3. Happy path with a test version: annotated tag, **draft** with the full asset set, names/hashes exact, release
    still a draft; publish it in the UI; `releases/latest` resolves to it; zip's `cmake/version.txt` == version.
+   With `macos` off, the draft has no macOS assets and says so.
 4. Force one platform to fail: green run, warning + summary row, draft warns and omits that platform; re-run the
-   same version/commit replaces the draft.
-5. Force all three to fail: red run, no tag, no draft.
+   same version/commit replaces the draft. (With `macos` off, forcing Windows to fail still publishes Linux only.)
+5. Force all requested platforms to fail (Windows + Linux with `macos` off): red run, no tag, no draft.
 6. Same version on a different commit: `prepare` fails with the bump message.
 7. No shader-template secret: draft without the template; installer falls back.
 8. Publish the draft → no other workflow runs (all disabled).
