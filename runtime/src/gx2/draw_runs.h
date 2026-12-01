@@ -26,6 +26,16 @@
 
 namespace draw_runs {
 
+#ifdef WWHD_HAS_DEKO3D
+// The deko3d grass whitelist (the same three guest vertex-program sizes as batch_dk.cpp's can_hold): the draws that
+// may take part in a same-state run. Checked per draw before the renderer hook, so a non-grass draw costs a few loads.
+inline bool deko_grass_program(const uint32* regs) {
+    if (regs[Latte::REGADDR::VGT_GS_MODE]) return false;
+    const uint32 vsSize = regs[mmSQ_PGM_START_VS + 1] << 3;
+    return vsSize == 832 || vsSize == 1120 || vsSize == 1648;
+}
+#endif
+
 inline bool batch_on() {
     static const bool enabled = [] {
         const bool v = draw_batch::switch_on("WWHD_VK_BATCH_RUNS");
@@ -72,6 +82,7 @@ struct Stats {
     uint64_t heldRuns = 0, heldPieces = 0, batchedRuns = 0, batchedPieces = 0;
     uint64_t indexRuns = 0, indexPieces = 0, indexCopied = 0, indexReused = 0, indexRefused = 0;
     uint64_t notCandidate = 0, notAllowed = 0, breakWrite = 0, breakOp[256] = {};  // (why the next draw could not join)
+    uint64_t continuations = 0;  // (deko3d) draws offered as a same-state continuation (no hold)
     std::unordered_map<uint32_t, uint64_t> breakReg;  // (diagnostic) the first register that ended a run
 };
 inline Stats g_stats;
@@ -410,6 +421,8 @@ inline void log_stats() {
         if (s.breakOp[o]) k += snprintf(ops + k, sizeof ops - k, " op%d:%.1f", o, s.breakOp[o] / f);
     LOG("[gx2]   draws noted for a run: not candidate %.1f, not allowed %.1f; ended by a write %.1f, by an op:%s",
         s.notCandidate / f, s.notAllowed / f, s.breakWrite / f, ops);
+    if (s.continuations)
+        LOG("[gx2]   same-state continuations (deko3d, offered to the renderer): %.1f", s.continuations / f);
     {
         std::vector<std::pair<uint64_t, uint32_t>> v;
         for (auto& [r, x] : s.breakReg) v.push_back({x, r});
@@ -440,6 +453,37 @@ inline bool before_op(Op op, const uint32* p, uint32 n) {
         }
         return false;
     case OP_DRAW: case OP_DRAW_INDEXED:
+#ifdef WWHD_HAS_DEKO3D
+        // deko3d draws its same-state draws at their own position: no hold, no batch. A draw whose arguments are
+        // the previous one's is a continuation; the renderer checks the changed blocks (and the shader) and replays
+        // it. can_hold() is asked only when a new sequence starts, so the common continuation costs one argument
+        // compare, not a block scan per draw.
+        {
+            // A draw that is not grass and has no sequence pending can neither continue nor start one: leave the
+            // hook before its argument work. (The common case: most of a frame's draws.)
+            if (!g_last.valid && !deko_grass_program(g_regs)) return false;
+            const bool candidate = (n == 4 || n == 6) && draw_instances(op, p) == 1;
+            const bool same = candidate && g_last.valid && op == g_last.op && n == g_last.n &&
+                              !memcmp(p, g_last.args, n * 4);
+            if (same) {
+                g_last.valid = true;
+                ++g_stats.continuations;
+            } else {
+                const bool allow = candidate && hold_allowed() && deko_grass_program(g_regs) &&
+                                   draw_batch::can_hold() && draw_batch::can_hold()(g_regs);
+                g_last.valid = allow;
+                if (allow) {
+                    g_last.op = op;
+                    g_last.n = n;
+                    memcpy(g_last.args, p, n * 4);
+                }
+                if (!candidate) ++g_stats.notCandidate;
+                else if (!allow) ++g_stats.notAllowed;
+            }
+            draw_batch::continues() = same;
+        }
+        return false;  // (executed now: the renderer replays it or draws it fully)
+#else
         if (g_irun.on) {
             if (index_continues(op, p, n)) {
                 index_add(op, p);
@@ -460,6 +504,7 @@ inline bool before_op(Op op, const uint32* p, uint32 n) {
         }
         if (held_take(op, p, n)) return true;
         return false;  // (executed as usual; g_last notes it)
+#endif
     default:
         flush_all();
         if (g_last.valid) ++g_stats.breakOp[op & 0xFF];

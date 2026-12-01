@@ -31,6 +31,10 @@ inline const Batch*& current() { return t_current; }
 // the renderer drew current() (set by the renderer; cleared by gx2 before each run)
 extern thread_local bool t_consumed;
 inline bool& consumed() { return t_consumed; }
+// (deko3d) this draw continues the previous one: the same arguments and no register changed but the addresses of
+// vertex-shader uniform blocks (deko's draw_runs before_op sets it; the renderer replays the draw at its position)
+extern thread_local bool t_continues;
+inline bool& continues() { return t_continues; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);

@@ -957,7 +957,8 @@ falling total means the replay is working.
 
 ## 12. Switch/A-B and release policy
 
-- `WWHD_DK_RUNS` (default off): installs the hook and lets gx2 hold runs.
+- `WWHD_DK_RUNS` (on by default: a measured performance feature; `=0` turns it off): installs the hook and lets
+  gx2 recognize same-state continuations.
 - `WWHD_DK_REPLAY` (default on when runs are on): accepts with O1.
 - Dev tab: "Same-state draw runs", "Replay held runs"; not saved. `AGENTS.md`: test options go in
   the Dev tab, off by default, and a new diagnostic ships off.
@@ -1480,7 +1481,8 @@ tools/switch/perf_test.py toggle --nro build/switch-dk/wwhd.nro \
 ```
 
 Read the verdict, render-thread busy, `us per draw`, and `[gx2] draw runs` / `[dk] draw runs`. A gain
-only in the second A/B is replay; a loss in the hold-only window means the hold overhead is real.
+only in the second A/B is replay; the first A/B is the net the feature delivers (the second now measures
+the replay against its own detection-only window, not a hold).
 
 ### Console A/B (outset_grass, ~6 900 draws, 22:32-22:48)
 
@@ -1498,6 +1500,37 @@ needs to happen at run start. It is replaced by one `submitted_uniforms_id()` co
 `set_vs_block_addrs` now writes only the changed block words. Eden after the change: hold-only is level
 with runs off (4.8-4.9 us/draw) and replay is 4.1-4.2 us/draw. The console A/B above is the pre-change
 build; rerun it with the rebuilt NRO to confirm the net.
+
+## 20. Current: O1 at draw time (no hold)
+
+The hold was the remaining cost: the replay itself was -3.5 ms/frame against the fallback, but deferring
+the pieces cost +2.9 ms, so the net was only ~-0.6 ms. The current deko3d implementation keeps the replay
+and removes the deferral:
+
+- gx2's `before_op` no longer holds a run for deko3d. On every single-instance draw it asks the renderer's
+  `can_hold` (the grass programs, the submitted-block coverage) whether the draw **may continue** the
+  previous one. If the arguments are the same and the only register changes were vertex-shader block
+  addresses, it sets `draw_batch::continues()` and executes the draw at its position.
+- `draw_batch::continues()` is not a batch: the renderer keeps `SameStateDraw` (the last full draw's
+  shader, arguments, bound index list, trim, program registers, block addresses, state epoch and frame).
+  A continuation builds a 2-piece `Batch` (piece 0 = the previous draw, already drawn; piece 1 = this one)
+  and calls the existing `plan_replay`/`replay_pieces`, so only the changed blocks/support entries are
+  rebound before the draw. Everything else stays bound from the previous draw.
+- `note_same_draw` after a full draw records the state for the next one; `skip` and the frame start clear
+  it. No guest memory is written and no shader variant is added.
+- `can_hold` is asked only when a sequence starts; a continuation compares the arguments (and the renderer
+  checks the changed blocks' snapshot coverage), so the detection costs one compare per draw instead of a
+  16-block scan. This is what removed the last ~2 ms of detection overhead.
+- The feature is **on by default** (a measured performance feature; `WWHD_DK_RUNS=0` and the Dev tab switch
+  turn it off, not saved).
+- The `drawreplay` switch now selects replay vs the full path; `0` still runs the detection (the
+  detection-only A/B window), `1` replays. `drawruns 0` is the true baseline (no detection).
+
+Validation: Eden's tall-grass state shows `[dk] draw runs per frame: ~500 replayed (... support pushes)`
+with no declines and the full grass picture; the per-draw work of the replayed draws is the changed block
+and support patch only. The console A/B below is the decision:
+`drawruns 0` vs `1` is the net, `drawreplay 0` vs `1` is the replay against the detection-only window.
+
 
 
 

@@ -1,19 +1,20 @@
 // Same-state draw runs on deko3d: the hook and the O1 replay switches (gfx/deko/draw.cpp does the replay).
 //
-// gx2/draw_runs.h holds consecutive one-instance draws that differ only in vertex-shader uniform block
-// addresses (the grass draws one tuft a draw, each with its own matrix block) and offers them to the
-// renderer as one draw with draw_batch::current() set. This renderer draws piece 0 through the normal
-// path and replays the rest with only their changed blocks (docs/grass-batching-o1-replay-plan.md).
+// gx2/draw_runs.h recognizes, at each draw's own position, a one-instance draw that continues the previous one
+// (same arguments, only vertex-shader uniform block addresses changed; the grass draws one tuft a draw, each with
+// its own matrix block) and sets draw_batch::continues(). This renderer rebuilds only the changed blocks/support
+// entries and draws it (docs/grass-batching-o1-replay-plan.md, section 20). There is no hold and no batch.
 //
-// WWHD_DK_RUNS installs the hook (off by default; the Dev tab toggles it while the game runs).
-// WWHD_DK_REPLAY (on when the hook is on) accepts a run with the replay; off leaves the runs held but
-// declines them, which measures the hold overhead against the old full path.
+// WWHD_DK_RUNS installs the hook (on by default: it is a measured performance feature; the Dev tab switches it
+// while the game runs; WWHD_DK_RUNS=0 turns it off).
+// WWHD_DK_REPLAY (on when the hook is on) replays a recognized continuation; off draws every draw the full way
+// (the detection-only A/B window).
 #pragma once
 #include <cstdint>
 
 namespace deko_batch {
 
-// Why a held run was not replayed (the counters behind the [dk] draw runs line).
+// Why a same-state continuation was not replayed (the counters behind the [dk] draw runs line).
 enum class Decline : uint8_t {
     kRunsOff,
     kReplayOff,
@@ -32,11 +33,11 @@ enum class Decline : uint8_t {
 };
 
 struct Stats {
-    uint64_t runs = 0;             // runs replayed as N GPU draws
-    uint64_t pieces = 0;           // pieces in them
+    uint64_t runs = 0;             // continuations replayed (one draw each)
+    uint64_t pieces = 0;           // the same, as draws
     uint64_t blocks = 0;           // per-piece UBO binds
     uint64_t bytes = 0;            // scratch bytes allocated
-    uint64_t supportPushes = 0;    // pieces whose ufBlock was repacked/pushed
+    uint64_t supportPushes = 0;    // continuations whose ufBlock was repacked/pushed
     uint64_t why[static_cast<uint32_t>(Decline::kCount)]{};
 };
 
@@ -45,7 +46,11 @@ bool replay_on();    // the Dev tab / WWHD_DK_REPLAY switch
 void set_runs(bool on);
 void set_replay(bool on);
 
-// May a draw with these registers start a held run? (no geometry shader; more refusals are in draw.cpp)
+// The whitelist part of can_hold, cheap enough for the per-draw hook: the three tall-grass vertex programs and no
+// geometry shader. A draw that is not one skips the hook's block scan entirely.
+bool grass_program(const uint32_t* regs);
+
+// May a draw with these registers continue a same-state run? (grass_program() and the submitted-block coverage)
 bool can_hold(const uint32_t* regs);
 
 // Registers can_hold once (renderer init / first frame) and refreshes runs_requested from runs_on().

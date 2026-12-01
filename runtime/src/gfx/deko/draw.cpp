@@ -662,6 +662,24 @@ struct IndexList {
     uint32_t minIndex = 0, maxIndex = 0;  // the vertices the list reads (restart index excluded)
 };
 
+// (deko3d, O1 at draw time) The last draw that took the full path: the state it bound is what the next same-state
+// draw (draw_batch::continues()) reuses. frame, stateEpoch and epoch prove that nothing outside the registers
+// changed; the arguments, the program registers and the block addresses must match too.
+struct SameStateDraw {
+    bool valid = false;
+    uint64_t frame = ~0ull;
+    uint64_t stateEpoch = 0, epoch = 0;
+    Shader* vs = nullptr;
+    uint32_t prim = 0, count = 0, indexType = 0, indexAddr = 0, baseVertex = 0, instances = 0, trim = 0;
+    uint32_t vsProgram = 0, vsSize = 0, psProgram = 0, psSize = 0;
+    DkPrimitive mode = DkPrimitive_Triangles;
+    bool indexed = false;
+    IndexList indices;
+    uint32_t addr[16] = {};
+};
+SameStateDraw g_sameDraw;
+draw_batch::Batch g_sameBatch;  // the 2-piece batch a continuation is planned with (BSS: 64 KiB)
+
 template <int Type, class Out>
 void build_indices(const uint8_t* src, uint32_t count, uint32_t prim, bool restart, uint32_t restartIndex,
                    std::vector<Out>& out, uint32_t& minIndex, uint32_t& maxIndex) {
@@ -1003,6 +1021,7 @@ namespace {
 void skip(uint64_t& reason) {
     reason++;
     R.skippedDraws++;
+    g_sameDraw.valid = false;  // the state the previous full draw bound is not what a continuation expects
 }
 }  // namespace
 
@@ -1086,6 +1105,7 @@ void draw_frame_start() {
     deko_batch::install();  // the hook once, and the Dev tab's run switch for this frame
     // a new command list: whatever earlier frames bound is not relied upon
     forget_state();
+    g_sameDraw.valid = false;  // (O1 draw-time: no continuation across frames)
     g_frameDraws = 0;
     static bool logged = false;
     if (!logged) {
@@ -1576,6 +1596,71 @@ void replay_pieces(const uint32_t* r, const draw_batch::Batch& run, const Replay
     restore_vs_addrs(r, saved);
 }
 
+// ---- O1 at draw time (deko3d): the continuation of a same-state run, no hold
+// draw_batch::continues() says this draw has the previous one's arguments and that only vertex-shader uniform block
+// addresses changed (gx2's draw_runs before_op). The state the previous full draw bound is still bound, so the
+// draw is replayed exactly as the held run's pieces were: a 2-piece batch whose piece 0 is the previous draw
+// (already drawn) and piece 1 this one, planned and replayed by plan_replay/replay_pieces.
+bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
+                         uint32_t baseVertex, uint32_t instances) {
+    if (!draw_batch::continues() || !deko_batch::replay_on()) return false;
+    if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
+    SameStateDraw& s = g_sameDraw;
+    if (!s.valid || !s.vs || s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch) return false;
+    if (s.instances != 1 || instances != 1 || prim != s.prim || count != s.count || indexType != s.indexType ||
+        indexAddr != s.indexAddr || baseVertex != s.baseVertex)
+        return false;
+    if (r[mmSQ_PGM_START_VS] != s.vsProgram || r[mmSQ_PGM_START_VS + 1] != s.vsSize ||
+        r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
+        return false;
+    if (is_occlusion(r, true) || is_occlusion(r, false)) return false;
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < 16; ++i)
+        if (r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] != s.addr[i]) changed |= 1u << i;
+    // No address change: the pieces would share a block whose bytes the game may have rewritten; the full path
+    // re-reads it (plan_replay declines these too).
+    if (!changed) return false;
+    // The run start's can_hold checked every block; a continuation checks only the blocks whose address changed.
+    for (uint32_t i = 0; i < 16; ++i) {
+        if (!(changed & (1u << i))) continue;
+        const uint32_t size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1, 0x10000);
+        if (!gx2::submitted_uniform_covers(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7], size)) return false;
+    }
+    draw_batch::Batch& run = g_sameBatch;
+    run.count = 2;
+    run.blocks = changed;
+    memcpy(run.addrs[0], s.addr, sizeof s.addr);
+    for (uint32_t i = 0; i < 16; ++i) run.addrs[1][i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+    ReplayPlan plan;
+    if (!plan_replay(r, run, *s.vs, plan)) return false;  // (the full path draws it and becomes the new start)
+    replay_pieces(r, run, plan, *s.vs, s.mode, s.count, s.indexed, s.indices, s.baseVertex, s.trim);
+    deko_batch::note_replay(1, plan.blockCount, plan.scratchBytes, plan.supportMask ? 1 : 0);
+    for (uint32_t i = 0; i < 16; ++i) s.addr[i] = run.addrs[1][i];
+    return true;
+}
+
+// the full path just drew this draw: remember the state it bound for the next continuation
+void note_same_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
+                    uint32_t baseVertex, uint32_t instances, Shader* vs, DkPrimitive mode, bool indexed,
+                    const IndexList& indices, uint32_t trim) {
+    SameStateDraw& s = g_sameDraw;
+    if (instances != 1 || !vs) {  // (a multi-instance draw, or no shader: not a continuation start)
+        s.valid = false;
+        return;
+    }
+    s.valid = true;
+    s.frame = R.frame;
+    s.stateEpoch = R.stateEpoch;
+    s.epoch = gs.epoch;
+    s.vs = vs;
+    s.prim = prim, s.count = count, s.indexType = indexType, s.indexAddr = indexAddr;
+    s.baseVertex = baseVertex, s.instances = instances, s.trim = trim;
+    s.vsProgram = r[mmSQ_PGM_START_VS], s.vsSize = r[mmSQ_PGM_START_VS + 1];
+    s.psProgram = r[mmSQ_PGM_START_PS], s.psSize = r[mmSQ_PGM_START_PS + 1];
+    s.mode = mode, s.indexed = indexed, s.indices = indices;
+    for (uint32_t i = 0; i < 16; ++i) s.addr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+}
+
 void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                uint32_t baseVertex, uint32_t instances) {
     static uint32_t drawSample = 0;
@@ -1583,6 +1668,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     SampledTime timer{R.perf.drawNs, timed};
     if (!count || !instances || ((prim == 0x13 || prim == 0x14) && count < 4)) return;
     if (r[REGADDR::PA_CL_CLIP_CNTL] & (1 << 22)) return;  // rasterization disabled
+    // (O1 at draw time) this draw continues the previous full draw: replay it here, no hold
+    if (!draw_batch::current() && same_state_continue(r, prim, count, indexType, indexAddr, baseVertex, instances))
+        return;
     // (WWHD_DK_RUNS) the held run this draw is for (null for an ordinary draw)
     const draw_batch::Batch* const run = draw_batch::current();
     if (run) {
@@ -2782,7 +2870,11 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     }
     g_traceTextures.clear();
     g_traceVertices.clear();
-    if (!run) note_draw_recorded();  // (a replayed run counted piece 0 and each piece above)
+    if (!run) {
+        note_draw_recorded();  // (a held run counted piece 0 and each piece above)
+        // (O1 at draw time) the state this full draw bound is what the next same-state draw reuses
+        note_same_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, mode, indexed, indices, trim);
+    }
 }
 }  // namespace
 

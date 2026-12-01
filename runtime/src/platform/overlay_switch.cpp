@@ -501,7 +501,7 @@ void tab_developer() {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
         "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
-        "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay held runs"};
+        "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay same-state draws"};
     static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
     static const char* const optWhat[] = {
         "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -519,10 +519,10 @@ void tab_developer() {
         "Three per-draw caches of the title-screen round: a little-endian index list uploaded as written, a front\n"
         "cache for the program pairs that alternate within a frame, and a shader's packed uniform block rebuilt\n"
         "only when its inputs changed. Off: each falls back to its older path.",
-        "Holds consecutive draws that differ only in their vertex-shader matrix block (the grass) and draws them\n"
-        "again with only that block changed. Off: the ordinary draw path.",
-        "Draws a held run piece by piece with its own block. Off leaves the runs held but declines them, which\n"
-        "shows the hold overhead against the ordinary path (the A/B's middle window).",
+        "Recognizes consecutive draws that differ only in their vertex-shader matrix block (the grass); with\n"
+        "Replay on, the following ones are drawn again with only that block changed. Off: the ordinary draw path.",
+        "Replays a recognized same-state draw with only its changed block (and support entry) instead of the full\n"
+        "draw path. Off: they are recognized but every draw takes the full path (the A/B's middle window).",
     };
     static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
     auto opt_switch = [](int i, int column) {

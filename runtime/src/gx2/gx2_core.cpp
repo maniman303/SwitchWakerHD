@@ -54,6 +54,7 @@
 namespace draw_batch {  // (gfx/draw_batch.h: defined here, once; draw_runs.h)
 thread_local const Batch* t_current = nullptr;
 thread_local bool t_consumed = false;
+thread_local bool t_continues = false;
 CanHold g_canHold = nullptr;
 std::atomic<bool> t_runsRequested{false};
 }  // namespace draw_batch
@@ -1302,7 +1303,11 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     if (drawoff::g_census) drawoff::g_tag = op;  // (the census notes which command read a range)
 #endif
     rprof::Op kind;
-    if (draw_runs::any_on() && draw_runs::before_op(op, p, n)) return;  // (draw_runs.h)
+    // (draw_runs.h) OP_CALL has no register effect of its own (the nested commands are intercepted as they
+    // execute); NOP and DEBUG_CONTEXT change nothing. Skipping the hook for them takes it off most commands.
+    if (op != OP_CALL && op != OP_NOP && op != OP_DEBUG_CONTEXT && draw_runs::any_on() &&
+        draw_runs::before_op(op, p, n))
+        return;
     if (run_census::on()) [[unlikely]] {  // (diagnostics: draw_run_census.h)
         if (op == OP_SET_REGS) { if (n && p[0] < kNumRegs && n - 1 <= kNumRegs - p[0]) run_census::regs(g_regs, p[0], p + 1, n - 1); }
         else if (op == OP_DRAW || op == OP_DRAW_INDEXED) run_census::draw(g_regs, op, p, n, op == OP_DRAW_INDEXED);

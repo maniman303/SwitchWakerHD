@@ -73,8 +73,9 @@ enum DrawOpt : int {
     // WWHD_DK_UBO_INPUT_MEMO; see the Dev tab's text). The reused color target clear of the flicker fix
     // (WWHD_DK_CLEAR_NEW_TARGETS) is not a choice: it is always on, the env switch only for tests.
     kOptRecentCaches,
-    // same-state draw runs (gfx/deko/batch_dk.h; off by default): hold consecutive draws that differ only in their
-    // vertex-shader matrix blocks, and replay them with only those blocks changed (docs/grass-batching-o1-replay-plan.md)
+    // same-state draw runs (gfx/deko/batch_dk.h; on by default, a performance feature): recognize consecutive
+    // draws that differ only in their vertex-shader matrix blocks and replay them with only those blocks changed
+    // (docs/grass-batching-o1-replay-plan.md)
     kOptDrawRuns, kOptDrawReplay,
     kDrawOpts
 };
