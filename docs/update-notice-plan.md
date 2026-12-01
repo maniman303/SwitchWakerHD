@@ -8,7 +8,8 @@ dump. This first version only says that a new release is out.
 
 - At start, when Dev tab > Updates > "Check for updates at start" (`switchUpdateCheck`, on by default) is
   on and the build has a release version (`build::version()` starts with vX.Y.Z; "dev" never checks): a
-  background thread GETs `https://api.github.com/repos/centollOS/SwitchWakerHD/releases/latest` and
+  background thread GETs `https://api.github.com/repos/maniman303/SwitchWakerHD/releases/latest` (this fork's
+  releases, the ones the installers download) and
   compares `tag_name` with the build's version (a build past a tag, `v0.4.7+55`, is not older than v0.4.7).
 - HTTPS through libnx's ssl service (the console's CA store, peer CA and host name verified) on a plain
   socket: no switch-curl, so the installers and build scripts need no new devkitPro package. HTTP/1.0 with

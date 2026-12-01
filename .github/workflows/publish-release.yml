@@ -98,6 +98,38 @@ jobs:
         if: github.ref_type == 'branch' && github.ref_name != github.event.repository.default_branch
         run: echo "::warning::Releasing from '$GITHUB_REF_NAME', not the default branch; use a commit CI has tested."
 
+      # The update notice asks for /releases/latest and can only read a vX.Y.Z tag (update_notice_core.h parses
+      # nothing else), so a release published under another tag, or an older version published last, costs every
+      # player the notice. /releases/latest is the most recently *published* release, not the highest version.
+      - name: Check the version tags the update check reads
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          latest=$(gh api "repos/$GH_REPO/releases/latest" -q .tag_name 2>/dev/null || true)
+          published=$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate \
+            -q '.[] | select(.draft | not) | .tag_name' 2>/dev/null | grep -v '^$' || true)
+          schema='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          odd=$(printf '%s\n' "$published" | grep -vE "$schema" | grep -v '^$' | paste -sd, - || true)
+          if [ -n "$odd" ]; then
+            echo "::warning title=Release tags that are not vX.Y.Z::$odd — the game's update check can read no other form, so if /releases/latest resolves to one of them, no player is offered an update."
+          fi
+          if [ -z "$latest" ]; then
+            echo "no published release yet (or the API could not be read); $VERSION would be the first"
+          elif ! printf '%s' "$latest" | grep -qE "$schema"; then
+            echo "::warning title=/releases/latest is not a version::it returns '$latest', which the game cannot parse (it needs vX.Y.Z), so every build's check fails there."
+          fi
+          newest=$(printf '%s\n' "$published" | sed -nE 's/^v?([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -1)
+          if [ -z "$newest" ]; then
+            echo "no published vX.Y.Z release to compare with; $VERSION is the first"
+            exit 0
+          fi
+          mine=${VERSION#v}
+          if [ "$mine" != "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$mine" | sort -V | tail -1)" = "$newest" ]; then
+            echo "::warning title=Older than the published release::v$newest is already published and /releases/latest returns it; publishing $VERSION now would make players on v$newest be told they are up to date."
+          else
+            echo "newest published version: v$newest (this one: $VERSION)"
+          fi
+
   # Order and the failure policy: docs/publish-release-plan.md §6. Job-level continue-on-error covers a runner
   # that never starts (the usual macOS case); each job's `built` output, never needs.*.result, drives the gate.
   build-windows:
@@ -318,15 +350,78 @@ jobs:
         run: |
           zip="build/release/SwitchWakerHD-$VERSION.zip"
           [ -f "$zip" ] || { echo "::error::$zip was not produced"; exit 1; }
-          first=$(unzip -p "$zip" "SwitchWakerHD-$VERSION/cmake/version.txt")
-          first=${first%%$'\n'*}
-          if [ "$first" != "$VERSION" ]; then
-            echo "::error::the zip's cmake/version.txt says '$first', not '$VERSION' (the tag must exist before archiving)"
-            exit 1
-          fi
           unzip -l "$zip" > build/release/zip-listing.txt
           grep -q "/tools/switch/make_sd.py$" build/release/zip-listing.txt || { echo "::error::tools/switch/make_sd.py is not in the zip"; exit 1; }
-          echo "source zip: $(stat -c %s "$zip") bytes, version $first"
+
+      # The version a player's NRO reports comes from this zip: cmake/version.txt (git archive fills it in with
+      # git describe of the tag) is what cmake/BuildInfo.cmake reads when there is no .git, which is how the
+      # installers and make_sd.py build. The in-game update check (runtime/src/platform/update_notice_switch.cpp)
+      # compares that string with /releases/latest's tag, and a build that reports anything else ("dev", a
+      # different vX.Y.Z) never checks or prompts wrongly. So: make the zip say $VERSION whatever git did, then
+      # read the version back the way a build does and warn (never fail the release) when it is not right.
+      - name: Set and verify the version the builds report
+        id: version
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          zip="build/release/SwitchWakerHD-$VERSION.zip"
+          member="SwitchWakerHD-$VERSION/cmake/version.txt"
+          short=${SHA:0:7}
+          first=$(unzip -p "$zip" "$member" 2>/dev/null | sed -n '1p')
+          second=$(unzip -p "$zip" "$member" 2>/dev/null | sed -n '2p')
+          if [ "$first" != "$VERSION" ]; then
+            echo "::warning title=Version not in the source zip::its cmake/version.txt says '${first:-nothing}', not '$VERSION'; writing it in so builds report the release tag."
+            if python3 - "$zip" "$member" "$VERSION" "$short" <<'PY'
+          import os, sys, zipfile
+          path, member, version, commit = sys.argv[1:5]
+          data = (version + "\n" + commit + "\n").encode()
+          tmp = path + ".partial"
+          with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+              found = False
+              for info in src.infolist():  # the entries stay as they are: same order, timestamps, compression
+                  body = src.read(info.filename)
+                  if info.filename == member:
+                      body, found = data, True
+                  dst.writestr(info, body)
+          if not found:
+              os.unlink(tmp)
+              sys.exit("no " + member + " in " + path)
+          os.replace(tmp, path)
+          PY
+            then
+              python3 -I tools/release/guard.py "$zip"
+              first=$VERSION
+              second=$short
+            else
+              echo "::warning title=The version could not be set::builds made from this release will report a development build and the in-game update check will be off."
+            fi
+          fi
+          if [ "$first" = "$VERSION" ] && [ "$second" != "$short" ]; then
+            echo "::warning title=Commit not in the source zip::cmake/version.txt says '${second:-nothing}' where $short was expected; builds will not name this commit in their reports and crash logs."
+          fi
+          # the way a player's build reads it: cmake/BuildInfo.cmake on the unpacked zip (no .git)
+          work="$RUNNER_TEMP/version-check"
+          rm -rf "$work"
+          mkdir -p "$work"
+          unzip -q "$zip" -d "$work"
+          reported=""
+          if command -v cmake >/dev/null 2>&1; then
+            if cmake -DSRC="$work/SwitchWakerHD-$VERSION" -DOUT="$work/build_info.cpp" -DVERSION= -DCOMMIT= -DVARIANT= \
+                 -P "$work/SwitchWakerHD-$VERSION/cmake/BuildInfo.cmake" >/dev/null; then
+              reported=$(sed -n 's/^const char\* version() { return "\(.*\)"; }$/\1/p' "$work/build_info.cpp")
+            fi
+          fi
+          case "$reported" in
+            "$VERSION"|"$VERSION+0") ;;  # (git describe with no distance suffix: BuildInfo reads it as +0)
+            "")
+              echo "::warning title=Version not checked::no cmake here to run cmake/BuildInfo.cmake; the zip's cmake/version.txt says '$first'."
+              ;;
+            *)
+              echo "::warning title=Builds would report '$reported'::not '$VERSION'; the in-game update check compares that with the release tag, so these builds would not offer this update."
+              ;;
+          esac
+          echo "reported=${reported:-$first}" >> "$GITHUB_OUTPUT"
+          echo "source zip: $(stat -c %s "$zip") bytes; builds report '${reported:-$first}', release tag $VERSION"
 
       - name: Collect the installer artifacts
         uses: actions/download-artifact@v8
@@ -472,6 +567,8 @@ jobs:
 
       - name: Summary
         if: always()
+        env:
+          REPORTED: ${{ steps.version.outputs.reported || 'unknown' }}
         run: |
           {
             echo "## $VERSION"
@@ -482,6 +579,8 @@ jobs:
               mac="macOS not requested"
             fi
             echo "Platforms: Windows $([ "$WINDOWS" = true ] && echo yes || echo no), $mac, Linux $([ "$LINUX" = true ] && echo yes || echo no)"
+            echo
+            echo "Builds from this release report \`$REPORTED\`; the release tag is \`$VERSION\` (the game's update check compares the two)."
             echo
             echo "| Asset | Size | SHA256 |"
             echo "|---|---|---|"

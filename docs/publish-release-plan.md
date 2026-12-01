@@ -19,6 +19,7 @@ Nothing is public until step 3. This document replaces the previous drafts.
 | Build Windows and Linux installers; macOS only when the `macos` input is checked (off by default) | §6 |
 | Fail only if **all** platforms fail; warnings otherwise | §6 |
 | `SwitchWakerHD-<tag>.zip` + `.sha256` in the release | §5 |
+| Builds from the zip report the tag, so the in-game update check works (warned, never failed, when the version cannot be set) | §5 |
 | All assets the installer downloads, correctly named | §8 |
 | The release is a **draft** until you publish it | §7, §9 |
 | PGO skipped | §8 |
@@ -109,7 +110,11 @@ Outputs: `version`, `semver`, `tag_state` (`absent` | `same-commit`).
    - present at another commit → **fail now**: bump the version (a moved tag breaks the installers' per-tag
      caches: `SwitchWakerHD-<tag>.zip`, `shader-template-<tag>.sealed`);
 3. look up existing releases by tag (the releases **list**, so drafts and drafts-without-a-tag are seen);
-4. warn if the commit is not on the default branch.
+4. warn if the commit is not on the default branch;
+5. warn about the tags the update check reads: a published release whose tag is not `vX.Y.Z` (a non-version
+   tag such as `devel-build`, or `v1.4.0.1`, `v1.4.1-beta`) can be what `/releases/latest` returns, and the
+   game parses no other form; warn too when `version` is older than the newest published `vX.Y.Z`, because
+   `/releases/latest` is "most recently published", not "highest".
 
 ---
 
@@ -131,6 +136,20 @@ tools/switch/package_release.sh "$VERSION"       # build/release/SwitchWakerHD-$
 unzip -p "build/release/SwitchWakerHD-$VERSION.zip" "SwitchWakerHD-$VERSION/cmake/version.txt" | head -1
 # must print exactly $VERSION; also check tools/switch/make_sd.py is inside
 ```
+
+The same file is what makes the **in-game update check** work: `cmake/BuildInfo.cmake` turns it into
+`build::version()` for every build made from the zip, and the notice compares that string with the tag of
+`/releases/latest`. So `publish` does not only read it (`Set and verify the version the builds report`):
+
+- when `cmake/version.txt` does not say `$VERSION` (an archive made before the tag, a fork without
+  `export-subst`), it writes `$VERSION` and the short commit into the zip, keeps every other entry as it was
+  (order, timestamps, compression) and runs `tools/release/guard.py` again — with a warning that it did;
+- then it unpacks the zip and runs `cmake/BuildInfo.cmake` on it, exactly as a player's build reads it, and
+  compares the result with `$VERSION`. A disagreement (`dev`, another `vX.Y.Z`) is a **warning**, never a
+  failure: the release is still usable, but its builds would not offer the update.
+
+Why it matters: `build::version()` must parse as `[v]X.Y.Z` (`update_notice_core.h`); a build that reports
+`dev` skips the check entirely ("A development build: it does not check for updates").
 
 The tag is pushed only right before the draft is created (§7), so a failure while packaging leaves no remote tag.
 Set `user.name=github-actions[bot]` + its users.noreply email first: annotated tags need an identity.

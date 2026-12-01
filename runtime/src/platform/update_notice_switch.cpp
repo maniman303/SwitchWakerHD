@@ -28,7 +28,8 @@ namespace update_notice {
 namespace {
 
 constexpr const char* kHost = "api.github.com";
-constexpr const char* kPath = "/repos/centollOS/SwitchWakerHD/releases/latest";
+// this fork's releases, not the upstream project's: the NRO and the installers come from maniman303/SwitchWakerHD
+constexpr const char* kPath = "/repos/maniman303/SwitchWakerHD/releases/latest";
 constexpr size_t kMaxAnswer = 1 << 20;  // a release's JSON is a few KiB; its notes can make it more
 
 std::mutex g_mu;
