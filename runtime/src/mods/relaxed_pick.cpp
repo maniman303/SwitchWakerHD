@@ -24,8 +24,11 @@
 //
 // Start-up / test switch: WWHD_MOD_RELAXED_PICK=0 turns it off; saved as mod.relaxed-picking.enabled
 // (mods/manager.cpp). The hook is tools/recomp/hooks_relaxed_pick.txt (@024EE0A4, the prologue's first free slot of
-// getActionBtnB: 024EE094 is the function's entry, 024EE090 the trailing blr of the function before it); the decomp
-// version asks at the same point through the decompilation's PORT_RELAXED_PICK (port_hooks.h, port_sites.py).
+// getActionBtnB: 024EE094 is the function's entry, 024EE090 the trailing blr of the function before it).
+//
+// Recompiled build only, by design: the decomp version replaces getActionBtnB with decompiled code, so this hook does
+// not sit in it there and the mod has no effect in that (opt-in, experimental) build. Nothing in the decompilation
+// submodule is changed for it (AGENTS.md, "Never edit decomp/").
 #include <atomic>
 #include <cstdlib>
 
@@ -179,7 +182,7 @@ void set_relaxed_pick(bool on) {
     }
 }
 
-// the decomp build's point (the decompilation's PORT_RELAXED_PICK, d_attention_3.cpp): the same call the hook makes
+// the hook's body (the site below is the only caller)
 void relaxed_pick_at(Cpu* c, uint32_t attention) {
     if (!c) return;
     query(c, attention);
@@ -188,10 +191,3 @@ void relaxed_pick_at(Cpu* c, uint32_t attention) {
 
 // dAttention_c::getActionBtnB, right after the prologue (tools/recomp/hooks_relaxed_pick.txt): r3 = the dAttention_c
 extern "C" void site_024EE0A4(Cpu* c) { mods::relaxed_pick_at(c, c->r[3]); }
-
-// the decompiled dAttention_c::getActionBtnB (decomp build: the decompilation's port_hooks.h)
-extern "C" void wwhd_relaxed_pick_at(Cpu* c, unsigned sp, unsigned site, unsigned attention) {
-    (void)sp;
-    (void)site;
-    mods::relaxed_pick_at(c, attention);
-}

@@ -282,8 +282,11 @@ On by default; **Mods > Built-in > Relaxed pick ups**, `WWHD_MOD_RELAXED_PICK=0`
 | part | where |
 | --- | --- |
 | the latch | `runtime/src/mods/relaxed_pick.cpp` |
-| the read it guards | `dAttention_c::getActionBtnB` — recompiled build: instruction hook `@024EE0A4` (`tools/recomp/hooks_relaxed_pick.txt`); decomp build: `PORT_RELAXED_PICK` in `d_attention_3.cpp` (`port_sites.py` moves the site) |
+| the read it guards | `dAttention_c::getActionBtnB` — instruction hook `@024EE0A4` (`tools/recomp/hooks_relaxed_pick.txt`) |
 | the mod switch | catalogue entry in `mods/manager.cpp`, `mods/relaxed_pick.cpp` |
+
+It is a recompiled-build hook, so the decomp version (whose `getActionBtnB` is decompiled code) does not
+carry it and the mod has no effect there; the decompilation submodule is not touched for it (AGENTS.md).
 
 `getActionBtnB` is the single place the action list is *read* for the player: it returns the entry that
 `setAtnList` stores, that `setDoStatus` turns into the prompt's word and that A's dispatch acts on. The
@@ -346,6 +349,7 @@ port runs there, before the game's scan:
    update gate is known only by its two callers (`executeDisplay`, `enterIn`).
 3. The same tables and the same code exist in the GameCube game (the port's decomp is verified against
    the RPX), so this is a vanilla WW/ WWHD behaviour, not an HD or port regression.
-4. The latch is a port hook, and the decompiled unit only *asks* for it (`PORT_RELAXED_PICK`): without
-   `GABI_GAME_BUILD` the decompilation compiles to the original code, so the verification harness and the
-   lockstep comparisons see no change at all.
+4. The latch is a port hook (`tools/recomp/hooks_relaxed_pick.txt` + `runtime/src/mods/relaxed_pick.cpp`):
+   the decompilation submodule is untouched, so the verification harness and the lockstep comparisons see
+   no change at all, and the decomp version (which runs decompiled code for that function) does not take
+   the hook.

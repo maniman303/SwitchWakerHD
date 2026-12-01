@@ -1,5 +1,23 @@
 # Notes for agents
 
+## Never edit `decomp/`
+
+`decomp/` is a **git submodule** (the decompilation), pinned to one commit of its own repository. Nothing in
+this port, and no agent working in this repository, ever changes a file there — not for a feature, a fix,
+a debug aid, a comment, a formatting pass or a test. The only change allowed in it is **moving the
+submodule to another commit of its own repository** (an upstream sync or a pinned-commit bump), reviewed
+as exactly that.
+
+Everything the port needs lives in this repository:
+
+- behaviour that changes game code goes into the runtime (`runtime/src/mods/…`) behind an instruction
+  hook listed in `tools/recomp/hooks_*.txt` (the shipping build runs the recompiled `build/gen`);
+- a function the decomp version replaces simply does not take such a hook in that (opt-in, experimental)
+  build — that is expected, and **not** a reason to patch the decompilation to call the port.
+
+If a change seems to need a line in `decomp/`, stop and find the port-side place instead; if there is
+none, say so instead of touching the submodule.
+
 ## Reaching the Switch: the debug server
 
 The console runs a TCP debug server (port 6543) when **Debug server (network)** is ticked in the settings
