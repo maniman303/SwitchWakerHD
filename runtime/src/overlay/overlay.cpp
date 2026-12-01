@@ -4456,8 +4456,9 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
         // the iPhone GamePad: its paired phones, and on if it was (WWHD_REMOTE_PAD starts it anyway)
         remote_pad::load_paired(hostui::get("remotePadPhones", v) ? v : std::string());  // (also when none is saved)
         if (remote_pad::host_supported() && hostui::get("remotePad", v) && v == "1") remote_pad::set_enabled(true);
-        // the saved rumble choice (WWHD_RUMBLE wins)
+        // the saved rumble choice (WWHD_RUMBLE wins) and strength (a fresh install: 50%)
         if (!rumble::env_override() && hostui::get("rumble", v)) rumble::set_enabled(v != "0");
+        if (hostui::get("rumbleStrength", v)) rumble::set_strength(strtof(v.c_str(), nullptr));
 #ifdef __ANDROID__
         if (!phone_rumble::env_override() && hostui::get("phoneRumble", v)) phone_rumble::choice = phone_rumble::parse(v.c_str());
 #endif

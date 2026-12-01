@@ -46,7 +46,9 @@ same values.
   letterbox while targeting.
 - **Controls:** face buttons, button prompts, shoulder names, face button colours (Off / Xbox / GameCube;
   `controls.prompt-colours`, a choice whose values 0 and 1 are the former toggle's off and on) and coloured face
-  button text, rumble, stick dead zone, slow walk speed (#626), skip controller selection.
+  button text, rumble and its strength (0-100 %: 100 % is the game's own strength, 50 % by default;
+  `controls.rumble-strength`, dimmed while Rumble is off), stick dead zone, slow walk speed (#626), skip
+  controller selection.
 - **Screen:** gameplay field of view, the boost bar, song list while conducting (Show / Hide;
   `screen.auto-pip-song-list`, #694, dimmed unless the GamePad screen is Automatic picture-in-picture).
   On Android also the touch buttons and the on-screen controls.

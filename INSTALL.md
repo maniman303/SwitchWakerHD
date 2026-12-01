@@ -360,7 +360,7 @@ menu's Controls tab.
 ### The Picture and Controls tabs of the menu
 
 Picture: internal resolution per mode (dynamic resolution), picture adjustments, frame-rate counter.
-Controls: rumble, gyro aiming. The game runs at the console's stock CPU clock and, in handheld, Nintendo's 384 MHz GPU
+Controls: rumble (on/off, and its strength: 100% is the game's own, 50% by default), gyro aiming. The game runs at the console's stock CPU clock and, in handheld, Nintendo's 384 MHz GPU
 profile (not a menu choice; one saved by an older version is reset to 384); for more, use sys-clk. Other tabs: Saves (save states), Warp (go to any place), Mods, Language / About.
 
 The game's language follows the Switch's own (System Settings > System > Language) when your game has it: the

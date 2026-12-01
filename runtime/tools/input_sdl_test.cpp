@@ -216,7 +216,7 @@ static int background_controllers(){
  // option off: the host drops the background press, and no rumble there
  assert(!pressed());south(true);assert(!pressed()&&poll().buttons==0);south(false);
  const uint8_t on[15]={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
- rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);input::update();assert(motor==0);
+ rumble::set_strength(1.0f);rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);input::update();assert(motor==0);
  // option on (saved with the controls): applies at once, at run time
  auto m=input_map::Mapping::defaults();m.background_controllers=true;input_map::set_current(m,false);
  assert(input::background_controllers());
@@ -281,7 +281,7 @@ static int focus_rule(){
  auto key=[&](SDL_Window* w,bool down){SDL_Event e{};e.type=down?SDL_EVENT_KEY_DOWN:SDL_EVENT_KEY_UP;e.key.windowID=SDL_GetWindowID(w);e.key.scancode=SDL_SCANCODE_K;input::handle_event(e);};
  auto keyHeld=[&]{bool held[256];input::held_keys(held);return held[input_map::key_from_id("K")];};
  const uint8_t on[15]={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
- rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);
+ rumble::set_strength(1.0f);rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);
  auto report=[&](const char* what,bool a){printf("#406 %-46s front=%-8s press %s, window_focused=%d, motor=%s\n",what,
   front()==Front::TV?"TV":front()==Front::GamePad?"GamePad":front()==Front::None?"none":"no-wins",a?"reaches the game":"dropped",
   (int)input::window_focused(),motor?"on":"off");};
@@ -496,7 +496,7 @@ static int deck_gyro(){
  press(steam,SDL_GAMEPAD_BUTTON_SOUTH,false);p=press(deck,SDL_GAMEPAD_BUTTON_SOUTH,false);assert(!pressedA()&&p.buttons==0);
  // rumble: Steam's virtual pad only
  const uint8_t on[15]={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
- rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);poll();
+ rumble::set_strength(1.0f);rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);poll();
  assert(steamMotor==0xFFFF&&deckMotor==0);
  rumble::gamepad_stop(0);poll();assert(steamMotor==0);
  // the gyro: the Deck's samples drive Controller gyro (Steam's virtual pad has none); one line says so
@@ -702,7 +702,7 @@ int main(int argc,char** argv){
  SDL_ShowWindow(game);for(SDL_Event e;SDL_PollEvent(&e);)input::handle_event(e);
  const bool focused=SDL_GetKeyboardFocus()!=nullptr;  // the dummy driver may give no window the keyboard
  const uint8_t on[15]={0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF};
- rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);input::update();
+ rumble::set_strength(1.0f);rumble::set_enabled(true);rumble::gamepad_pattern(0,on,120);input::update();
  if(focused){
   assert(motorLow==0xFFFF&&motorHigh==0xFFFF);
   rumble::set_enabled(false);input::update();assert(motorLow==0);  // the option stops it at once

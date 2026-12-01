@@ -13,9 +13,11 @@
 // next host frame (a GamePad pattern with every other bit set rumbles at half strength), or full
 // strength while the Pro Controller motor is on.
 //
-// The option (settings overlay > Controls > Rumble, saved as "rumble"; WWHD_RUMBLE=0 starts with
-// it off) only silences the host motors: the game's requests are still followed, so turning it on
-// again picks up an effect that is still running.
+// The options (settings overlay > Controls, saved as "rumble" and "rumbleStrength"; WWHD_RUMBLE=0
+// starts with the motors off) only change the host motors: the game's requests are still followed,
+// so turning them on again picks up an effect that is still running. The strength is the share of
+// the game's own strength the motors run at: 100% is what the game asks for (as before), and the
+// player's default is 50%.
 #pragma once
 #include <cstdint>
 
@@ -52,10 +54,15 @@ void gamepad_stop(uint32_t chan);
 void pro_motor(uint32_t chan, bool on);
 void reset();                    // save state loaded: the game's earlier requests no longer apply
 
-// ---- the option (any thread)
+// ---- the options (any thread)
 bool enabled();
 void set_enabled(bool on);       // off stops the host motors with the host's next update
 bool env_override();             // WWHD_RUMBLE is set: it decides the start value, not the saved one
+// The share of the game's own strength the host motors run at, 0..1 (a fresh install starts at
+// kDefaultStrength). 0 stops them, 1 is the game's strength as it asks for it.
+constexpr float kDefaultStrength = 0.5f;
+float strength();
+void set_strength(float share);  // clamped to 0..1; applies with the host's next update
 
 // ---- host (main thread, once per update): the motor strength now, 0..1; 0 while the option is off
 float host_level(uint64_t window_us);

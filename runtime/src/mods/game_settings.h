@@ -64,6 +64,7 @@ void set_mouse_first_person_scale(float scale);  // main thread (First-person se
 void set_invert_camera_y(bool on);          // main thread
 void set_fov_scale(float scale);            // main thread (1 = the original gameplay field of view)
 void set_rumble(bool on);                   // main thread
+void set_rumble_strength(float share);      // main thread (0..1: the share of the game's own strength)
 void set_move_speed_bar(bool on);           // main thread
 
 }  // namespace game_settings

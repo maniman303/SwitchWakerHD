@@ -229,7 +229,8 @@ struct Rumble {
 Rumble g_rumble;
 
 // HD rumble at its neutral frequencies (160 / 320 Hz); kRumbleAmp: the amplitude of the game's full strength
-// (1.0 is harsh on the Joy-Con; games mostly stay near half)
+// (1.0 is harsh on the Joy-Con; games mostly stay near half). rumble::host_level already carries the player's
+// Rumble strength (50% by default), so this is the 100% amplitude.
 constexpr float kRumbleAmp = 0.6f;
 void rumble_send(int device, float level) {
     if (device < 0 || !g_rumble.ok[device]) return;

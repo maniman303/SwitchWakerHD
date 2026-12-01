@@ -228,6 +228,12 @@ void set_rumble(bool on) {
     rumble::set_enabled(on);
     hostui::set("rumble", on ? "1" : "0");
 }
+void set_rumble_strength(float share) {
+    rumble::set_strength(share);
+    char b[16];
+    std::snprintf(b, sizeof b, "%.2f", rumble::strength());
+    hostui::set("rumbleStrength", b);
+}
 void set_move_speed_bar(bool on) {
     mods::set_move_speed_bar(on);
     hostui::set("mod.move-speed.bar", on ? "1" : "0");
@@ -343,6 +349,17 @@ void register_controls() {
         it.get = [] { return rumble::enabled() ? 1.0f : 0.0f; };
         it.set = [](float v) { set_rumble(v >= 0.5f); };
         it.enabled = [] { return input::has_rumble(); };
+        add(std::move(it));
+    }
+    {
+        Item it;  // the share of the game's own strength the motors run at (50% on a fresh install)
+        it.id = "controls.rumble-strength", it.tab = "controls", it.label = "Rumble strength", it.kind = Kind::Number;
+        it.help = "How strong the motors run: 100% is the game's own strength. 50% by default.";
+        it.min = 0.0f, it.max = 1.0f, it.step = 0.05f;
+        it.get = [] { return rumble::strength(); };
+        it.set = [](float v) { set_rumble_strength(v); };
+        it.format = percent;
+        it.enabled = [] { return rumble::enabled(); };
         add(std::move(it));
     }
     {

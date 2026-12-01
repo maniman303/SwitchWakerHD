@@ -184,7 +184,7 @@ and comes back at the next start.
 |---|---|
 | **Saves** | Five save-state slots: save where you stand, come back to that spot in seconds |
 | **Picture** | Resolution, colours, frame-rate counter, 60 fps modes, Prepare graphics |
-| **Controls** | Rumble and gyro aiming |
+| **Controls** | Rumble (on/off and strength) and gyro aiming |
 | **Mods** | Built-in gameplay and camera mods, and cheats |
 | **Warp** | Travel straight to any island, dungeon or room |
 | **Dev** | Update check; developer options behind *Show developer options* |
@@ -198,7 +198,8 @@ and comes back at the next start.
   (Items, Map, Bottles), used with the buttons or by touch: drag items onto Y, X or R, tap the map.
   Minus never switches to the Wii U's "TV mode", which has no meaning on one screen.
 - **Rumble:** the Joy-Con or the Pro Controller vibrates whenever the game asks for it, as the Wii U
-  controllers did. One switch turns it off.
+  controllers did. One switch turns it off, and a slider sets how strong it runs: 100% is the game's
+  own strength, 50% is the default.
 - **Gyro aiming**, as on the Wii U GamePad: aim the bow, hookshot, boomerang, grappling hook,
   telescope and Picto Box by moving the Joy-Con, the Pro Controller or the whole console. Tune it
   to your hands:

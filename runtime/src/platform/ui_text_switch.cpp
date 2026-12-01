@@ -597,6 +597,9 @@ const MenuTexts kMenuEnglish = {
     .rumble = "Rumble",
     .rumbleHelp = "The Joy-Con or the Pro Controller vibrates when the game asks for it, as the Wii U\n"
         "controllers did. Off keeps the motors still.",
+    .rumbleStrength = "Rumble strength",
+    .rumbleStrengthHelp = "How strong the motors run: 100% is the game's own strength, as the Wii U controllers\n"
+        "did. 50% by default.",
     .gyroHeading = "Gyro aiming",
     .gyroAim = "Aim with the controller's gyro",
     .gyroAimHelp = "First-person aiming (bow, hookshot, boomerang, telescope, Picto Box, grappling hook) follows\n"
@@ -765,6 +768,9 @@ const MenuTexts kMenuSpanish = {
     .rumble = "Vibración",
     .rumbleHelp = "Los Joy-Con o el mando Pro vibran cuando el juego lo pide, como los mandos de Wii U.\n"
         "Desactivado, los motores no se mueven.",
+    .rumbleStrength = "Intensidad de la vibración",
+    .rumbleStrengthHelp = "Con qué fuerza vibran los motores: 100% es la fuerza del propio juego, como los mandos\n"
+        "de Wii U. 50% por defecto.",
     .gyroHeading = "Apuntado con giroscopio",
     .gyroAim = "Apuntar con el giroscopio del mando",
     .gyroAimHelp = "El apuntado en primera persona (arco, gancho, bumerán, catalejo, Pictógrafo, garfio) sigue\n"
@@ -937,6 +943,9 @@ const MenuTexts kMenuFrench = {
     .rumble = "Vibrations",
     .rumbleHelp = "Les Joy-Con ou la manette Pro vibrent quand le jeu le demande, comme les manettes\n"
         "Wii U. Désactivé, les moteurs restent immobiles.",
+    .rumbleStrength = "Intensité des vibrations",
+    .rumbleStrengthHelp = "La force des moteurs : 100 % est la force du jeu, comme les manettes Wii U.\n"
+        "50 % par défaut.",
     .gyroHeading = "Visée gyroscopique",
     .gyroAim = "Viser avec le gyroscope de la manette",
     .gyroAimHelp = "La visée à la première personne (arc, grappin, boomerang, longue-vue, Picto-box, crochet) suit\n"
@@ -1109,6 +1118,9 @@ const MenuTexts kMenuGerman = {
     .rumble = "Vibration",
     .rumbleHelp = "Die Joy-Con oder der Pro Controller vibrieren, wenn das Spiel es verlangt, wie die\n"
         "Wii-U-Controller. Aus: Die Motoren bleiben still.",
+    .rumbleStrength = "Vibrationsstärke",
+    .rumbleStrengthHelp = "Wie stark die Motoren laufen: 100 % ist die Stärke des Spiels, wie bei den\n"
+        "Wii-U-Controllern. Standard: 50 %.",
     .gyroHeading = "Gyro-Zielen",
     .gyroAim = "Mit dem Gyroskop des Controllers zielen",
     .gyroAimHelp = "Das Zielen in der Ich-Perspektive (Bogen, Enterhaken, Bumerang, Fernrohr, Piktobox, Greifhaken)\n"
@@ -1283,6 +1295,9 @@ const MenuTexts kMenuItalian = {
     .rumble = "Vibrazione",
     .rumbleHelp = "I Joy-Con o il controller Pro vibrano quando il gioco lo chiede, come i controller\n"
         "Wii U. Disattivato, i motori restano fermi.",
+    .rumbleStrength = "Intensità della vibrazione",
+    .rumbleStrengthHelp = "Quanto forte vibrano i motori: 100% è la forza del gioco, come i controller Wii U.\n"
+        "50% per impostazione predefinita.",
     .gyroHeading = "Mira giroscopica",
     .gyroAim = "Mira con il giroscopio del controller",
     .gyroAimHelp = "La mira in prima persona (arco, rampino, boomerang, cannocchiale, Pictobox, uncino) segue\n"
@@ -1450,6 +1465,9 @@ const MenuTexts kMenuPortuguese = {
     .rumble = "Vibração",
     .rumbleHelp = "Os Joy-Con ou o Pro Controller vibram quando o jogo pede, como os controles do Wii U.\n"
         "Desativada, os motores ficam parados.",
+    .rumbleStrength = "Intensidade da vibração",
+    .rumbleStrengthHelp = "A força dos motores: 100% é a força do próprio jogo, como os controles do Wii U.\n"
+        "50% por padrão.",
     .gyroHeading = "Mira por giroscópio",
     .gyroAim = "Mirar com o giroscópio do controle",
     .gyroAimHelp = "A mira em primeira pessoa (arco, hookshot, bumerangue, luneta, Picto Box, gancho) acompanha\n"

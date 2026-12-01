@@ -20,6 +20,7 @@
 #include "../build_info.h"
 #include "../input.h"
 #include "../interp.h"
+#include "../mods/game_settings.h"
 #include "../mods/mods.h"
 #include "../mods/warps.h"
 #include "../motion/motion.h"
@@ -398,6 +399,20 @@ void tab_controller() {
             hostui::post([v] { hostui::set("rumble", v ? "1" : "0"); });
         }
         help(tx.rumbleHelp);
+        // the share of the game's own strength the motors run at (100%: as the game asks; 50% on a fresh install)
+        ImGui::BeginDisabled(!rumble::enabled());
+        float pct = rumble::strength() * 100.0f;
+        ImGui::SetNextItemWidth(220);
+        if (ImGui::SliderFloat(lbl(tx.rumbleStrength, "rumblestrength").c_str(), &pct, 0.0f, 100.0f, "%.0f%%",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            const float share = std::round(pct) / 100.0f;
+            if (share != rumble::strength()) {
+                rumble::set_strength(share);
+                hostui::post([share] { game_settings::set_rumble_strength(share); });  // saved (one SD write a step)
+            }
+        }
+        ImGui::EndDisabled();
+        help(tx.rumbleStrengthHelp);
     }
 
     // gyro aiming with the controller's own motion sensors (input_switch.cpp feeds motion.h); the

@@ -104,11 +104,22 @@ int main() {
         assert(near(m.level(t0 + Motor::kProStaleUs, kFrame), 1));
     }
     {
-        // the shared state and the option (real clock)
+        // the shared state and the options (real clock)
         assert(rumble::enabled() == !(getenv("WWHD_RUMBLE") && !atoi(getenv("WWHD_RUMBLE"))));
+        assert(near(rumble::strength(), rumble::kDefaultStrength));  // a fresh install: 50%
+        rumble::set_strength(1.0f);                                  // (the tests below: the game's own strength)
         rumble::set_enabled(true);
         const uint8_t on[15] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
         rumble::gamepad_pattern(0, on, 120);
+        assert(rumble::host_level(kFrame) > 0);
+        // the strength scales the level the host's motors run at (0 stops them)
+        rumble::set_strength(0.5f);
+        const float half = rumble::host_level(kFrame);
+        assert(half > 0 && half <= 0.5f);
+        rumble::set_strength(0.0f);
+        assert(rumble::host_level(kFrame) == 0);
+        rumble::set_strength(2.0f);  // clamped to 1
+        assert(near(rumble::strength(), 1.0f));
         assert(rumble::host_level(kFrame) > 0);
         rumble::set_enabled(false);  // off: the motors stop with the next update, the request stays
         assert(rumble::host_level(kFrame) == 0);

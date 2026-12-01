@@ -123,6 +123,8 @@ struct MenuTexts {
     const char* rumbleHeading;
     const char* rumble;
     const char* rumbleHelp;
+    const char* rumbleStrength;
+    const char* rumbleStrengthHelp;
     const char* gyroHeading;
     const char* gyroAim;
     const char* gyroAimHelp;

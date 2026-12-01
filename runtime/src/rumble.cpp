@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -56,6 +57,7 @@ uint64_t now_us() {
 // WWHD_RUMBLE=0 starts with the motors off (and the saved option is not read); any other value on
 const char* env() { return getenv("WWHD_RUMBLE"); }
 std::atomic<bool> g_enabled{!env() || atoi(env()) != 0};
+std::atomic<float> g_strength{kDefaultStrength};
 }  // namespace
 
 bool log_enabled() {
@@ -104,10 +106,18 @@ void set_enabled(bool on) {
 }
 bool env_override() { return env() != nullptr; }
 
+float strength() { return g_strength.load(std::memory_order_relaxed); }
+void set_strength(float share) {
+    const float s = std::clamp(share, 0.0f, 1.0f);
+    const float before = g_strength.exchange(s);
+    if (log_enabled() && std::fabs(before - s) > 1e-3f) LOG("[rumble] strength %.0f%%", s * 100.0f);
+}
+
 float host_level(uint64_t window_us) {
     if (!enabled()) return 0.0f;
+    const float s = strength();
     std::lock_guard lk(g_mu);
-    return g_motor.level(now_us(), window_us);
+    return g_motor.level(now_us(), window_us) * s;
 }
 
 }  // namespace rumble
