@@ -403,7 +403,7 @@ abstract partial class EngineBase
 
         var zip = Path.Combine(Work, $"SwitchWakerHD-{releaseVer}.zip");
         ReleaseDir = Path.Combine(Work, $"SwitchWakerHD-{releaseVer}");
-        var baseUrl = $"https://github.com/centollOS/SwitchWakerHD/releases/download/{releaseVer}/SwitchWakerHD-{releaseVer}.zip";
+        var baseUrl = $"https://github.com/maniman303/SwitchWakerHD/releases/download/{releaseVer}/SwitchWakerHD-{releaseVer}.zip";
 
         if (!File.Exists(zip))
         {
@@ -454,7 +454,7 @@ abstract partial class EngineBase
         var file = Path.Combine(Work, $"shader-template-{releaseVer}.sealed");
         if (!File.Exists(file))
         {
-            var url = $"https://github.com/centollOS/SwitchWakerHD/releases/download/{releaseVer}/shader-template.sealed";
+            var url = $"https://github.com/maniman303/SwitchWakerHD/releases/download/{releaseVer}/shader-template.sealed";
             var part = file + ".part";
             try
             {
@@ -485,7 +485,7 @@ abstract partial class EngineBase
     {
         try
         {
-            using var api = Http.GetAsync("https://api.github.com/repos/centollOS/SwitchWakerHD/releases/latest", token)
+            using var api = Http.GetAsync("https://api.github.com/repos/maniman303/SwitchWakerHD/releases/latest", token)
                                 .GetAwaiter().GetResult();
             var json = api.EnsureSuccessStatusCode().Content.ReadAsStringAsync().GetAwaiter().GetResult();
             var m = Regex.Match(json, "\"tag_name\":\\s*\"([^\"]+)\"");
@@ -497,7 +497,7 @@ abstract partial class EngineBase
         }
         try
         {
-            using var resp = Http.GetAsync("https://github.com/centollOS/SwitchWakerHD/releases/latest", HttpCompletionOption.ResponseHeadersRead, token)
+            using var resp = Http.GetAsync("https://github.com/maniman303/SwitchWakerHD/releases/latest", HttpCompletionOption.ResponseHeadersRead, token)
                                  .GetAwaiter().GetResult();
             var m = Regex.Match(resp.RequestMessage?.RequestUri?.AbsolutePath ?? "", @"/releases/tag/([^/]+)$");
             if (resp.IsSuccessStatusCode && m.Success) return Uri.UnescapeDataString(m.Groups[1].Value);
