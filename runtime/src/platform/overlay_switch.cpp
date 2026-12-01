@@ -379,9 +379,13 @@ void tab_controller() {
     // Switch uses this tab instead of the desktop Controls page. Keep the shared mapping persistence:
     // input_map::set_current saves controls.json and immediately updates the game's controller filter.
     heading("Sticks");
+    // one length for the dead zone and the rumble strength sliders: half of the width the dead zone
+    // slider takes by default (it filled the page before)
+    const float slider_width = ImGui::CalcItemWidth() * 0.5f;
     {
         input_map::Mapping m = input_map::current();
         float deadzone = m.deadzone * 100.0f;
+        ImGui::SetNextItemWidth(slider_width);
         if (ImGui::SliderFloat(lbl("Stick dead zone", "stick_deadzone").c_str(), &deadzone, 0.0f, 90.0f, "%.0f%%")) {
             m.deadzone = deadzone / 100.0f;
             input_map::set_current(m);
@@ -402,7 +406,7 @@ void tab_controller() {
         // the share of the game's own strength the motors run at (100%: as the game asks; 50% on a fresh install)
         ImGui::BeginDisabled(!rumble::enabled());
         float pct = rumble::strength() * 100.0f;
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(slider_width);
         if (ImGui::SliderFloat(lbl(tx.rumbleStrength, "rumblestrength").c_str(), &pct, 0.0f, 100.0f, "%.0f%%",
                                ImGuiSliderFlags_AlwaysClamp)) {
             const float share = std::round(pct) / 100.0f;
