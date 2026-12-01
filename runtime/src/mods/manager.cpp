@@ -115,6 +115,11 @@ const Entry catalogue[] = {
      "frame: that blur holds the opposite-phase image on two of the seven shake frames, which looks like the game "
      "stuttering. Off: the original effect exactly.",
      "WWHD_MOD_BETTER_TREE_CUTS", better_tree_cuts, set_better_tree_cuts, false, true},
+    {"relaxed-picking", "Relaxed pick ups", "Gameplay",
+     "Pressing A a moment after the Pick Up or Open prompt has gone still picks the object up, opens it or climbs "
+     "into the boat instead of making Link roll. The prompt also stays up a moment longer, so it is easier to see and "
+     "react to. Off: the original timing, where it can be gone before you press A.",
+     "WWHD_MOD_RELAXED_PICK", relaxed_pick, set_relaxed_pick, false, true},
 #ifdef __SWITCH__
     {"radial-screen-blur", "Radial screen blur", "Gameplay",
      "Replaces the game's previous-frame blur (tree cuts, the Swift Sail, boss attacks) with a current-frame "

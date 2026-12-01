@@ -1,0 +1,14 @@
+# Relaxed pick ups (runtime/src/mods/relaxed_pick.cpp; built-in mod, on by default).
+#
+# dAttention_c::getActionBtnB (entered at 024EE094; the decompilation's symbol 024EE090 is the trailing blr of
+# dAttention_c::GetLockonList before it) is the scan daPy_lk_c::setAtnList makes each frame for the A prompt, and the
+# entry it returns is both the prompt's word (setAtnList -> setDoStatus -> play.mDoStatus) and the action A performs.
+# The game rebuilds that list from scratch every frame with a hard range/angle/height test, so while Link runs past a
+# pot it holds the pot for one or two frames and a press a moment later finds no target and rolls instead
+# (docs/prompt-action-mismatch.md).
+#
+# The handler runs before that scan: it rearms a short hold from the frame's own target, and while there is none it
+# puts the target the prompt showed back at the end of the list if it is still in reach (distance, height, attention
+# flags and event condition as the game asks, without the front-angle test). r3 = the dAttention_c; nothing else is
+# read from the registers.
+@024EE0A4 # dAttention_c::getActionBtnB, the prologue's first free slot (li r4, 0 for GetLockonList)

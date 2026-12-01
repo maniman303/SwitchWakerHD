@@ -63,7 +63,7 @@ same values.
   the GreenNaugahyde Android fork.)
 - **Game:** the built-in gameplay mods that apply while the game runs: quick doors, fast scene
   changes, fast forward, instant text, no pauses in texts, jump anywhere, Deku Leaf: wave to rise, climbing, run/swim speed, enemy lock-on, quick-use items,
-  ladders, sidling, ivy, ledges, sailing speed, automatic wind. Their finer options (speeds, buttons)
+  ladders, sidling, ivy, ledges, sailing speed, automatic wind, relaxed pick ups. Their finer options (speeds, buttons)
   are in the Settings window's Mods tab.
   - *Quick doors*: Off, Faster or Walk through. Faster runs every door scene four times as fast.
     Walk through: dungeon shutters and house doors open as Link walks up, he walks through without the
@@ -77,6 +77,9 @@ same values.
     again) lifts him a little; holding the button waves on. The height of one wave (50 %, 100 %,
     150 % or 200 %) is in the Mods tab. The glide still uses magic. (Idea from the GreenNaugahyde
     Android fork.)
+  - *Relaxed pick ups* (on by default): pressing A a moment after the Pick Up or Open prompt has gone
+    while you run past something still picks it up or opens it instead of rolling; the prompt also
+    stays up a little longer. See [prompt-action-mismatch.md](prompt-action-mismatch.md).
 - **Mods:** options of your enabled mods that their authors put on the page. An option that only
   applies at the next start says so.
 

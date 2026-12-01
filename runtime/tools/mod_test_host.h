@@ -93,6 +93,9 @@ bool fix_game_bugs() { return fix_bugs; } void set_fix_game_bugs(bool b) { fix_b
 static bool better_tree_cuts_on = true;
 bool better_tree_cuts() { return better_tree_cuts_on; }
 void set_better_tree_cuts(bool b) { better_tree_cuts_on=b; }
+static bool relaxed_pick_on = true;
+bool relaxed_pick() { return relaxed_pick_on; }
+void set_relaxed_pick(bool b) { relaxed_pick_on=b; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }

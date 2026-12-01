@@ -171,6 +171,8 @@ SITES = [
     _p(0x02870CC8, 0x028709E0, TM, "PORT_RTL"),     # PrintImpl: before the tag processor
     _p(0x02870CCC, 0x028709E0, TM, "PORT_RTL_AT"),  # PrintImpl: after it
     _p(0x02870FC8, 0x028709E0, TM, "PORT_RTL"),     # PrintImpl: the break position
+    # Relaxed pick ups (runtime/src/mods/relaxed_pick.cpp): the action-list scan the A prompt and A's action come from
+    _p(0x024EE0A4, 0x024EE090, "wwhd_src/d/d_attention_3.cpp", "PORT_RELAXED_PICK"),  # dAttention_c::getActionBtnB
 ]
 
 EMPTY = [

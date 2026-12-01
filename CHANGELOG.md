@@ -20,6 +20,15 @@ what is on `devel` and not released yet (also in the
 
 ### New
 
+- **Relaxed pick ups** (built-in mod, on by default). The game offers the A prompt for a pot, a pig, a door or the
+  boat only while Link is very close to it, and while he runs that offer can last one or two frames: the prompt
+  shows *Pick Up*, you press A, and by the time the press is handled the offer is gone and A rolls instead (the
+  original prompt and the press read the same status byte, but a few frames apart — measured: 17 of 43 action
+  prompts in one session lasted 1–2 frames, and every one of them was followed by the roll). With the mod on,
+  what the prompt has just offered stays accepted for a moment (half a second) after it goes, and the prompt stays
+  up for that moment too, so pressing A a little late picks the object up, opens it or climbs into the boat. Off
+  (Settings �?� Mods �?� Built-in, or `WWHD_MOD_RELAXED_PICK=0` at start) restores the original timing exactly.
+  The analysis is in [docs/prompt-action-mismatch.md](docs/prompt-action-mismatch.md).
 - **Automatic picture-in-picture: Song list while conducting: Show / Hide** (#694, thanks @Outlander87). With
   **Display › GamePad screen** set to Automatic, the Wind Waker's song list used to open picture-in-picture while
   Link conducts, which can cover the main picture at large sizes. The new option **Song list while conducting**

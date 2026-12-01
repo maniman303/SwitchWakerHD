@@ -250,7 +250,8 @@ place before the story gets there can break its events, so try it on a copy of y
 
 ### Mods and cheats
 
-All built-in mods start off; turn on the ones you like.
+Most built-in mods start off; turn on the ones you like. *Fix original game bugs*, *Disable tree
+cuts blur* and *Relaxed pick ups* (and the Switch's *Radial screen blur*) start on.
 
 | Mod | What it does |
 |---|---|
@@ -259,6 +260,7 @@ All built-in mods start off; turn on the ones you like.
 | Climb any wall | Grab and climb walls, with a stamina wheel; A or B lets go |
 | Quick doors | Doors open and close four times faster |
 | Fast scene changes | Quicker fades and transitions; gameplay keeps its normal speed |
+| Relaxed pick ups | Pressing A a moment after the *Pick Up* or *Open* prompt has gone still picks the object up, opens it or climbs into the boat instead of rolling; the prompt also stays up a moment longer |
 
 **Cheats:** all items; the Master Sword and Mirror Shield; 20 hearts, double magic and 5,000
 rupees; infinite health, magic, arrows and bombs. Save in game to keep what they give you. The

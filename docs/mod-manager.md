@@ -40,7 +40,8 @@ mod's page), the *Experimental* tag where it applies and a one-word status (*On*
 - **Built-in** ("Included with the game. Switch on or off any time."): the mods compiled
   into the game: direct camera, mouse camera, camera-directed items, first-person shortcut, extended enemy lock-on, wall climbing,
   run/swim speed, faster ladders, faster sidling, faster ivy climbing, faster ledge hanging, sailing speed, automatic wind, jump anywhere, Deku Leaf: wave to rise,
-  quick doors, fast forward, fast scene changes, instant text and no pauses in texts; all off by default.
+  quick doors, fast forward, fast scene changes, instant text, no pauses in texts and relaxed pick ups. Most are off by default;
+  *Fix original game bugs*, *Disable tree cuts blur*, *Relaxed pick ups* and the Switch's *Radial screen blur* are on.
 - **Community** ("Made by players. Downloaded from the mod catalogue."): every installed
   package (from the catalogue, from a file or folder, graphics packs and content packs),
   then **Available to download**: the catalogue's mods that aren't downloaded yet (see
@@ -153,6 +154,17 @@ interactions stay unchanged. **Cycle enemy targets with R3** is on by default:
 press R3 while locked onto an enemy to select the next eligible enemy. With no
 alternative target, the lock stays unchanged. Switching the mod off restores
 original targeting behavior.
+
+### Relaxed pick ups
+
+**Relaxed pick ups** is on by default. The game offers the A prompt for a pickable object only while
+Link is very close to it (well under a metre in front of him), and while he runs that offer can be gone
+one or two frames later — before a press can answer it, so A rolls instead of picking the object up.
+With the mod on, what the prompt has just offered stays accepted for a moment (about half a second)
+after it goes, and the prompt stays visible for that moment too; the object is then picked up, opened or
+climbed into just as if you had been in time. Off (the switch, or `WWHD_MOD_RELAXED_PICK=0` at start)
+restores the original timing exactly. The analysis behind it is in
+[prompt-action-mismatch.md](prompt-action-mismatch.md).
 
 ### Quick-use locked items
 
