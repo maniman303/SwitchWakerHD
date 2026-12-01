@@ -9,6 +9,9 @@ This document is **pseudo-code and review, not a patch**. Line numbers are from 
 ("Plans for grass batching") and will move. Every claim about the current code is checked in
 section 13.
 
+What was actually built, the console A/Bs, and the review against the game's source (including the
+mistakes in this plan) are in [grass-batching-o1-draw-time.md](grass-batching-o1-draw-time.md).
+
 ## 0. Reading guide
 
 Sections 1-3 are the idea and the hookup. Sections 4-11 are the implementation, one topic each.

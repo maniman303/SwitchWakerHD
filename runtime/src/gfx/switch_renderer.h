@@ -75,8 +75,9 @@ enum DrawOpt : int {
     kOptRecentCaches,
     // same-state draw runs (gfx/deko/batch_dk.h; on by default, a performance feature): recognize consecutive
     // draws that differ only in their vertex-shader matrix blocks and replay them with only those blocks changed
-    // (docs/grass-batching-o1-replay-plan.md)
-    kOptDrawRuns, kOptDrawReplay,
+    // (docs/grass-batching-o1-replay-plan.md). kOptDrawDirect: a continuation copies its block, binds it and draws
+    // instead of going through the 2-piece planner (docs/grass-batching-o1-draw-time.md 6.5; WWHD_DK_DIRECT).
+    kOptDrawRuns, kOptDrawReplay, kOptDrawDirect,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

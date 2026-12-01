@@ -1,13 +1,14 @@
-// Same-state draw runs on deko3d: the hook and the O1 replay switches (gfx/deko/draw.cpp does the replay).
+// Same-state draw runs on deko3d: the O1 switches and the accepter (gfx/deko/draw.cpp does the replay).
 //
-// gx2/draw_runs.h recognizes, at each draw's own position, a one-instance draw that continues the previous one
-// (same arguments, only vertex-shader uniform block addresses changed; the grass draws one tuft a draw, each with
-// its own matrix block) and sets draw_batch::continues(). This renderer rebuilds only the changed blocks/support
-// entries and draws it (docs/grass-batching-o1-replay-plan.md, section 20). There is no hold and no batch.
+// gx2 tells this renderer the one thing it cannot compare itself: a register write since the last draw changed
+// something a continuation cannot absorb (draw_batch::state_broken(), kept in gx2_core.cpp apply_regs). The renderer
+// then checks the last full draw's arguments, programs and block addresses (SameStateDraw in draw.cpp) and rebuilds
+// only the changed blocks/support entries, drawing the continuation at its own position. No hold, no batch, and no
+// hook in the command loop (docs/grass-batching-o1-draw-time.md, section 6.3).
 //
-// WWHD_DK_RUNS installs the hook (on by default: it is a measured performance feature; the Dev tab switches it
-// while the game runs; WWHD_DK_RUNS=0 turns it off).
-// WWHD_DK_REPLAY (on when the hook is on) replays a recognized continuation; off draws every draw the full way
+// WWHD_DK_RUNS (on by default: it is a measured performance feature; the Dev tab switches it while the game runs;
+// WWHD_DK_RUNS=0 turns it off) decides whether a draw may start a sequence (can_hold()).
+// WWHD_DK_REPLAY (on when the runs are on) replays a recognized continuation; off draws every draw the full way
 // (the detection-only A/B window).
 #pragma once
 #include <cstdint>
@@ -28,6 +29,7 @@ enum class Decline : uint8_t {
     kScratchCap,   // the run's block scratch is above kReplayScratchMax
     kScratchFull,  // stream_alloc failed
     kNoBlocks,     // no block address changed: the pieces may share one block whose bytes the game rewrites
+    kStateChanged, // a register write since the last draw changed more than a block address (draw_batch::state_broken())
     kUnreadBlock,  // a changed block is not in the shader's bound/remapped mapping (conservative)
     kCount,
 };
@@ -38,27 +40,30 @@ struct Stats {
     uint64_t blocks = 0;           // per-piece UBO binds
     uint64_t bytes = 0;            // scratch bytes allocated
     uint64_t supportPushes = 0;    // continuations whose ufBlock was repacked/pushed
+    uint64_t direct = 0;           // of the runs: replayed directly (6.5), without the planner and its 2-piece batch
     uint64_t why[static_cast<uint32_t>(Decline::kCount)]{};
 };
 
 bool runs_on();      // the Dev tab / WWHD_DK_RUNS switch
 bool replay_on();    // the Dev tab / WWHD_DK_REPLAY switch
+bool direct_on();    // the Dev tab / WWHD_DK_DIRECT switch: a continuation replays itself, not through the planner
 void set_runs(bool on);
 void set_replay(bool on);
+void set_direct(bool on);
 
-// The whitelist part of can_hold, cheap enough for the per-draw hook: the three tall-grass vertex programs and no
-// geometry shader. A draw that is not one skips the hook's block scan entirely.
+// The whitelist part of can_hold: the three tall-grass vertex programs and no geometry shader.
 bool grass_program(const uint32_t* regs);
 
-// May a draw with these registers continue a same-state run? (grass_program() and the submitted-block coverage)
+// May a draw with these registers start (or go on with) a same-state sequence? (the WWHD_DK_RUNS switch,
+// grass_program() and the submitted-block coverage of every block the pieces' draws would read)
 bool can_hold(const uint32_t* regs);
 
-// Registers can_hold once (renderer init / first frame) and refreshes runs_requested from runs_on().
+// Registers can_hold once (renderer init / first frame).
 void install();
 
 // Render thread only (the draw path and the 5 s stats line).
 void note_decline(Decline why);
-void note_replay(uint32_t pieces, uint32_t blocks, uint32_t bytes, uint32_t supportPushes);
+void note_replay(uint32_t pieces, uint32_t blocks, uint32_t bytes, uint32_t supportPushes, bool direct = false);
 Stats stats_take();
 
 }  // namespace deko_batch

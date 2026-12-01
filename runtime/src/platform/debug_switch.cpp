@@ -253,9 +253,11 @@ debugsrv::Reply draw_opt_reply(const char* name, int opt, const debugsrv::Args& 
 debugsrv::Reply targetmemo2(const debugsrv::Args& a) { return draw_opt_reply("targetmemo2", gfxsw::kOptTargetMemo2, a); }
 // "asynccopy [0|1]" (issue #145): the draws' vertex copies on the copy thread; on with core 3, not saved
 debugsrv::Reply asynccopy(const debugsrv::Args& a) { return draw_opt_reply("asynccopy", gfxsw::kOptAsyncCopy, a); }
-// "drawruns [0|1]", "drawreplay [0|1]": same-state draw detection and the O1 replay (docs/grass-batching-o1-replay-plan.md)
+// "drawruns [0|1]", "drawreplay [0|1]", "drawdirect [0|1]": same-state draw detection, the O1 replay and the direct
+// replay of a continuation (docs/grass-batching-o1-draw-time.md)
 debugsrv::Reply drawruns(const debugsrv::Args& a) { return draw_opt_reply("drawruns", gfxsw::kOptDrawRuns, a); }
 debugsrv::Reply drawreplay(const debugsrv::Args& a) { return draw_opt_reply("drawreplay", gfxsw::kOptDrawReplay, a); }
+debugsrv::Reply drawdirect(const debugsrv::Args& a) { return draw_opt_reply("drawdirect", gfxsw::kOptDrawDirect, a); }
 // "recentcaches [0|1]": the title-screen round's three per-draw caches, one switch (draw.cpp; the Dev tab has it
 // too), on by default, not saved. The reused color target clear is a fix and has no command.
 debugsrv::Reply recentcaches(const debugsrv::Args& a) { return draw_opt_reply("recentcaches", gfxsw::kOptRecentCaches, a); }
@@ -531,6 +533,7 @@ void start() {
     debugsrv::add_command("asynccopy", "asynccopy [0|1]        vertex copies on a copy thread (core 3)", asynccopy);
     debugsrv::add_command("drawruns", "drawruns [0|1]         same-state draw detection (no hold)", drawruns);
     debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay same-state draws with their changed blocks", drawreplay);
+    debugsrv::add_command("drawdirect", "drawdirect [0|1]       a continuation replays itself, not via the planner", drawdirect);
     debugsrv::add_command("recentcaches", "recentcaches [0|1]     the title-screen round's three draw caches", recentcaches);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);

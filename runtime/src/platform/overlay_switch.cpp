@@ -501,7 +501,8 @@ void tab_developer() {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
         "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
-        "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay same-state draws"};
+        "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay same-state draws",
+        "Replay continuations directly"};
     static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
     static const char* const optWhat[] = {
         "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -523,6 +524,8 @@ void tab_developer() {
         "Replay on, the following ones are drawn again with only that block changed. Off: the ordinary draw path.",
         "Replays a recognized same-state draw with only its changed block (and support entry) instead of the full\n"
         "draw path. Off: they are recognized but every draw takes the full path (the A/B's middle window).",
+        "A replayed continuation copies its one changed block, binds it and draws, instead of planning a 2-piece\n"
+        "run (a 16-block scan and a scratch slice per piece). Off: every continuation goes through the planner.",
     };
     static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
     auto opt_switch = [](int i, int column) {
@@ -534,7 +537,7 @@ void tab_developer() {
     heading("Draw optimizations (A/B test)");
     for (int i = 0, column = 0; i < gfxsw::kOptDrawRuns; i++, column++) opt_switch(i, column);
     heading("Grass batching (A/B test)");
-    for (int i = gfxsw::kOptDrawRuns, column = 0; i <= gfxsw::kOptDrawReplay; i++, column++) opt_switch(i, column);
+    for (int i = gfxsw::kOptDrawRuns, column = 0; i <= gfxsw::kOptDrawDirect; i++, column++) opt_switch(i, column);
     help("Each switch applies from the next draw; the log marks each change with its frame.\n"
          "Not saved: they are on again at the next start. The reused color target is always initialized before its\n"
          "first draw (the flicker fix); WWHD_DK_CLEAR_NEW_TARGETS=0 only for tests.");

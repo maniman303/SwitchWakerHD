@@ -54,9 +54,8 @@
 namespace draw_batch {  // (gfx/draw_batch.h: defined here, once; draw_runs.h)
 thread_local const Batch* t_current = nullptr;
 thread_local bool t_consumed = false;
-thread_local bool t_continues = false;
+thread_local bool t_stateBroken = false;
 CanHold g_canHold = nullptr;
-std::atomic<bool> t_runsRequested{false};
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
 #include "guest_addr.h"
@@ -277,6 +276,41 @@ static inline bool same_words(const uint32* d, const uint32* v, uint32 n) {
     return diff == 0;
 }
 
+#ifdef WWHD_HAS_DEKO3D
+// (deko3d, docs/grass-batching-o1-draw-time.md 6.3 "Move the detection out of the command loop") Two draws may be one
+// same-state run while no register write in between changed anything but the addresses of vertex-shader uniform blocks
+// (the grass: one draw a tuft, each with its own matrix block). The renderer compares the arguments, the programs and
+// those addresses itself; the rest is kept here, where the register file is written, so that the command loop has no
+// hook at all (draw_runs.h). vs_block_address(): word 0 of a vertex-shader uniform block (address); its size word and
+// every other register end the sequence.
+static inline bool vs_block_address(uint32 reg) {
+    const uint32 i = reg - mmSQ_VTX_UNIFORM_BLOCK_START;
+    return i < 16 * 7 && i % 7 == 0;
+}
+// a changed register that is not such an address: the next draw cannot continue the last one
+static inline void note_changed_reg(uint32 reg) {
+    if (!draw_batch::state_broken() && !vs_block_address(reg)) draw_batch::state_broken() = true;
+}
+// the commands that leave a same-state continuation possible: register writes (noted in apply_regs, which compares the
+// values) and draws (the renderer compares their arguments, programs and block addresses). Everything else may change
+// what a draw does without a register showing it. A layout projection is scaled by the target bound now and tagged for
+// stereo, so it ends the sequence even when its words come out the same (as it did before this change).
+static inline bool keeps_sequence(Op op) {
+    switch (op) {
+    case OP_NOP:
+    case OP_DEBUG_CONTEXT:
+    case OP_CALL:  // (the nested commands are noted as they execute)
+    case OP_SET_REGS:
+    case OP_SET_REG_PAIRS:
+    case OP_DRAW:
+    case OP_DRAW_INDEXED:
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 #ifdef WWHD_HAS_VULKAN
 static void apply_small_regs(uint32 first, const uint32* v, uint32 n) {
     const bool keyDirty = g_key_dirty, collectStats = g_collect_stats, classify = g_classify;
@@ -287,6 +321,9 @@ static void apply_small_regs(uint32 first, const uint32* v, uint32 n) {
         if (old != value) {
             const uint8 cls = g_reg_class[reg];
             changed = true;
+#ifdef WWHD_HAS_DEKO3D
+            note_changed_reg(reg);  // (deko3d) a same-state continuation is over unless only an address changed
+#endif
 #ifdef WWHD_NATIVE_DRAW
             native_draw::journal(reg, old);
 #endif
@@ -376,6 +413,12 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
 #ifdef __SWITCH__
         // (this fork) copied without the comparison: nothing on the Switch reads the dirty group, and compared
         // then copied these were the render thread's biggest memcmp (lava: +1.2% of its time)
+#ifdef WWHD_HAS_DEKO3D
+        // (deko3d, 6.3) the uniform registers are not block addresses, so a changed word here ends a same-state
+        // continuation. The words are compared only while one is still possible, where the comparison was done for
+        // every write before anyway (draw_runs write_breaks); once the state is broken the copy alone says so.
+        if (!draw_batch::state_broken() && !same_words(d, v, n)) draw_batch::state_broken() = true;
+#endif
         g_dirty_groups |= 1u << kSgAluConst;
         if (g_classify) rprof::g_reg_dirty |= 1;
         copy_words(d, v, n);
@@ -386,6 +429,9 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
 #ifdef WWHD_NATIVE_DRAW
             // (inside the declared instance register ranges of the packet drawn last: its next instance patches them)
             if (!native_draw::instance_regs(first - mmSQ_ALU_CONSTANT0_0, n)) ++native_draw::g_epoch;
+#endif
+#ifdef WWHD_HAS_DEKO3D
+            draw_batch::state_broken() = true;  // (6.3) the uniform registers changed: no continuation
 #endif
             g_dirty_groups |= 1u << kSgAluConst;
             if (g_classify) rprof::g_reg_dirty |= 1;
@@ -417,6 +463,9 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         for (uint32 i = 0; i < n; i++) {
             const uint32 reg = first + i, old = g_regs[reg];
             if (old == v[i]) continue;
+#ifdef WWHD_HAS_DEKO3D
+            note_changed_reg(reg);  // (deko3d, 6.3) a change a same-state continuation cannot absorb
+#endif
 #ifdef WWHD_NATIVE_DRAW
             native_draw::journal(reg, old);
 #endif
@@ -1264,6 +1313,8 @@ static void set_context(uint32 ctx) {
 #endif
     // Draw writes primitive type without updating the context shadow.
     g_register_blocks.touch(uint32(REGADDR::VGT_PRIMITIVE_TYPE), 1);
+    // (deko3d, 6.3) a context load writes the register file directly: whatever a continuation would have reused is gone
+    draw_batch::state_broken() = true;
     ensure_reg_tables();
     if (g_register_blocks.restore(g_regs, g_shadow, [](uint32 reg, uint32 old, uint32 value) {
         return !(g_reg_class[reg] & kRcShaderIrrelevant) && g_key_bits.changed(reg, old, value);
@@ -1308,6 +1359,13 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     if (op != OP_CALL && op != OP_NOP && op != OP_DEBUG_CONTEXT && draw_runs::any_on() &&
         draw_runs::before_op(op, p, n))
         return;
+#ifdef WWHD_HAS_DEKO3D
+    // (deko3d, docs/grass-batching-o1-draw-time.md 6.3) A command that is neither a register write (apply_regs notes
+    // what each one changed) nor a draw (the renderer compares its arguments, programs and block addresses) may change
+    // what a draw does without a register showing it: the next draw cannot continue the last one. Run detection has no
+    // other business in the command loop.
+    if (!keeps_sequence(op)) draw_batch::state_broken() = true;
+#endif
     if (run_census::on()) [[unlikely]] {  // (diagnostics: draw_run_census.h)
         if (op == OP_SET_REGS) { if (n && p[0] < kNumRegs && n - 1 <= kNumRegs - p[0]) run_census::regs(g_regs, p[0], p + 1, n - 1); }
         else if (op == OP_DRAW || op == OP_DRAW_INDEXED) run_census::draw(g_regs, op, p, n, op == OP_DRAW_INDEXED);
@@ -2788,6 +2846,7 @@ void gx2_ss_load(ss::Reader& r) {
     r.u32();
     r.bytes(g_regs, sizeof g_regs);
     forward::note(0, g_regs, kNumRegs);
+    draw_batch::state_broken() = true;  // (deko3d, 6.3) every register was just rewritten
     g_register_blocks = {};
     g_register_blocks.include(g_regs);
     g_contexts.clear();

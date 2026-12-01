@@ -4,7 +4,8 @@
 // (ZeldaWWHDRecomp discussion #535). Copyright (C) 2026 VR-WakerHD (https://github.com/VR-WakerHD/).
 // Changes for ZeldaWWHDRecomp: current(), consumed() and can_hold() return variables defined once (gx2_core.cpp)
 // instead of function-local statics (the renderer and gx2 saw different copies of those in this binary);
-// switch_on() (the default of the run switches); runs_requested() (a renderer such as deko3d asks for the runs).
+// switch_on() (the default of the run switches); state_broken() (deko3d's continuation condition, kept by gx2 where
+// the register file is written: docs/grass-batching-o1-draw-time.md 6.3).
 // Batched same-state runs (issue #1, docs/VR_PERFORMANCE.md "Batched same-state runs"): what gx2 hands the renderer
 // for a run of draws that differ only in the addresses of some vertex-shader uniform blocks (the grass draws one tuft
 // a draw, each with its own matrix block). gx2 holds such a run (gx2_core.cpp, held_*) and gives it to the renderer as
@@ -31,10 +32,14 @@ inline const Batch*& current() { return t_current; }
 // the renderer drew current() (set by the renderer; cleared by gx2 before each run)
 extern thread_local bool t_consumed;
 inline bool& consumed() { return t_consumed; }
-// (deko3d) this draw continues the previous one: the same arguments and no register changed but the addresses of
-// vertex-shader uniform blocks (deko's draw_runs before_op sets it; the renderer replays the draw at its position)
-extern thread_local bool t_continues;
-inline bool& continues() { return t_continues; }
+// (deko3d) a register write since the last draw changed something a continuation cannot absorb: anything but the
+// address of a vertex-shader uniform block (the grass gives each tuft its own matrix block; that address is the only
+// thing that changes between two of its draws). gx2 sets it where the register file is written (gx2_core.cpp
+// apply_regs, which already walks the changed words) and a command that is neither a register write nor a draw; the
+// renderer clears it in note_same_draw, i.e. after every draw that took the full path: the state that draw bound is the
+// new reference. So "the next draw may continue the last one" costs the renderer one read and gx2 no hook at all.
+extern thread_local bool t_stateBroken;
+inline bool& state_broken() { return t_stateBroken; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);
@@ -53,9 +58,7 @@ inline bool switch_on(const char* name) {
     return true;
 #endif
 }
-// A renderer that is not Vulkan (deko3d) asks for same-state runs explicitly: set once the hook is installed and
-// updated by its Dev-tab switch. Atomic: the render thread writes it, the game thread's command processor reads it.
-extern std::atomic<bool> t_runsRequested;
-inline std::atomic<bool>& runs_requested() { return t_runsRequested; }
+// A renderer that is not Vulkan does not take part in held runs: deko3d replays a continuing draw at its own position
+// instead (state_broken() above), which needs no run logic in the command loop at all.
 
 }  // namespace draw_batch

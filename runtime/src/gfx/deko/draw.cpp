@@ -663,8 +663,9 @@ struct IndexList {
 };
 
 // (deko3d, O1 at draw time) The last draw that took the full path: the state it bound is what the next same-state
-// draw (draw_batch::continues()) reuses. frame, stateEpoch and epoch prove that nothing outside the registers
-// changed; the arguments, the program registers and the block addresses must match too.
+// draw reuses. frame, stateEpoch and epoch prove that nothing outside the registers changed; the arguments, the program
+// registers and the block addresses must match too, and draw_batch::state_broken() says that no register write or other
+// command in between changed more than a block address (gx2_core.cpp apply_regs; the sequence starts here, can_hold()).
 struct SameStateDraw {
     bool valid = false;
     uint64_t frame = ~0ull;
@@ -1184,16 +1185,17 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
     const deko_batch::Stats run = deko_batch::stats_take();
     static const char* const kRunWhy[] = {"runs off", "replay off", "trace", "target trace", "geometry", "ao",
                                           "no shader", "zero block", "support mode", "scratch cap", "scratch full",
-                                          "no block change", "unread block"};
+                                          "no block change", "state changed", "unread block"};
     static_assert(sizeof kRunWhy / sizeof kRunWhy[0] == uint32_t(deko_batch::Decline::kCount), "a name per reason");
     char why[224];
     int n = 0;
     why[0] = 0;
     for (uint32_t i = 0; i < uint32_t(deko_batch::Decline::kCount) && n < int(sizeof why) - 32; ++i)
         if (run.why[i]) n += snprintf(why + n, sizeof why - n, "%s%s %.1f", n ? ", " : "", kRunWhy[i], perFrame(run.why[i]));
-    LOG("[dk] draw runs per frame: %.1f replayed (%.0f pieces, %.0f blocks, %.1f KiB, %.0f support pushes); declined: %s",
-        perFrame(run.runs), perFrame(run.pieces), perFrame(run.blocks), perFrame(run.bytes) / 1024.0,
-        perFrame(run.supportPushes), n ? why : "none");
+    LOG("[dk] draw runs per frame: %.1f replayed (%.0f pieces, %.0f direct, %.0f blocks, %.1f KiB, %.0f support pushes); "
+        "declined: %s",
+        perFrame(run.runs), perFrame(run.pieces), perFrame(run.direct), perFrame(run.blocks),
+        perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none");
 }
 
 namespace {
@@ -1597,16 +1599,98 @@ void replay_pieces(const uint32_t* r, const draw_batch::Batch& run, const Replay
 }
 
 // ---- O1 at draw time (deko3d): the continuation of a same-state run, no hold
-// draw_batch::continues() says this draw has the previous one's arguments and that only vertex-shader uniform block
-// addresses changed (gx2's draw_runs before_op). The state the previous full draw bound is still bound, so the
-// draw is replayed exactly as the held run's pieces were: a 2-piece batch whose piece 0 is the previous draw
-// (already drawn) and piece 1 this one, planned and replayed by plan_replay/replay_pieces.
+// ---- (6.5) a continuation that changes one block, without the planner
+// plan_replay's conditions (the shader's decomp, the block's UBO slot or its remapped/support group, the support mode)
+// do not change within one sequence, so they are worked out once and each following draw copies its block, binds it and
+// issues its draw: no 2-piece batch, no 16-block scans, no scratch for a piece that is only there to be skipped.
+struct DirectPlan {
+    bool done = false;  // worked out for the sequence in g_sameDraw
+    bool ok = false;
+    bool asUbo = false;    // the block is bound as a uniform buffer
+    bool support = false;  // the shader also reads it through the support block (ufBlock)
+    uint32_t block = 0;    // the changed vertex-shader uniform block
+    uint32_t size = 0;     // its size register word (bytes + 1): another size works the numbers out again
+    uint32_t slot = 0, bound = 0, copy = 0;
+};
+DirectPlan g_directPlan;
+
+// The accept conditions of plan_replay, once per sequence and for the one block this continuation changes.
+bool direct_plan(Shader& vs, uint32_t block, uint32_t size, DirectPlan& p) {
+    p = {};
+    p.done = true;
+    p.block = block, p.size = size;
+    if (!vs.dec) return replay_no(deko_batch::Decline::kNoShader);
+    p.asUbo = vs.uboSlot[block] >= 0;
+    p.support = has_remapped_group(vs, block);
+    if (!p.asUbo && !p.support) return replay_no(deko_batch::Decline::kUnreadBlock);
+    if (p.support && g_ufMode != 2) return replay_no(deko_batch::Decline::kSupportMode);
+    if (p.asUbo) {
+        const uint32_t want = vs.uboBytes[block] ? std::min<uint32_t>(vs.uboBytes[block], size) : size;
+        p.slot = uint32_t(vs.uboSlot[block]);
+        p.bound = std::min<uint32_t>((want + 255) & ~255u, 0x10000);
+        p.copy = std::min(size, p.bound);
+    }
+    p.ok = true;
+    return true;
+}
+
+// This continuation, replayed: its one changed block copied into the frame stream and bound, the support block repacked
+// when the shader reads the block through it, and the draw itself. False: the full path draws it (and starts afresh).
+bool direct_continue(const uint32_t* r, SameStateDraw& s, uint32_t block, uint32_t size) {
+    DirectPlan& p = g_directPlan;
+    if (!p.done || !p.ok || p.block != block || p.size != size || (p.support && g_ufMode != 2)) {
+        if (!direct_plan(*s.vs, block, size, p)) return false;
+    }
+    const uint32_t addr = r[mmSQ_VTX_UNIFORM_BLOCK_START + block * 7];
+    if (!addr) return replay_no(deko_batch::Decline::kZeroBlock);
+    if (p.asUbo) {
+        const StreamAlloc slice = stream_alloc(p.bound, DK_UNIFORM_BUF_ALIGNMENT);
+        if (!slice) return replay_no(deko_batch::Decline::kScratchFull);
+        const uint8_t* src = gx2::submitted_uniform_block(addr, p.size);
+        if (!src) src = mem::ptr(addr);
+        uint8_t* dst = static_cast<uint8_t*>(slice.cpu);
+        std::memcpy(dst, src, p.copy);
+        std::memset(dst + p.copy, 0, p.bound - p.copy);
+        const DkBufExtents ext = {slice.gpu, p.bound};
+        dkCmdBufBindUniformBuffers(R.cmd, DkStage_Vertex, p.slot, &ext, 1);
+        gs.ubo[kVertexStage][p.slot] = ext;
+        gs.uboKnown[kVertexStage] |= 1u << p.slot;
+        g_res.uboBlocks++;
+        g_res.uboWanted++;
+        g_res.uboBindCalls++;
+        g_res.uboBuffers++;
+        R.perf.uboBytes += p.bound;
+    }
+    if (p.support) {
+        // (r already holds this draw's addresses: replay_pieces' save/restore exists for the pieces after piece 0)
+        const StreamSlice u = pack_uniforms_cached(g_ufMode, true, *s.vs, r, g_drawScale, g_drawScale,
+                                                  g_unitScale[kVertexStage], false);
+        if (!u) {
+            static int logged = 0;
+            if (logged++ < 4) LOG("[dk] draw runs: the support pack returned an empty slice (shader %016llx)",
+                                  (unsigned long long)s.vs->glslHash);
+        }
+    }
+    if (s.indexed)
+        dkCmdBufDrawIndexed(R.cmd, s.mode, s.indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(s.trim), 0);
+    else
+        dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - s.trim, 0);
+    note_draw_recorded();
+    deko_batch::note_replay(1, p.asUbo ? 1 : 0, p.bound, p.support ? 1 : 0, true);
+    return true;
+}
+
+// This draw has the previous full draw's arguments, programs and vertex-shader uniform block addresses, and gx2 reports
+// (draw_batch::state_broken(), kept where the register file is written) that nothing else changed since that draw: the
+// grass, one draw a tuft with its own matrix block. The state the previous full draw bound is still bound, so the draw
+// is replayed with only that block changed (6.5: directly; otherwise as a 2-piece batch whose piece 0 is the previous
+// draw, already drawn, planned and replayed by plan_replay/replay_pieces).
 bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                          uint32_t baseVertex, uint32_t instances) {
-    if (!draw_batch::continues() || !deko_batch::replay_on()) return false;
     if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
     SameStateDraw& s = g_sameDraw;
-    if (!s.valid || !s.vs || s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch) return false;
+    if (!s.valid || !s.vs) return false;  // (the last full draw cannot start a sequence: not the grass, or not covered)
+    if (s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch) return false;
     if (s.instances != 1 || instances != 1 || prim != s.prim || count != s.count || indexType != s.indexType ||
         indexAddr != s.indexAddr || baseVertex != s.baseVertex)
         return false;
@@ -1614,6 +1698,14 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
         r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
         return false;
     if (is_occlusion(r, true) || is_occlusion(r, false)) return false;
+    // Everything the renderer can compare matches. The one condition it cannot see is gx2's: did any register write or
+    // any other command between the two draws change more than a vertex-shader uniform block address? (docs/
+    // grass-batching-o1-draw-time.md 6.3: no hook on the command loop, this flag is the detection)
+    if (draw_batch::state_broken()) {
+        deko_batch::note_decline(deko_batch::Decline::kStateChanged);
+        return false;
+    }
+    if (!deko_batch::replay_on()) return false;
     uint32_t changed = 0;
     for (uint32_t i = 0; i < 16; ++i)
         if (r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] != s.addr[i]) changed |= 1u << i;
@@ -1625,6 +1717,15 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
         if (!(changed & (1u << i))) continue;
         const uint32_t size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1, 0x10000);
         if (!gx2::submitted_uniform_covers(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7], size)) return false;
+    }
+    // (6.5) One changed block is the whole grass case: copy that block, bind it and draw (the accept conditions were
+    // worked out for this sequence at its first continuation). Other changes go through the planner below.
+    if (deko_batch::direct_on() && (changed & (changed - 1)) == 0) {
+        const uint32_t block = uint32_t(__builtin_ctz(changed));
+        const uint32_t size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + block * 7 + 1] + 1, 0x10000);
+        if (!direct_continue(r, s, block, size)) return false;  // (the full path draws it and becomes the new start)
+        for (uint32_t i = 0; i < 16; ++i) s.addr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+        return true;
     }
     draw_batch::Batch& run = g_sameBatch;
     run.count = 2;
@@ -1639,12 +1740,18 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
     return true;
 }
 
-// the full path just drew this draw: remember the state it bound for the next continuation
+// the full path just drew this draw: the state it bound is the one a continuation is checked against
 void note_same_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                     uint32_t baseVertex, uint32_t instances, Shader* vs, DkPrimitive mode, bool indexed,
                     const IndexList& indices, uint32_t trim) {
     SameStateDraw& s = g_sameDraw;
-    if (instances != 1 || !vs) {  // (a multi-instance draw, or no shader: not a continuation start)
+    // (6.3) nothing has changed since this draw yet: from here a continuation is only about block addresses
+    draw_batch::state_broken() = false;
+    g_directPlan = {};  // (6.5) the sequence is new: its block and slot are worked out at its first continuation
+    // May a sequence start from the state this draw bound? (the grass: one instance, its three vertex programs, and
+    // every block its draws read pinned by the submitted display list)
+    const draw_batch::CanHold accept = draw_batch::can_hold();
+    if (instances != 1 || !vs || !accept || !accept(r)) {
         s.valid = false;
         return;
     }
@@ -1671,6 +1778,10 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // (O1 at draw time) this draw continues the previous full draw: replay it here, no hold
     if (!draw_batch::current() && same_state_continue(r, prim, count, indexType, indexAddr, baseVertex, instances))
         return;
+    // (6.3) A full draw binds everything again, so it must not leave the previous draw's state looking reusable: if it
+    // bails out below (a skipped draw, a full stream) note_same_draw never runs, and this keeps the next draw off the
+    // previous one's state. note_same_draw clears it again at the end, where the new reference is set.
+    draw_batch::state_broken() = true;
     // (WWHD_DK_RUNS) the held run this draw is for (null for an ordinary draw)
     const draw_batch::Batch* const run = draw_batch::current();
     if (run) {
