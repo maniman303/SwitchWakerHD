@@ -338,7 +338,7 @@ pressing Run workflow.
 | 2 | `dry_run` input? | **Done**; it preserves A3m/A3l and rehearses the zip. |
 | 3 | `prerelease` input? | Optional, later; if added, build with `WwhdRelease=$VERSION`, create the draft with `--prerelease`. |
 | 4 | Shader template | Implemented best-effort with `SHADER_TEMPLATE_DEPLOY_KEY`; absent → warning, release without it. |
-| 5 | Repo URL inconsistency | `installer/shared/EngineBase.cs` → `maniman303`; `make_sd.py`/`attach_shader_template.sh` → `centollOS`. Non-blocking; fix in a follow-up so a hand build from the fork's zip asks the right repo. |
+| 5 | Repo URL inconsistency | **Done for a player's build:** `installer/shared/EngineBase.cs` and `tools/switch/make_sd.py` (`RELEASE_ASSET`) download from `maniman303/SwitchWakerHD`. The maintainer scripts for the private shader manifest (`attach_shader_template.sh`, `update_shader_template.sh`) still name `centollOS`; a player's build never runs them. |
 | 6 | Missing platform = 404 links in `INSTALL.md` | Warn in the draft description; do not ship stale assets from an older release. |
 | 7 | "Disable all workflows" scope | Automatic triggers are removed (§10); for no manual runs either, disable the remaining manual-only workflows in the Actions UI; never re-enable `release.yml`. |
 | 8 | Commit not green | `prepare` warns; optionally refuse a red commit (query check runs). |

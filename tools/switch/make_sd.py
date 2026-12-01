@@ -105,6 +105,11 @@ def ptbr(tool_args):
         fail("the Portuguese translation cannot be used: " + why)
 
 
+# The releases the assets come from: this fork's, the ones the installers download and the in-game update check
+# asks about (runtime/src/platform/update_notice_switch.cpp). (tag, asset name) -> URL.
+RELEASE_ASSET = "https://github.com/maniman303/SwitchWakerHD/releases/download/%s/%s"
+
+
 def release_tag():
     """this source's release tag: cmake/version.txt in a release zip (git archive fills it in: "v0.4.8"; "v0.4.7-55-g..."
     in an archive of a later commit), else the newest v* tag before this commit (a git checkout); "" when unknown"""
@@ -152,7 +157,7 @@ def release_template():
     out = os.path.join(ROOT, "build", "shader-template-%s.sealed" % tag)
     if os.path.isfile(out):
         return out
-    url = "https://github.com/centollOS/SwitchWakerHD/releases/download/%s/shader-template.sealed" % tag
+    url = RELEASE_ASSET % (tag, "shader-template.sealed")
     try:
         data = guest_mods.fetch(url, 64 << 20)
         want = guest_mods.fetch(url + ".sha256", 4096).decode("ascii", "replace").split()[0].lower()
@@ -186,7 +191,7 @@ def release_pgo(region):
     name = pgo_pack.zip_name(region)
     cached = os.path.join(ROOT, "build", "pgo-profile-%s-%s.zip" % (tag, region))
     if not os.path.isfile(cached):
-        url = "https://github.com/centollOS/SwitchWakerHD/releases/download/%s/%s" % (tag, name)
+        url = RELEASE_ASSET % (tag, name)
         try:
             data = guest_mods.fetch(url, 64 << 20)
             want = guest_mods.fetch(url + ".sha256", 4096).decode("ascii", "replace").split()[0].lower()
