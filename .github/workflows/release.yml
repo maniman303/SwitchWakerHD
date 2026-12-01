@@ -2,6 +2,10 @@
 # Windows (x86-64), plus the Android setup app (signed APK, arm64 and x86_64), and publishes them as a
 # GitHub Release.
 #
+# DISABLED: SwitchWakerHD releases come from .github/workflows/publish-release.yml (docs/publish-release-plan.md).
+# This workflow can still `gh release create` on a v* tag, so keep it disabled in the Actions UI unless the
+# desktop/Android pipeline is wanted again.
+#
 # Legal: CI never has the game. Every build here uses placeholder guest code
 # (tools/recomp/stubgen.py) only to compile and test the runtime; the real game code is generated
 # and compiled on the player's machine by the installer. tools/release/guard.py fails the job if

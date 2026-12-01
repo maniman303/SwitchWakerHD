@@ -1,0 +1,475 @@
+# Release, by hand: the "Run workflow" button is the decision. It creates the annotated tag at the commit the
+# run was started on, builds the installers tolerantly (a platform that fails is a warning, not a red run, as
+# long as one built), packages the source zip from the tag and leaves a COMPLETE DRAFT release. A human edits
+# the description and clicks "Publish release"; nothing is public before that. No PGO profiles are built.
+#
+# Plan and the list of workflows that must be disabled: docs/publish-release-plan.md
+name: publish-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version and tag (vX.Y.Z, e.g. v1.4.0)"
+        required: true
+        type: string
+      annotation:
+        description: "Annotated tag message (empty = 'SwitchWakerHD <version>')"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Rehearse: no tag push, no release; installers + source zip become run artifacts"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Two runs for the same version must not delete each other's draft.
+concurrency:
+  group: publish-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  # Validates the input and the remote tag before anything is built: a tag pointing at another commit means the
+  # version must be bumped (moving a tag leaves every player's per-tag installer cache stale).
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      semver: ${{ steps.v.outputs.semver }}
+      tag_state: ${{ steps.tag.outputs.state }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Normalize and validate the version
+        id: v
+        env:
+          VERSION_IN: ${{ inputs.version }}
+        run: |
+          v=$(printf '%s' "$VERSION_IN" | tr -d '[:space:]')
+          v="${v#v}"
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must be vX.Y.Z (got '$VERSION_IN')"
+            exit 1
+          fi
+          echo "version=v$v" >> "$GITHUB_OUTPUT"
+          echo "semver=$v" >> "$GITHUB_OUTPUT"
+          echo "release version: v$v"
+
+      - name: Tag state (absent / same commit / another commit)
+        id: tag
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.sha 2>/dev/null || true)
+          type=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.type 2>/dev/null || true)
+          if [[ "$type" == tag && -n "$sha" ]]; then
+            sha=$(gh api "repos/$GH_REPO/git/tags/$sha" -q .object.sha)
+          fi
+          if [[ -z "$sha" ]]; then
+            echo "state=absent" >> "$GITHUB_OUTPUT"
+            echo "tag $VERSION: absent (created after the build gate)"
+          elif [[ "$sha" == "$GITHUB_SHA" ]]; then
+            echo "state=same-commit" >> "$GITHUB_OUTPUT"
+            echo "tag $VERSION: already at $GITHUB_SHA (retry; reused)"
+          else
+            echo "::error::tag $VERSION points at $sha, not $GITHUB_SHA; bump the version (a moved tag breaks the installers' per-tag caches)"
+            exit 1
+          fi
+
+      - name: Warn when not on the default branch
+        if: github.ref_type == 'branch' && github.ref_name != github.event.repository.default_branch
+        run: echo "::warning::Releasing from '$GITHUB_REF_NAME', not the default branch; use a commit CI has tested."
+
+  # Order and the failure policy: docs/publish-release-plan.md §6. Job-level continue-on-error covers a runner
+  # that never starts (the usual macOS case); each job's `built` output, never needs.*.result, drives the gate.
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    outputs:
+      built: ${{ steps.record.outputs.built }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build the Windows installer
+        id: build
+        continue-on-error: true
+        shell: pwsh
+        env:
+          SEMVER: ${{ needs.prepare.outputs.semver }}
+          WWHD_RELEASE: ""
+        run: |
+          dotnet publish installer/windows/SwitchWakerHD.Installer.csproj `
+            --configuration Release `
+            -p:Version=$env:SEMVER `
+            -p:WwhdRelease=$env:WWHD_RELEASE `
+            --output installer/bin `
+            --nologo
+      - name: Upload the Windows installer
+        id: upload
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v5
+        with:
+          name: installer-windows
+          path: installer/bin/SwitchWakerHD-Installer.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record the outcome
+        id: record
+        if: always()
+        shell: pwsh
+        run: |
+          $ok = ("${{ steps.build.outcome }}" -eq "success") -and ("${{ steps.upload.outcome }}" -eq "success")
+          "built=$($ok.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if (-not $ok) {
+            Write-Output "::warning title=Windows installer failed::Continuing with the other platforms; the draft will say Windows is missing."
+          }
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    outputs:
+      built: ${{ steps.record.outputs.built }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build the macOS installers
+        id: build
+        continue-on-error: true
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: DOTNET=dotnet installer/build-mac.sh "$VERSION"
+      - name: Upload the macOS installers
+        id: upload
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v5
+        with:
+          name: installer-macos
+          path: installer/bin/SwitchWakerHD-Installer-macOS-*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record the outcome
+        id: record
+        if: always()
+        run: |
+          if [[ "${{ steps.build.outcome }}" == "success" && "${{ steps.upload.outcome }}" == "success" ]]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=macOS installer failed::Continuing with the other platforms; the draft will say macOS is missing."
+          fi
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    continue-on-error: true
+    outputs:
+      built: ${{ steps.record.outputs.built }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build the Linux installers
+        id: build
+        continue-on-error: true
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: DOTNET=dotnet installer/build-linux.sh "$VERSION"
+      - name: Upload the Linux installers
+        id: upload
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v5
+        with:
+          name: installer-linux
+          path: installer/bin/SwitchWakerHD-Installer-linux-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record the outcome
+        id: record
+        if: always()
+        run: |
+          if [[ "${{ steps.build.outcome }}" == "success" && "${{ steps.upload.outcome }}" == "success" ]]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Linux installer failed::Continuing with the other platforms; the draft will say Linux is missing."
+          fi
+
+  # The tag, the source zip, the merged assets and the draft live here, in this order, so a failure before the
+  # tag push leaves no remote tag and a failure before the draft leaves nothing public.
+  publish:
+    needs: [prepare, build-windows, build-macos, build-linux]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SEMVER: ${{ needs.prepare.outputs.semver }}
+      TAG_STATE: ${{ needs.prepare.outputs.tag_state }}
+      ANNOTATION: ${{ inputs.annotation }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WINDOWS: ${{ needs.build-windows.outputs.built }}
+      MACOS: ${{ needs.build-macos.outputs.built }}
+      LINUX: ${{ needs.build-linux.outputs.built }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0   # git archive/describe of the tag need the history and the tags
+
+      - name: Git identity for the annotated tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Gate (fail only if every platform failed)
+        id: gate
+        run: |
+          ok=0; failed=""
+          for p in windows macos linux; do
+            case "$p" in
+              windows) b="$WINDOWS" ;;
+              macos) b="$MACOS" ;;
+              linux) b="$LINUX" ;;
+            esac
+            if [ "$b" = "true" ]; then ok=$((ok + 1)); else failed="$failed $p"; fi
+          done
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::every platform failed; nothing to publish"
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "::warning::Continuing without:$failed"
+          fi
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $VERSION"
+            echo
+            echo "| Platform | Built |"
+            echo "|---|---|"
+            echo "| Windows | $([ "$WINDOWS" = true ] && echo yes || echo no) |"
+            echo "| macOS | $([ "$MACOS" = true ] && echo yes || echo no) |"
+            echo "| Linux | $([ "$LINUX" = true ] && echo yes || echo no) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create the annotated tag locally
+        run: |
+          if ! git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            if [ "$TAG_STATE" = "same-commit" ]; then
+              git fetch origin "refs/tags/$VERSION:refs/tags/$VERSION"
+              echo "fetched the existing tag $VERSION"
+            else
+              git tag -a "$VERSION" -m "${ANNOTATION:-SwitchWakerHD $VERSION}" "$GITHUB_SHA"
+              echo "created the annotated tag $VERSION at $GITHUB_SHA"
+            fi
+          else
+            echo "tag $VERSION already exists locally"
+          fi
+          tag_sha=$(git rev-list -n1 "$VERSION")
+          if [ "$tag_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::tag $VERSION points at $tag_sha, not $GITHUB_SHA; refusing to archive another commit"
+            exit 1
+          fi
+
+      - name: Package the source zip from the tag
+        run: tools/switch/package_release.sh "$VERSION"
+
+      - name: Verify the source zip
+        run: |
+          zip="build/release/SwitchWakerHD-$VERSION.zip"
+          [ -f "$zip" ] || { echo "::error::$zip was not produced"; exit 1; }
+          first=$(unzip -p "$zip" "SwitchWakerHD-$VERSION/cmake/version.txt")
+          first=${first%%$'\n'*}
+          if [ "$first" != "$VERSION" ]; then
+            echo "::error::the zip's cmake/version.txt says '$first', not '$VERSION' (the tag must exist before archiving)"
+            exit 1
+          fi
+          unzip -l "$zip" > build/release/zip-listing.txt
+          grep -q "/tools/switch/make_sd.py$" build/release/zip-listing.txt || { echo "::error::tools/switch/make_sd.py is not in the zip"; exit 1; }
+          echo "source zip: $(stat -c %s "$zip") bytes, version $first"
+
+      - name: Collect the installer artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Add the source zip
+        run: |
+          mkdir -p dist
+          cp "build/release/SwitchWakerHD-$VERSION.zip" dist/
+
+      - name: Hash every asset
+        run: |
+          cd dist
+          for f in *; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sha256) rm -f "$f" ;; esac
+          done
+          for f in *; do
+            [ -f "$f" ] || continue
+            sha256sum "$f" > "$f.sha256"
+          done
+          cat ./*.sha256
+
+      - name: Shader template (optional; never fails the release)
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          SHADER_TEMPLATE_DEPLOY_KEY: ${{ secrets.SHADER_TEMPLATE_DEPLOY_KEY }}
+        run: |
+          export GIT_TERMINAL_PROMPT=0
+          if [ -z "$SHADER_TEMPLATE_DEPLOY_KEY" ]; then
+            echo "::notice::SHADER_TEMPLATE_DEPLOY_KEY is not set; the release has no prepared-graphics template."
+            exit 0
+          fi
+          ref=tools/switch/shader_template.ref
+          commit=$(python3 -c "import json; print(json.load(open('$ref'))['commit'])")
+          want=$(python3 -c "import json; print(json.load(open('$ref'))['sha256'])")
+          umask 077
+          tmp="$RUNNER_TEMP/shader-template-repo"
+          key="$RUNNER_TEMP/shader-template-key"
+          known="$RUNNER_TEMP/shader-template-known-hosts"
+          rm -rf "$tmp"
+          printf '%s\n' "$SHADER_TEMPLATE_DEPLOY_KEY" | tr -d '\r' > "$key"
+          chmod 600 "$key"
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$known"
+          git init -q "$tmp"
+          if ! GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes" \
+               git -C "$tmp" fetch -q --depth=1 "git@github.com:centollOS/SwitchWakerHD-shader-manifest.git" "$commit"; then
+            rm -f "$key" "$known"
+            echo "::warning::Could not fetch the private shader template (no access?); the release has no prepared-graphics template."
+            exit 0
+          fi
+          if ! git -C "$tmp" show FETCH_HEAD:shader-template.sealed > "dist/shader-template.sealed"; then
+            rm -f "$key" "$known" "dist/shader-template.sealed"
+            echo "::warning::The private repository has no shader-template.sealed at $commit; the release has no prepared-graphics template."
+            exit 0
+          fi
+          got=$(sha256sum "dist/shader-template.sealed" | cut -d' ' -f1)
+          if [ "$got" != "$want" ]; then
+            rm -f "$key" "$known" "dist/shader-template.sealed"
+            echo "::warning::The shader template at $commit is not the pinned one ($got); the release has no prepared-graphics template."
+            exit 0
+          fi
+          if [ "$(head -c 8 "dist/shader-template.sealed")" != "WSME0001" ]; then
+            rm -f "$key" "$known" "dist/shader-template.sealed"
+            echo "::warning::The pinned file is not a sealed shader template; the release has no prepared-graphics template."
+            exit 0
+          fi
+          rm -f "$key" "$known"
+          echo "shader template: $got"
+
+      - name: Upload the rehearsal artifacts
+        if: inputs.dry_run == true
+        uses: actions/upload-artifact@v5
+        with:
+          name: release-rehearsal
+          path: dist/*
+          retention-days: 7
+
+      - name: Replace any existing release for this tag
+        if: inputs.dry_run != true
+        run: |
+          ids=$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate -q ".[] | select(.tag_name == \"$VERSION\") | .id")
+          for id in $ids; do
+            echo "deleting release $id for $VERSION (the tag is kept)"
+            gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done
+
+      - name: Push the tag
+        if: inputs.dry_run != true
+        run: |
+          remote=$(git ls-remote origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}" | awk 'END { print $1 }')
+          if [ "$TAG_STATE" = "absent" ]; then
+            if [ -n "$remote" ]; then
+              # Prepare checked this, but another run could have created it while we built.
+              if [ "$remote" != "$GITHUB_SHA" ]; then
+                echo "::error::tag $VERSION appeared on the remote at $remote during the run; rerun the workflow"
+                exit 1
+              fi
+              echo "tag $VERSION appeared at $GITHUB_SHA during the run; reusing it"
+            else
+              git push origin "refs/tags/$VERSION"
+              echo "pushed tag $VERSION"
+            fi
+          else
+            echo "tag $VERSION already exists at $GITHUB_SHA; nothing to push"
+          fi
+
+      - name: Create the draft release
+        if: inputs.dry_run != true
+        env:
+          FAILED: ${{ steps.gate.outputs.failed }}
+        run: |
+          {
+            echo "SwitchWakerHD **$VERSION** runs *The Wind Waker HD* (Wii U, version 0: USA \`00050000-10143500\` or"
+            echo "Europe \`00050000-10143600\`) natively on a Switch with custom firmware. The game is recompiled from"
+            echo "your own dump; nothing from the game is in here."
+            echo
+            echo "## Install"
+            if [ "$WINDOWS" = true ]; then echo "- **Windows 10/11**: \`SwitchWakerHD-Installer.exe\`"; fi
+            if [ "$MACOS" = true ]; then echo "- **macOS**: \`SwitchWakerHD-Installer-macOS-AppleSilicon.zip\` or \`SwitchWakerHD-Installer-macOS-Intel.zip\`"; fi
+            if [ "$LINUX" = true ]; then echo "- **Linux**: \`SwitchWakerHD-Installer-linux-x64.tar.gz\` or \`SwitchWakerHD-Installer-linux-arm64.tar.gz\`"; fi
+            echo "- **By hand**: \`SwitchWakerHD-$VERSION.zip\` (see \`INSTALL.md\` inside)"
+            echo
+            echo "Your saves and settings stay when you build a newer release over the old one."
+            if [ -n "$FAILED" ]; then
+              echo
+              echo "> [!WARNING]"
+              echo "> Not built for this release:$FAILED (the CI build failed). Use an earlier release for those platforms,"
+              echo "> or build by hand from the zip."
+            fi
+          } > notes.md
+          gh release create "$VERSION" --verify-tag --draft --title "$VERSION" --notes-file notes.md dist/*
+          echo "draft release created; edit it and click Publish release:"
+          echo "$GITHUB_SERVER_URL/$GH_REPO/releases"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## $VERSION"
+            echo
+            echo "Platforms: Windows $([ "$WINDOWS" = true ] && echo yes || echo no), macOS $([ "$MACOS" = true ] && echo yes || echo no), Linux $([ "$LINUX" = true ] && echo yes || echo no)"
+            echo
+            echo "| Asset | Size | SHA256 |"
+            echo "|---|---|---|"
+            for f in dist/*; do
+              [ -f "$f" ] || continue
+              case "$f" in *.sha256) continue ;; esac
+              size=$(stat -c %s "$f")
+              hash=$(sha256sum "$f" | cut -d' ' -f1 | cut -c1-16)
+              echo "| $(basename "$f") | $size | $hash… |"
+            done
+            echo
+            if [ "${{ inputs.dry_run }}" = "true" ]; then
+              echo "Dry run: nothing was pushed and no release was created."
+            else
+              echo "Draft at $GITHUB_SERVER_URL/$GH_REPO/releases — edit the description and click **Publish release**."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

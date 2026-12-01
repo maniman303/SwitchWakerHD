@@ -5,9 +5,7 @@
 name: Pinned toolchain check
 
 on:
-  schedule:
-    - cron: "17 6 * * 1"
-  workflow_dispatch:
+  workflow_dispatch:   # disabled 2026-12-01: the weekly schedule is off (docs/publish-release-plan.md)
 
 permissions:
   contents: read

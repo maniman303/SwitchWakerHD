@@ -5,22 +5,11 @@
 # (tools/decomp_build/windows_compile_check.py: gen.py --no-game). x86-64 in fast mode (setup's default) with a link
 # smoke of five merged units (COFF duplicate symbols, #684); arm64 in the plain build (the only one setup offers on
 # Windows on ARM).
+# Disabled 2026-12-01 (docs/publish-release-plan.md): only publish-release.yml runs. Run this by hand with
+# "Run workflow" when checking decomp changes.
 name: decomp-windows
 
 on:
-  push:
-    branches: [devel, main]
-  pull_request:
-    paths:
-      - "decomp"
-      - "decomp/**"
-      - "tools/decomp_build/**"
-      - "tools/installer/**"
-      - "tools/release/package.py"
-      - "cmake/Decomp.cmake"
-      - "CMakeLists.txt"
-      - "runtime/include/**"
-      - ".github/workflows/decomp-windows.yml"
   workflow_dispatch:
 
 # A new push to a pull request cancels its older run; pushes to devel and main always finish.

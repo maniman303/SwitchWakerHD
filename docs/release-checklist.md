@@ -18,12 +18,12 @@ Rules:
 | A1 | USA and EUR NROs build from the release zip (`package_release.sh`, then `make_sd.py`) | Both build; `tools/release/guard.py` passes |
 | A2 | `info` and the boot log of a build from the zip | The version is the tag (`vX.Y.Z+N (hash)`), not "dev (unknown)" (#20) |
 | A3 | Windows installer, `docs/installer-windows-tests.md` section A | All pass (#1, #28, #30) |
-| A3m | macOS installer: the zip from `release-installer.yml` (workflow_dispatch), quarantined like a download | Opens after *Open Anyway*; a fresh `~/SwitchWakerHD-Build` installs, builds and copies to a card (`docs/mac-installer-plan.md` step 8) |
-| A3l | Linux installer: the archive from `release-installer.yml`, on a desktop | Extracts and opens; installs, builds and copies (`docs/linux-installer-plan.md` step 6) |
+| A3m | macOS installer: the zip from `publish-release.yml` (workflow_dispatch with `dry_run` checked), quarantined like a download | Opens after *Open Anyway*; a fresh `~/SwitchWakerHD-Build` installs, builds and copies to a card (`docs/mac-installer-plan.md` step 8) |
+| A3l | Linux installer: the archive from `publish-release.yml` (`dry_run`), on a desktop | Extracts and opens; installs, builds and copies (`docs/linux-installer-plan.md` step 6) |
 | A3v | The SD card copy check (a card reader, each installer that ran in A3) | The log says "Copy checked: all N files on the card match"; a file changed on the card is copied again (#48) |
 | A3g | `make_sd.py` step 2 with the USA and EUR dumps | `content/: every file as in the USA/EU list: OK` (#48) |
 | A4 | The tag is new | Never re-publish or move a tag: bump the version (the installer caches zips by tag) |
-| A5 | Shader template (#88): `tools/switch/update_shader_template.sh GAME_DIR` after the test console's last play, and `tools/switch/shader_template.ref` at the private repository's newest template (`attach_shader_template.sh pin`) | "nothing new", or a new template pushed and pinned in the release commit |
+| A5 | Shader template (#88): `tools/switch/update_shader_template.sh GAME_DIR` after the test console's last play, and `tools/switch/shader_template.ref` at the private repository's newest template (`attach_shader_template.sh pin`). The publish workflow attaches the pinned file to the draft when `SHADER_TEMPLATE_DEPLOY_KEY` is set | "nothing new", or a new template pushed and pinned in the release commit |
 | A6 | Prepared graphics: an installer run with the release's template (seed it as `shader-template-vX.Y.Z.sealed` in the work folder before publishing), then the console with that SD card | The log says "Plantilla de gráficos lista" and "Preparando los gráficos", no "No se pudieron preparar"; `switch/wwhd/shadercache_dksh.bin` on the card; the first start has no first-start screen |
 
 ## B. Boot, screens and system
@@ -115,11 +115,15 @@ release's commit or just after the tag.
 
 ## H. Publish
 
-1. Tag, package (`package_release.sh vX.Y.Z`), publish with the `.zip` and `.sha256`.
-   Then `tools/switch/attach_shader_template.sh vX.Y.Z GAME_DIR`: the pinned shader template and its `.sha256` as
-   release assets (#88; the installers download them).
-   Then the PGO profile of each region the console can train (#90, docs/pgo-release-plan.md), from the tagged commit,
-   charging, stock clocks or not (training never judges speed):
+1. **Publish:** Actions → **publish-release** → *Run workflow* with `version` (`vX.Y.Z`) and `annotation` (the tag
+   message). The run creates the annotated tag at the run's commit, builds the installers (a platform that fails is
+   a warning as long as one built), packages `SwitchWakerHD-vX.Y.Z.zip`, attaches the pinned shader template when
+   `SHADER_TEMPLATE_DEPLOY_KEY` is set (#88), and leaves a **draft** release with every asset. Open the draft, check
+   the description, click **Publish release**; nothing is public before that. Plan and the workflows to keep
+   disabled: `docs/publish-release-plan.md`. The installer test path (A3m/A3l) is the same workflow with `dry_run`
+   checked.
+2. **PGO** is not built by the workflow (#90, `docs/pgo-release-plan.md`). For each region the console can train,
+   from the tagged commit, charging, stock clocks or not (training never judges speed):
    ```sh
    # the players' generated code (#130: never a plain recomp.py, which keeps hooks the players' build leaves out),
    # with the code mods the installers build into every NRO: the HD minimap since v1.3.0 (#121; its hooks change the
@@ -151,7 +155,7 @@ release's commit or just after the tag.
    Check on Windows (the pinned Windows toolchain, the test PC) with the profile trained from the Mac's build: an
    installer run builds with it, and the profiled files recompiled with `-Wcoverage-mismatch` give no mismatch
    (`docs/pgo-release-plan.md`, the step 5 check; never measured across host systems before #90).
-2. Close every issue of the milestone with a link to the release, remove `fixed on main`, close the milestone and
+3. Close every issue of the milestone with a link to the release, remove `fixed on main`, close the milestone and
    create the next one.
 
 ## Record

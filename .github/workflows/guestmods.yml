@@ -1,14 +1,9 @@
 # Mod packages contain synthetic PowerPC code only; compile with setup's actual host toolchains.
+# Disabled 2026-12-01 (docs/publish-release-plan.md): releases come from publish-release.yml, and this built on
+# every push/PR. Run it by hand with "Run workflow" when changing tools/guestmod/.
 name: guestmods
 on:
-  push:
-    branches: ["**"]   # not on tag pushes: a release tag points at a commit CI already tested
-    # Markdown-only pushes (changelog, README, docs) start no build; docs/mod-editor.md is read by a test
-    paths:
-      - "**"
-      - "!**.md"
-      - "docs/mod-editor.md"
-  pull_request:
+  workflow_dispatch:
 jobs:
   public-headers:
     runs-on: ubuntu-24.04
