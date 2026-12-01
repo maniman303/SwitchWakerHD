@@ -38,6 +38,10 @@ Stats g_stats;
 bool runs_on() { return g_runs.load(std::memory_order_relaxed); }
 bool replay_on() { return g_replay.load(std::memory_order_relaxed); }
 bool direct_on() { return g_direct.load(std::memory_order_relaxed); }
+bool time_on() {
+    static const bool on = env_on("WWHD_DK_RUNS_TIME", false);
+    return on;
+}
 
 void set_runs(bool on) { g_runs.store(on, std::memory_order_relaxed); }
 
@@ -63,16 +67,17 @@ struct CoverMemo {
     bool covered = false;
 };
 CoverMemo g_cover[16];
+const bool g_coverTime = time_on();  // (the counters below are the WWHD_DK_RUNS_TIME diagnostic: not for players)
 }  // namespace
 
 bool covered(uint32_t block, uint32_t addr, uint32_t size) {
     const uint64_t snapshot = gx2::submitted_uniforms_id();
     CoverMemo& slot = g_cover[block & 15];
     if (slot.snapshot == snapshot && slot.addr == addr && slot.size == size) {
-        ++g_stats.coverHits;
+        if (g_coverTime) ++g_stats.coverHits;
         return slot.covered;
     }
-    ++g_stats.coverScans;
+    if (g_coverTime) ++g_stats.coverScans;
     const bool ok = gx2::submitted_uniform_covers(addr, size);
     slot = {snapshot, addr, size, ok};
     return ok;

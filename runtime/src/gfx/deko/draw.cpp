@@ -389,15 +389,12 @@ const int g_aoMode = [] {
 // values), wherever the game loaded it (its heap address differs between the USA and European builds).
 constexpr uint32_t kOcclusionSize[2] = {1584, 384};  // pixel, vertex (Outset, US v0)
 constexpr uint64_t kOcclusionHash[2] = {0x26870ca3f2e34dfaull, 0x36e37317f62658e9ull};
-// (diagnostic, [dk] draw runs line) how often a program of the occlusion pass's size is asked about: everything else is
-// rejected by the size, so this is what the check costs a draw
+// (diagnostic, only with WWHD_DK_RUNS_TIME) how often a program of the occlusion pass's size is asked about: everything
+// else is rejected by the size, so this is what the check costs a draw
 uint64_t g_occlusionChecks = 0, g_occlusionHashed = 0;
-// WWHD_DK_RUNS_TIME=1 (a test): the detection's own time, per frame, in the [dk] draw runs line. Off: nothing is
-// measured and the timer costs one branch.
-const bool g_runsTime = [] {
-    const char* e = getenv("WWHD_DK_RUNS_TIME");
-    return e && *e && *e != '0';
-}();
+// WWHD_DK_RUNS_TIME=1 (a test, off in the shipped build): the detection's own time and counters, in the [dk] draw
+// runs lines. Off: the timers cost one branch each and nothing is counted.
+const bool g_runsTime = deko_batch::time_on();
 uint64_t g_detectNs = 0, g_detectCalls = 0, g_noteNs = 0, g_noteCalls = 0;
 uint64_t g_packNs = 0, g_packCalls = 0, g_drawNs = 0, g_drawCalls = 0;  // (6.5's direct replay, one piece)
 struct RunsTimer {
@@ -418,13 +415,13 @@ bool is_occlusion(const uint32_t* r, bool vertex) {
     const uint32_t reg = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
     const uint32_t addr = r[reg] << 8, size = r[reg + 1] << 3;
     if (size != kOcclusionSize[vertex]) return false;
-    ++g_occlusionChecks;
+    if (g_runsTime) ++g_occlusionChecks;
     const uint64_t frame = R.frame + 1;  // the frame being recorded
     static uint64_t checked[2] = {~0ull, ~0ull};
     static uint32_t addrSeen[2] = {};
     static bool result[2] = {};
     if (checked[vertex] == frame && addrSeen[vertex] == addr) return result[vertex];
-    ++g_occlusionHashed;
+    if (g_runsTime) ++g_occlusionHashed;
     const uint64_t h = program_hash_of(program_hash_ref(addr, size), addr, size, frame);
     const bool match = h == kOcclusionHash[vertex];
     static uint32_t logged[2] = {};  // (other programs of that size come and go every frame: only new matches)
@@ -1225,15 +1222,17 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none");
     // what the detection itself costs (same_state_continue's is_occlusion): programs asked about per frame, and how many
     // of those needed the program-hash map instead of the per-program memo
-    LOG("[dk] draw runs detection: %.0f occlusion checks, %.0f hashed per frame", perFrame(g_occlusionChecks),
-        perFrame(g_occlusionHashed));
-    LOG("[dk] draw runs coverage: %.0f searches, %.0f memo hits per frame", perFrame(run.coverScans),
-        perFrame(run.coverHits));
-    if (g_runsTime)
+    // (diagnostics: only with WWHD_DK_RUNS_TIME, which is what pays for them)
+    if (g_runsTime) {
+        LOG("[dk] draw runs detection: %.0f occlusion checks, %.0f hashed per frame", perFrame(g_occlusionChecks),
+            perFrame(g_occlusionHashed));
+        LOG("[dk] draw runs coverage: %.0f searches, %.0f memo hits per frame", perFrame(run.coverScans),
+            perFrame(run.coverHits));
         LOG("[dk] draw runs time (WWHD_DK_RUNS_TIME): detection %.0f us in %.0f calls, noting %.0f us in %.0f calls, "
             "replay pack %.0f us, draw %.0f us per frame",
             perFrame(g_detectNs) / 1000.0, perFrame(g_detectCalls), perFrame(g_noteNs) / 1000.0, perFrame(g_noteCalls),
             perFrame(g_packNs) / 1000.0, perFrame(g_drawNs) / 1000.0);
+    }
     g_occlusionChecks = g_occlusionHashed = 0;
     g_detectNs = g_detectCalls = g_noteNs = g_noteCalls = 0;
     g_packNs = g_packCalls = g_drawNs = g_drawCalls = 0;

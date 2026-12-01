@@ -373,7 +373,9 @@ asked `gx2::submitted_uniform_covers` - a binary search over every block the dis
 grass pass - for the same blocks at every sequence start and every clump: 21 324 asks a frame. A hashed 64-slot
 memo left 6 992 of them searches, because the stream of per-clump addresses evicted the 15 shared entries; one
 memo entry per vertex-shader block index (16 entries, keyed by the snapshot id, the address and the size) answers
-the same slots over and over: **6 185 searches, 15 139 hits** (`[dk] draw runs coverage`). Measured in
+the same slots over and over: **6 185 searches, 15 139 hits** (`[dk] draw runs coverage`, printed with
+`WWHD_DK_RUNS_TIME=1`; the counters themselves are only driven with that switch, so the shipped build pays
+nothing for them). Measured in
 `outset_grass` (900-frame windows, 4 a side, interleaved ABCCBA x2): runs off 26.96 ms, detection only 27.29
 (**+0.33**), shipped 24.67 (**net -2.29 ms**, from -1.6 to -2.0 before). The detection is now a third of a
 millisecond, from 1.9 ms with the hook; and the shipped window's picture is pixel-identical to `drawruns 0`

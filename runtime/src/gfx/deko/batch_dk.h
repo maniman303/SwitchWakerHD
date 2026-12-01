@@ -49,6 +49,7 @@ struct Stats {
 bool runs_on();      // the Dev tab / WWHD_DK_RUNS switch
 bool replay_on();    // the Dev tab / WWHD_DK_REPLAY switch
 bool direct_on();    // the Dev tab / WWHD_DK_DIRECT switch: a continuation replays itself, not through the planner
+bool time_on();      // WWHD_DK_RUNS_TIME (a test): the [dk] draw runs diagnostics and the timers that feed them
 void set_runs(bool on);
 void set_replay(bool on);
 void set_direct(bool on);
