@@ -69,8 +69,13 @@ PUBLIC_HEX = {b"0114020000000000c000000000000046",
               # (this fork: the source zip) SDL controller GUIDs in upstream's tests (runtime/tools/input_map_test.cpp,
               # button_glyphs_test.cpp, controller_setup_test.cpp): made-up ones and public vendor/product ids
               b"03000000000000000000000000000001", b"03000000000000000000000000000002",
-              b"03000000000000000000000000000003", b"0300000000000000000000000000ffff",
-              b"030000005e0400008e02000014010000", b"050000004c050000e60c000000810000"}
+              b"03000000000000000000000000000003", b"03000000000000000000000000000004",
+              b"0300000000000000000000000000ffff",
+              b"030000005e0400008e02000014010000", b"050000004c050000e60c000000810000",
+              b"030042717e0500003703000000016800",   # the GameCube adapter's public SDL GUID
+              b"0300fa67c82d00000b31000014017801",   # an XInput pad's public SDL GUID
+              # runtime/tools/remote_pad_test.cpp: a Key value for the hex/parse_hex round trip
+              b"ab000000000000000000000000000001"}
 # a function body as tools/recomp/recomp.py emits it (stubgen placeholders call ppc_unimplemented)
 GEN_CODE = re.compile(rb"void f_[0-9A-F]{8}\(Cpu\* __restrict c\) \{\n")
 # and its translated instructions, each followed by its address and word (docs show a function's header only:

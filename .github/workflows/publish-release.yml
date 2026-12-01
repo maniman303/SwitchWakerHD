@@ -111,7 +111,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
       - name: Build the Windows installer
@@ -131,7 +131,7 @@ jobs:
       - name: Upload the Windows installer
         id: upload
         if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: installer-windows
           path: installer/bin/SwitchWakerHD-Installer.exe
@@ -161,7 +161,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
       - name: Build the macOS installers
@@ -173,7 +173,7 @@ jobs:
       - name: Upload the macOS installers
         id: upload
         if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: installer-macos
           path: installer/bin/SwitchWakerHD-Installer-macOS-*.zip
@@ -201,7 +201,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
       - name: Build the Linux installers
@@ -213,7 +213,7 @@ jobs:
       - name: Upload the Linux installers
         id: upload
         if: steps.build.outcome == 'success'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: installer-linux
           path: installer/bin/SwitchWakerHD-Installer-linux-*.tar.gz
@@ -329,7 +329,7 @@ jobs:
           echo "source zip: $(stat -c %s "$zip") bytes, version $first"
 
       - name: Collect the installer artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v8
         with:
           pattern: installer-*
           path: dist
@@ -403,7 +403,7 @@ jobs:
 
       - name: Upload the rehearsal artifacts
         if: inputs.dry_run
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: release-rehearsal
           path: dist/*
