@@ -317,8 +317,19 @@ abstract partial class EngineBase
         typeof(EngineBase).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
             .Cast<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WwhdLocalRepo")?.Value ?? "";
 
+    // -ForceUpdateCheck: the welcome page's "vX is out" card is hidden while the installer builds from a local source
+    // checkout (there is no release to download); this shows it anyway, to test it. Set from the launch arguments
+    // (ParseArgs), never from a file: it is a developer's switch.
+    public static bool ForceUpdateCheck { get; private set; }
+
+    // The installer's launch arguments: -ForceUpdateCheck only (setup.py's own go to setup.py).
+    public static void ParseArgs(IEnumerable<string> args) =>
+        ForceUpdateCheck = args.Any(a =>
+            string.Equals(a, "-ForceUpdateCheck", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(a, "--ForceUpdateCheck", StringComparison.OrdinalIgnoreCase));
+
     // Returns a local SwitchWakerHD repo (has tools/switch/make_sd.py) to use instead of downloading a release, or null.
-    string? LocalRepo()
+    static string? LocalRepo()
     {
         bool IsRepo(string? dir)
         {

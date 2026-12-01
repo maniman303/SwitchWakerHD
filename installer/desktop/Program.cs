@@ -10,6 +10,7 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
+        EngineBase.ParseArgs(args);   // -ForceUpdateCheck: the update card, even from a local source checkout (testing)
         Str.Override(DesktopStrings.For(OperatingSystem.IsMacOS()), DesktopStrings.PtFor(OperatingSystem.IsMacOS()));
         Str.Current = Str.FromCode(SystemLanguage());
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);

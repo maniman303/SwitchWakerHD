@@ -128,8 +128,10 @@ sealed class SavedChoices
 abstract partial class EngineBase
 {
     // The release an update would build, for the welcome page: a pre-release installer's own, else the latest on
-    // GitHub; "" when offline.
+    // GitHub; "" when offline. A local source checkout builds from that code instead of a release download
+    // (Release), so there is no update to offer and the card stays off: -ForceUpdateCheck shows it anyway.
     public static string ReleaseToOffer(CancellationToken token) =>
+        !ForceUpdateCheck && LocalRepo() != null ? "" :
         FixedRelease() is var fixedRel && fixedRel != "" ? fixedRel : FetchLatestRelease(token, null);
 
     // the end of a successful Run: what the next start offers again

@@ -7,6 +7,8 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        // -ForceUpdateCheck: the update card on the welcome page, even from a local source checkout (testing).
+        EngineBase.ParseArgs(e.Args);
         // app.manifest asks for elevation; this only trips if that was bypassed.
         if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
         {
