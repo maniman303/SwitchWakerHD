@@ -16,8 +16,11 @@
 // Hosts: the SDL host turns SDL text input on while active() (platform/input_sdl.cpp); the AppKit host
 // hands key presses to an NSTextInputContext (gfx/text_input_appkit.mm). Where the overlay cannot show
 // (no renderer drawing it), start() returns false and the caller uses the host's own prompt
-// (input::prompt_text: window title on SDL, a sheet on macOS). An iPhone GamePad (remote_pad.h) shows
-// the prompt with its own keyboard too: its whole field arrives in draw() and goes in as typing does.
+// (input::prompt_text: window title on SDL, a sheet on macOS). A platform whose own keyboard shows text
+// prompts (overlay/extensions.h, set_text_input: the Switch's firmware keyboard) gets the game's request
+// too, in its own language and with the keys the request needs; no window of the one below then. An
+// iPhone GamePad (remote_pad.h) shows the prompt with its own keyboard too: its whole field arrives in
+// draw() and goes in as typing does.
 //
 // Test switches (scripted runs, see README "Testing"):
 //   WWHD_TEST_PAD=1600-1603:A,...   host controller inputs (overlay.cpp) also drive the on-screen keyboard
@@ -46,8 +49,9 @@ struct Request {
 };
 using Done = std::function<void(bool ok, std::u16string text)>;
 
-// Any thread. Shows the prompt; false when the overlay cannot show it (the caller falls back). Only
-// characters the game's name font has (game_font.h) are offered and taken.
+// Any thread. Shows the prompt, or hands it to the platform's own keyboard (extensions.h); false when
+// neither can show it (the caller falls back). Only characters the game's name font has (game_font.h)
+// are offered and taken (the platform's own keyboard offers what its own keys give).
 bool start(const Request& r, Done done);
 // Any thread. The game took its keyboard away: close without an answer.
 void dismiss();

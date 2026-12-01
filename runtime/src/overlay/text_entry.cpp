@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "extensions.h"  // a platform's own keyboard (set_text_input) for the game's requests too
 #include "hostui.h"
 #include "overlay.h"
 #include "../input.h"
@@ -133,6 +134,10 @@ struct HostEvent {
 std::mutex g_mu;
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_japanese{false};  // japanese_requested()
+// A platform with its own keyboard (extensions.h, set_text_input) shows the game's request: then there
+// is no window of ours (draw() returns at once) and only active() keeps the game's input from it.
+std::atomic<bool> g_system{false};
+uint64_t g_system_serial = 0;  // g_mu: the keyboard's answer is dropped after a dismiss or a newer request
 Request g_req;
 Done g_done;
 uint64_t g_serial = 0;  // per request: draw() picks up a new one
@@ -599,6 +604,33 @@ void window() {
 
 // ---------------------------------------------------------------- API
 bool start(const Request& r, Done done) {
+    // A platform with a keyboard of its own (extensions.h, set_text_input: the Switch's firmware
+    // keyboard) shows the game's request itself, with the game's guide text, keys and language where it
+    // has them: no window of ours then, and its answer comes back on the platform's thread.
+    if (const overlay::ext::TextInput& keyboard = overlay::ext::text_input()) {
+        uint64_t serial;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            serial = ++g_system_serial;
+            g_system = true;
+        }
+        Request req = r;
+        req.changed = nullptr;  // it answers once, when it closes: nothing to follow as it is typed
+        input::release_keys();  // keys held now belong to the prompt
+        LOG("[text] the game asks for text (up to %d characters, language %d, mode %d): the platform's own keyboard",
+            r.max_len, r.language, r.mode);
+        keyboard(req, [serial, done = std::move(done)](bool ok, std::u16string text) mutable {
+            Done finish;
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (!g_system || serial != g_system_serial) return;  // dismissed, or a newer request
+                g_system = false;
+                finish = std::move(done);
+            }
+            if (finish) finish(ok, std::move(text));
+        });
+        return true;
+    }
     if (!overlay::alive()) return false;
     if (r.language == 0) g_japanese.store(true, std::memory_order_relaxed);
     auto glyphs = game_font::name_glyphs(r.language);  // read once per language (a few ms)
@@ -621,6 +653,11 @@ bool start(const Request& r, Done done) {
 
 void dismiss() {
     std::lock_guard<std::mutex> lk(g_mu);
+    if (g_system.exchange(false, std::memory_order_relaxed)) {
+        g_system_serial++;  // its answer is dropped when the keyboard returns
+        LOG("[text] the game closed its keyboard: the platform's keyboard shows on, with no answer");
+        return;
+    }
     if (!g_active) return;
     g_active = false;
     g_done = nullptr;
@@ -631,7 +668,9 @@ void dismiss() {
 }
 
 bool japanese_requested() { return g_japanese.load(std::memory_order_relaxed); }
-bool active() { return g_active.load(std::memory_order_relaxed) || field_active(); }
+bool active() {
+    return g_active.load(std::memory_order_relaxed) || g_system.load(std::memory_order_relaxed) || field_active();
+}
 
 void key(int code, bool down, bool repeat) {
     (void)repeat;  // repeats edit too (holding Backspace deletes on)

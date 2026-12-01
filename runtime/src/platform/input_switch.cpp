@@ -17,6 +17,7 @@
 #include "../input_map.h"
 #include "../motion/motion.h"
 #include "../overlay/overlay.h"
+#include "../overlay/text_entry.h"  // the game's text prompt (prompt_text with its Request)
 #include "../rumble.h"
 #include "background_shaders_switch.h"
 #include "prepare_graphics_switch.h"
@@ -41,8 +42,10 @@ PadState g_pad;
 std::atomic<bool> g_pro{false};  // the GamePad (2026-10-09; was the Pro Controller)
 float g_values[input_map::kPadCount] = {};  // the settings overlay's view of the controller (controller_values)
 std::function<void(bool, std::u16string)> g_pending;
-std::u16string g_initial;
+std::u16string g_initial, g_hint;
 int g_max_len = 0;
+int g_mode = 0;       // swkbd keyboard mode: 0 full, 1 numbers only, 2 UTF-8, 3 Nintendo Network ID
+int g_language = -1;  // the game's language (swkbd's), -1: no request of the game's (the menu's own fields)
 
 std::string utf8(const std::u16string& s) {
     std::string out;
@@ -72,31 +75,60 @@ std::u16string utf16(const char* s) {
     return out;
 }
 
+// The firmware keyboard's type for the game's request, what the game would have offered: a number pad
+// for numbers, the ASCII letters of a Nintendo Network ID, and otherwise the game's own letters. The
+// firmware keyboard's *language* is the console's (the system setting); only its keys can follow the
+// game: a Japanese game's names are kana too, a European one's are Latin letters and their accents.
+SwkbdType keyboard_type(int mode, int language) {
+    switch (mode) {
+    case 1: return SwkbdType_NumPad;
+    case 3: return SwkbdType_QWERTY;
+    default: return language > 0 ? SwkbdType_Latin : SwkbdType_Normal;
+    }
+}
+
 void show_keyboard() {
     std::function<void(bool, std::u16string)> done;
-    std::u16string initial;
-    int max_len;
+    std::u16string initial, hint;
+    int max_len, mode, language;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (!g_pending) return;
         done = std::move(g_pending);
         g_pending = nullptr;
         initial = g_initial;
+        hint = g_hint;
         max_len = g_max_len;
+        mode = g_mode;
+        language = g_language;
+        g_initial.clear();  // the next prompt starts from nothing
+        g_hint.clear();
+        g_max_len = 0;
+        g_mode = 0;
+        g_language = -1;
     }
+    // the firmware keyboard's own limit (and what this buffer holds as UTF-8)
+    if (max_len > 500) max_len = 500;
     SwkbdConfig kbd;
     bool ok = false;
     std::u16string text;
-    if (R_SUCCEEDED(swkbdCreate(&kbd, 0))) {
+    Result rc = swkbdCreate(&kbd, 0);
+    if (R_SUCCEEDED(rc)) {
         swkbdConfigMakePresetDefault(&kbd);
+        swkbdConfigSetType(&kbd, keyboard_type(mode, language));
         swkbdConfigSetInitialText(&kbd, utf8(initial).c_str());
+        if (!hint.empty()) swkbdConfigSetGuideText(&kbd, utf8(hint).c_str());  // the game's own guide text
         if (max_len > 0) swkbdConfigSetStringLenMax(&kbd, (u32)max_len);
-        char out[512] = {};
-        ok = R_SUCCEEDED(swkbdShow(&kbd, out, sizeof out));
+        char out[2048] = {};
+        LOG("[input] firmware keyboard (mode %d, language %d, up to %d characters)", mode, language, max_len);
+        rc = swkbdShow(&kbd, out, sizeof out);
+        ok = R_SUCCEEDED(rc);
         swkbdClose(&kbd);
         if (ok) text = utf16(out);
     }
-    if (max_len >= 0 && text.size() > (size_t)max_len) text.resize((size_t)max_len);
+    if (ok) LOG("[input] firmware keyboard: OK");
+    else LOG("[input] firmware keyboard: no text (rc 0x%x: the Cancel button, or a failure)", rc);
+    if (max_len > 0 && text.size() > (size_t)max_len) text.resize((size_t)max_len);
     done(ok, text);
 }
 // ---- the controller the gyro and rumble follow (issue #138): the attached Joy-Cons (handheld) or player 1 (a Pro
@@ -444,10 +476,28 @@ void controller_values(float* v) {
 void host_controller_values(float* v) { controller_values(v); }
 void held_keys(bool* keys) { memset(keys, 0, 256); }
 
+// the game's own request (overlay_switch.cpp: the game's name, the rename): its guide text, its keyboard
+// mode and language, which the firmware keyboard has places for
+void prompt_text(const text_entry::Request& request, std::function<void(bool ok, std::u16string text)> done) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_initial = request.initial;
+    g_hint = request.hint;
+    g_max_len = request.max_len;
+    g_mode = request.mode;
+    g_language = request.language;
+    if (g_max_len > 0 && g_initial.size() > (size_t)g_max_len) g_initial.resize((size_t)g_max_len);
+    g_pending = std::move(done);
+}
+
+// the shared prompt (input.h): the settings menu's own text fields, which have no game request behind them
 void prompt_text(const std::u16string& initial, int max_len, std::function<void(bool ok, std::u16string text)> done) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_initial = initial;
-    g_max_len = max_len;
+    g_hint.clear();
+    g_max_len = std::max(0, max_len);
+    g_mode = 0;
+    g_language = -1;
+    if (g_initial.size() > (size_t)g_max_len) g_initial.resize((size_t)g_max_len);
     g_pending = std::move(done);
 }
 

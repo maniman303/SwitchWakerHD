@@ -108,6 +108,11 @@ what is on `devel` and not released yet (also in the
 
 ### Improved
 
+- **Switch: the console's own keyboard.** Link's name at the start of a new game, Settings' rename and the
+  settings menu's text fields now open the Switch's system software keyboard instead of the port's on-screen one.
+  It carries the game's guide text, the keys the request needs (a number pad, a Nintendo Network ID's letters) and,
+  where the firmware has the choice, the game's own letters: a European game's names get Latin letters and accents
+  only, a Japanese game's get kana too. The keyboard's *language* is the console's system setting.
 - **Sharper text at higher resolutions** (#621). The game's letters come from small font pictures made for the Wii U's
   1280x720; at a higher internal resolution they were only scaled up, so dialogue, the HUD's counters and button words
   and the menus looked soft. Their edges are now drawn as crisp at 2x-4x as at 1x, with the same colours, outlines and

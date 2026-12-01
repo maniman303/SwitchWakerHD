@@ -89,11 +89,13 @@ void set_font_loader(FontLoader load);
 using Shortcut = std::function<bool(const PadValues& pad, bool menu_open)>;
 void add_shortcut(Shortcut poll);
 
-// The platform's own keyboard for the overlay's text fields (text_entry::field), for hosts without a
-// physical one. Shows the keyboard for `request` (initial text, hint, max_len in UTF-16 units) and calls
-// `done` exactly once, from any thread. While it shows, text_entry::active() is true, so the game gets no
-// input and the inputs held when it closes stay from the game until released, as with the game's
-// text prompt. The game's own text requests keep the overlay's text prompt.
+// The platform's own keyboard for text prompts, for hosts without a physical one: the settings overlay's
+// text fields (text_entry::field) and the game's own requests (text_entry::start: the name at the start
+// of a new game, the rename). Shows the keyboard for `request` (initial text, hint, max_len in UTF-16
+// units; a game request also carries its keyboard mode and language, and its `changed` is cleared: the
+// keyboard answers once, when it closes) and calls `done` exactly once, from any thread. While it shows,
+// text_entry::active() is true, so the game gets no input and the inputs held when it closes stay from
+// the game until released, as with the game's text prompt.
 using TextInput = std::function<void(const text_entry::Request& request, text_entry::Done done)>;
 void set_text_input(TextInput begin);
 

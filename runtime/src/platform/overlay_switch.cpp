@@ -37,6 +37,7 @@
 #include "../screen_mode.h"
 #include "background_shaders_switch.h"
 #include "debug_switch.h"
+#include "input_switch.h"  // input::prompt_text with the game's request (the firmware keyboard)
 #include "prepare_graphics_switch.h"
 #include "settings_switch.h"
 #include "shader_wait_switch.h"
@@ -828,9 +829,11 @@ void register_ext() {
         latched = true;
         return true;
     });
-    // the system keyboard for the overlay's text fields (no physical keyboard)
+    // the console's firmware keyboard in place of the overlay's on-screen one, for the menu's text fields
+    // and for the game's own requests (the name at the start of a new game, the rename): its guide text,
+    // the keyboard its mode needs, and the game's language's keys where the firmware has the choice
     ext::set_text_input([](const text_entry::Request& r, text_entry::Done done) {
-        input::prompt_text(r.initial, r.max_len, std::move(done));
+        input::prompt_text(r, std::move(done));
     });
     // Prepare graphics and the first start's card cover the game while the menu is closed
     ext::add_frame_layer({frame_layer_wanted, [](float w, float h) {

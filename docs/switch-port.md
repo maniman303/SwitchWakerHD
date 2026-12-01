@@ -198,7 +198,16 @@ Total backed memory is 1448 MiB, so hbmenu must run in title-takeover mode, not 
   | D-pad | D-pad |
   | L3 / R3 | L3 / R3 |
 
-- Both sticks are mapped. swkbd provides the on-screen keyboard.
+- Both sticks are mapped. Text entry is the console's own **software keyboard** (`swkbd`): the game's prompts
+  (Link's name at the start of a new game, `hle/swkbd.cpp`; the rename, `mods/player_name.cpp`) and the settings
+  menu's text fields open the firmware keyboard in place of the port's Dear ImGui one
+  (`overlay_switch.cpp`'s `ext::set_text_input`; `text_entry::start` hands the game's request to it). It carries
+  the request's guide text, the keys its mode needs (a number pad, a Nintendo Network ID's letters) and, where
+  the firmware has the choice, the game's own letters: a Japanese game's names get kana, a European one's Latin
+  letters and accents only (`SwkbdType_Latin`; the keyboard's *language* follows the console's system setting,
+  which the applet does not let an app choose). It shows from the host loop (`input::update`), which waits for it
+  while it is open: the game keeps drawing behind the applet and gets no input (`text_entry::active`).
+  `WWHD_SWKBD_TEXT` still answers a prompt without showing it (unattended runs).
 - Mouse and host-key hooks used by mods are stubs. `input_headless.cpp` provides null input with the same stubs.
 
 ### File system (`runtime/src/hle/fs.cpp`)
