@@ -368,6 +368,20 @@ The instrumented numbers also say where the remaining render-thread time is in t
 continuations, ~0.9 us each including the copy, the bind and the draw), the biggest single item of the feature.
 Splitting `can_hold`'s scan out of it is the next thing to measure.
 
+**Step 1 of that follow-up (same day): the coverage scan, memoized.** `can_hold` and `same_state_continue`
+asked `gx2::submitted_uniform_covers` - a binary search over every block the display list bound, hundreds in a
+grass pass - for the same blocks at every sequence start and every clump: 21 324 asks a frame. A hashed 64-slot
+memo left 6 992 of them searches, because the stream of per-clump addresses evicted the 15 shared entries; one
+memo entry per vertex-shader block index (16 entries, keyed by the snapshot id, the address and the size) answers
+the same slots over and over: **6 185 searches, 15 139 hits** (`[dk] draw runs coverage`). Measured in
+`outset_grass` (900-frame windows, 4 a side, interleaved ABCCBA x2): runs off 26.96 ms, detection only 27.29
+(**+0.33**), shipped 24.67 (**net -2.29 ms**, from -1.6 to -2.0 before). The detection is now a third of a
+millisecond, from 1.9 ms with the hook; and the shipped window's picture is pixel-identical to `drawruns 0`
+(mean diff 0, bbox none).
+
+What is left of the feature in the shipped window is then: 1 100 continuations at ~0.9 us each (the copy, the
+bind, the support pack and the draw - step 2) and the ~5 700 full draws' `note_same_draw`.
+
 ### 6.4 (D) Make the measurement trustworthy
 
 `perf_test.py toggle` should record, per recording, the shadow scale, FXAA, internal resolution and the

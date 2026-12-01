@@ -1224,6 +1224,8 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
     // of those needed the program-hash map instead of the per-program memo
     LOG("[dk] draw runs detection: %.0f occlusion checks, %.0f hashed per frame", perFrame(g_occlusionChecks),
         perFrame(g_occlusionHashed));
+    LOG("[dk] draw runs coverage: %.0f searches, %.0f memo hits per frame", perFrame(run.coverScans),
+        perFrame(run.coverHits));
     if (g_runsTime)
         LOG("[dk] draw runs time (WWHD_DK_RUNS_TIME): detection %.0f us in %.0f calls, noting %.0f us in %.0f calls "
             "per frame",
@@ -1751,7 +1753,7 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
     for (uint32_t i = 0; i < 16; ++i) {
         if (!(changed & (1u << i))) continue;
         const uint32_t size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1, 0x10000);
-        if (!gx2::submitted_uniform_covers(r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7], size)) return false;
+        if (!deko_batch::covered(i, r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7], size)) return false;
     }
     // (6.5) One changed block is the whole grass case: copy that block, bind it and draw (the accept conditions were
     // worked out for this sequence at its first continuation). Other changes go through the planner below.

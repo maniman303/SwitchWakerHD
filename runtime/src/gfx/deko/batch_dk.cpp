@@ -51,6 +51,33 @@ bool grass_program(const uint32_t* regs) {
     return vsSize == 832 || vsSize == 1120 || vsSize == 1648;
 }
 
+namespace {
+// (6.3, step 1) covers() is a binary search over every block the active display list bound (hundreds in a grass pass),
+// and its answer for a block is stable while that snapshot is the active one: the blocks do not move. One entry per
+// vertex-shader block index: a sequence start asks about all 16 in order and the next clump asks about its own block
+// again, so the same slots are re-asked rather than a stream of addresses through a hashed table (which evicted the 15
+// shared entries on every clump's block). A miss is the same call as before.
+struct CoverMemo {
+    uint64_t snapshot = 0;
+    uint32_t addr = 0, size = 0;
+    bool covered = false;
+};
+CoverMemo g_cover[16];
+}  // namespace
+
+bool covered(uint32_t block, uint32_t addr, uint32_t size) {
+    const uint64_t snapshot = gx2::submitted_uniforms_id();
+    CoverMemo& slot = g_cover[block & 15];
+    if (slot.snapshot == snapshot && slot.addr == addr && slot.size == size) {
+        ++g_stats.coverHits;
+        return slot.covered;
+    }
+    ++g_stats.coverScans;
+    const bool ok = gx2::submitted_uniform_covers(addr, size);
+    slot = {snapshot, addr, size, ok};
+    return ok;
+}
+
 bool can_hold(const uint32_t* regs) {
     // The tall grass is the model known to be safe to hold: one shared mesh, one matrix block per tuft, and a
     // uniform block the submitted display list pins. Other repeated draws (the sea's scroll, J3D parts) read
@@ -70,7 +97,7 @@ bool can_hold(const uint32_t* regs) {
         if (!addr) continue;
         const uint32_t raw = regs[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7 + 1] + 1;
         const uint32_t size = raw < 0x10000 ? raw : 0x10000;
-        if (!gx2::submitted_uniform_covers(addr, size)) return false;
+        if (!covered(i, addr, size)) return false;
     }
 #endif
     return true;

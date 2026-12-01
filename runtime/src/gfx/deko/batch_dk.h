@@ -41,6 +41,8 @@ struct Stats {
     uint64_t bytes = 0;            // scratch bytes allocated
     uint64_t supportPushes = 0;    // continuations whose ufBlock was repacked/pushed
     uint64_t direct = 0;           // of the runs: replayed directly (6.5), without the planner and its 2-piece batch
+    uint64_t coverScans = 0;       // submitted-block coverage searches (`covers()`, a binary search over the snapshot)
+    uint64_t coverHits = 0;        // of those asks: answered by the per-snapshot memo (no search)
     uint64_t why[static_cast<uint32_t>(Decline::kCount)]{};
 };
 
@@ -57,6 +59,11 @@ bool grass_program(const uint32_t* regs);
 // May a draw with these registers start (or go on with) a same-state sequence? (the WWHD_DK_RUNS switch,
 // grass_program() and the submitted-block coverage of every block the pieces' draws would read)
 bool can_hold(const uint32_t* regs);
+
+// Is [addr, addr + size) inside one block of the active display list's snapshot? (same_state_continue's per-continuation
+// check and can_hold's scan; memoized per block index and snapshot - covers() is a binary search over every block the
+// list bound)
+bool covered(uint32_t block, uint32_t addr, uint32_t size);
 
 // Registers can_hold once (renderer init / first frame).
 void install();
