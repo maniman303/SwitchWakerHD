@@ -23,8 +23,8 @@ the PC.
    Git and MSYS2's gcc and builds
    the forwarder `.nsp` ([details](tools/switch/forwarder/INSTALL.md)); it travels in `NSP\` with the rest: install it with
    DBI (*Browse SD card > NSP > wwhd_forwarder.nsp > Install*; it needs current Atmosphère sigpatches).
-   The **HD minimap** (new) is always built into the game: tick *Turn it on now* to have it from the first start,
-   or turn it on later in the game's menu ([details](#optional-code-mods-the-minimaps)).
+   The **HD minimap** (new) is always built into the game, switched off: turn it on whenever you like in the
+   game's menu ([details](#optional-code-mods-the-minimaps)).
    Optional, **Brazilian Portuguese**: download Triforce-Heroes' fan translation yourself from
    [their page](https://triforce-heroes.com.br/traducoes/the-legend-of-zelda-the-wind-waker-hd) (the *Emulador*
    version) and choose the downloaded `.rar` (or the folder you extracted it to)
@@ -118,7 +118,7 @@ desktop), one file with everything inside:
 
 1. Extract the archive (double-click it, or right-click > *Extract here*) and double-click
    **SwitchWakerHD-Installer** (if your file manager asks, choose *Run*).
-2. Pick your game dump and, if you like, the GameCube sea minimap, Brazilian Portuguese and the HOME-screen icon,
+2. Pick your game dump and, if you like, Brazilian Portuguese and the HOME-screen icon,
    as on Windows above (a `.rar` needs `bsdtar`, from the `libarchive-tools` package, or extract it yourself and
    choose the folder)
    (**Prepare the graphics now** is ticked by default).
@@ -424,7 +424,7 @@ Only the Windows installer, `SwitchWakerHD-Installer.exe`, is signed. It is buil
 Privacy policy: this program will not transfer any information to other networked systems unless specifically
 requested by the user or the person installing or operating it. To install, it downloads the release, the
 devkitPro updater and the tools it installs (Python, devkitPro's packages; Git, Pillow and MSYS2's gcc for the
-HOME-screen icon; MSYS2's gcc, ninja and zlib for the prepared graphics; the minimap mod if chosen) from GitHub and
+HOME-screen icon; MSYS2's gcc, ninja and zlib for the prepared graphics; the minimap mod) from GitHub and
 from those tools' own servers, and, unless *Prepare the graphics now* is unticked, the release's graphics template
 (`shader-template.sealed`: data, never run; encrypted with the game's own files, see
 [docs/shader-manifest-release-plan.md](docs/shader-manifest-release-plan.md)) from GitHub.

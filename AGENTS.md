@@ -21,6 +21,27 @@ tools/switch/build.sh && tools/switch/wwhd_debug.py deploy
 The restart (`reload`) needs the game started from the HOME-menu forwarder; from hbmenu, `deploy --no-reload`,
 then ask the user to start it again.
 
+### Windows: no Docker, no WSL (the owner's rule, 2026-12-01)
+
+Never build in Docker/Podman or WSL on Windows (`build.sh` would run the container image and leave a CMake cache
+with `/src` paths the native folder cannot reuse). `build.sh` natively needs a devkitPro this PC does not have, so
+use what the installer uses, the pinned devkitPro toolchain and the installer's Python (whose cmake and ninja the
+build needs). The players' build, with the HD minimap built in switched off:
+
+```powershell
+$py = 'C:\Users\maniman303\SwitchWakerHD-Build\python\python.exe'
+$env:WWHD_TOOLCHAIN_DIR = 'C:\Users\maniman303\SwitchWakerHD-Build\toolchain\699a0b2aa752'  # toolchain\<id>, the folder with toolchain.json
+& $py -I tools\switch\make_sd.py --toolchain pinned --game-dir "<extracted game>" `
+      --guest-mod hd-minimap --guest-mod-off hd-minimap --no-shaders
+```
+
+It runs `build_switch.py` for the NRO (`build/switch-dk`, Ninja, so it is incremental) and also writes
+`build/sd`; `build_switch.py` alone builds only the NRO from the existing `build/gen`. The guest mods' hooks are
+in that generated code: a `build/gen` translated without `WWHD_RECOMP_MOD_HOOKS_ONLY=build/guest-mods/hooks.txt`
+gives an NRO whose Mods tab answers "not running: not loaded: the game code has no mod hooks (see wwhd.log)" —
+`make_sd.py --guest-mod` translates it with them, a recompiler run does not. Judge by the last line
+(`built build\switch-dk\wwhd.nro`) and `$LASTEXITCODE`: PowerShell shows gcc's warnings on stderr as errors.
+
 ## Debug
 
 ```sh

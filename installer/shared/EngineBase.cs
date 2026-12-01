@@ -49,10 +49,9 @@ abstract partial class EngineBase
     // Optional: the console's prod.keys, for the HOME-screen forwarder (.nsp). Only with it are Git, Pillow
     // and MSYS2's gcc installed (INSTALL.md, "HOME-screen icon"); without it make_sd.py gets --no-forwarder.
     public string? ForwarderKeys;
-    // The HD minimap (#121), a code mod drawn with the HD game's own GamePad map art: always built into the game
-    // (make_sd.py --guest-mod hd-minimap), switched on from the first start when the player ticks it, else switched
-    // off (--guest-mod-off) for the game's menu (Mods > Built-in) to switch on later (INSTALL.md, "Optional: code mods").
-    public bool HdMinimap;
+    // The HD minimap (#121), a code mod drawn with the HD game's own GamePad map art: always built into the game,
+    // switched off (make_sd.py --guest-mod-off hd-minimap), for the game's menu (Mods > Built-in) to switch on
+    // (INSTALL.md, "Optional: code mods").
     public const string HdMinimapMod = "hd-minimap";
     // whether the build really includes it (a release that can't build it in switched off, or the fallback without it)
     public bool HdMinimapIncluded { get; private set; }
@@ -582,10 +581,10 @@ abstract partial class EngineBase
         if (pinnedToolchain != null) env["WWHD_TOOLCHAIN_DIR"] = ToolchainDir;
         var tail = new Queue<string>();
         var forwarder = ForwarderKeys != null ? " --keys " + Quote(ForwarderKeys) : " --no-forwarder";
-        // the HD minimap: built in, on or switched off; a release whose make_sd.py can't build a mod in switched off
-        // gets it only when the player chose it
-        var minimap = HdMinimap ? $" --guest-mod {HdMinimapMod}"
-                    : File.ReadAllText(MakeSd(ReleaseDir)).Contains("--guest-mod-off") ? $" --guest-mod {HdMinimapMod} --guest-mod-off {HdMinimapMod}" : "";
+        // the HD minimap: always built in, switched off; a release whose make_sd.py can't build a mod in switched off
+        // gets none
+        var minimap = File.ReadAllText(MakeSd(ReleaseDir)).Contains("--guest-mod-off")
+                    ? $" --guest-mod {HdMinimapMod} --guest-mod-off {HdMinimapMod}" : "";
         if (minimap == "") Info(Str.Get("hm_old_release"));
         HdMinimapIncluded = minimap != "";
         // the Portuguese translation, with a release whose make_sd.py knows it (an older one: installed without it)
@@ -601,9 +600,9 @@ abstract partial class EngineBase
                     : File.ReadAllText(MakeSd(ReleaseDir)).Contains("--no-shaders") ? " --no-shaders" : "";
         var rc = Exec(pythonCmd, $"{Quote(MakeSd(ReleaseDir))} {GameArg} {Quote(GamePath)}{forwarder}{minimap}{ptbr}{shaders}", ReleaseDir, check: false,
                       onLine: line => { OnLine(line); tail.Enqueue(line); if (tail.Count > 300) tail.Dequeue(); }, env: env);
-        // (#121) the HD minimap the player left off is not worth a failed install: when its step (guest_mods.py, before
-        // the compile) stopped the build, the game is built again without it
-        if (rc != 0 && !HdMinimap && minimap != "" && tail.Any(l => l.TrimStart().StartsWith("guest_mods: ")))
+        // (#121) the HD minimap is not worth a failed install: when its step (guest_mods.py, before the compile)
+        // stopped the build, the game is built again without it
+        if (rc != 0 && minimap != "" && tail.Any(l => l.TrimStart().StartsWith("guest_mods: ")))
         {
             Warn(Str.Get("hm_skipped"));
             HdMinimapIncluded = false;

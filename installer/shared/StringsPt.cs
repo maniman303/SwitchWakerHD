@@ -73,16 +73,12 @@ static partial class Str
         ["dlg_folder"]     = "Selecione a pasta do jogo (contém code, content e meta)",
 
         // HOME-screen forwarder (optional)
-        // The HD minimap (#121: always built into the game; on from the first start when ticked)
-        ["hm_h"]         = "Minimapa HD",
-        ["hm_d"]         = "Um minimapa em um canto da tela com os mapas do próprio jogo HD (os do GamePad): ilhas, andares das masmorras e cartas do tesouro enquanto você navega. Baseado no Minimap HD de Chironeyes (mod do Cemu no GameBanana). Ele sempre vem incluído no jogo: se não ativar agora, você pode ativá-lo e ajustá-lo quando quiser no menu do jogo (segure Menos > Mods > Integrados).",
-        ["hm_new"]       = "Novo",
-        ["hm_on"]        = "Ativar agora",
-        ["hm_done_off"]  = "Minimapa HD: incluído, desativado. Ative quando quiser no jogo: Menos > Mods > Integrados. O que escolher lá é mantido nas atualizações enquanto não mudar a caixa \"Ativar agora\".",
+        // The HD minimap (#121: always built into the game and switched off, the game's menu turns it on)
+        ["hm_done_off"]  = "Minimapa HD: incluído, desativado. Ative quando quiser no jogo: Menos > Mods > Integrados. O que escolher lá é mantido nas atualizações.",
         ["hm_building"]  = "Preparando o minimapa HD...",
         ["hm_skipped"]   = "Não foi possível adicionar o minimapa HD (veja o registro): o jogo é instalado sem ele.",
         ["hm_done_missing"] = "Minimapa HD: não está nesta instalação (veja o registro). Instale de novo para adicioná-lo.",
-        ["hm_old_release"] = "Esta versão não pode incluir o minimapa HD desativado: ela é instalada sem ele (marque \"Ativar agora\" para tê-lo).",
+        ["hm_old_release"] = "Esta versão não pode incluir o minimapa HD: ela é instalada sem ele (INSTALL.md, \"Optional: code mods\").",
         ["mm_dropped"]   = "Sua instalação anterior tinha o minimapa do mar do GameCube ({0}). O instalador não o adiciona mais: agora inclui o minimapa HD. Para continuar com o do GameCube, gere o jogo à mão com make_sd.py --guest-mod gc-minimap (INSTALL.md, \"Optional: code mods\").",
         ["mm_dropped_done"] = "O minimapa do mar do GameCube da sua instalação anterior não é mais incluído (para continuar com ele: INSTALL.md, \"Optional: code mods\").",
         ["mm_dropped_short"] = "Minimapa do GameCube: o instalador não o adiciona mais",
@@ -120,8 +116,7 @@ static partial class Str
         ["shaders_tools_fail"] = "Não foi possível instalar as ferramentas para preparar os gráficos (gcc, ninja, zlib do MSYS2): o jogo é instalado mesmo assim, e o console vai compilá-los na primeira vez.",
         ["shaders_preparing"] = "Preparando os gráficos (alguns minutos)...",
         ["shaders_failed"] = "Não foi possível preparar os gráficos: o jogo funciona do mesmo jeito, e o console vai compilá-los na primeira vez.",
-        ["hm_done"]      = "Minimapa HD: ativado (o direcional para a esquerda mostra ou esconde). Você pode desativá-lo e mudar as opções no jogo: Menos > Mods > Integrados. O que escolher lá é mantido nas atualizações enquanto não mudar a caixa \"Ativar agora\".",
-        ["hint_minimap"] = "O que falhou foi o minimapa HD (a linha guest_mods acima). Para instalar sem ativá-lo: desmarque \"Ativar agora\" e comece de novo (o que já foi baixado é aproveitado).",
+        ["hint_minimap"] = "O que falhou foi o minimapa HD (a linha guest_mods acima). O instalador gera o jogo de novo sem ele; se o aviso voltar, veja essa linha (INSTALL.md, \"Optional: code mods\").",
         ["fwd_h"]          = "Ícone no menu HOME (opcional)",
         ["fwd_d"]          = "Cria um forwarder .nsp para abrir o jogo pelo menu HOME, sem segurar o botão R. Precisa das prod.keys do seu Switch (extraídas com o Lockpick_RCM): elas são lidas de onde estão, nunca copiadas.",
         ["fwd_none"]       = "Sem ícone",

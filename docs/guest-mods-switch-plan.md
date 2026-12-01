@@ -133,7 +133,7 @@ D (installer build; a Windows run by the user).
 
 ## The HD minimap (issue #121, 2026-11-08)
 
-`hd-minimap` 0.2.5 from the catalogue (upstream's code-mod port of Chironeyes' Minimap HD Cemu pack, [GameBanana](https://gamebanana.com/mods/727687), MIT; credited in INSTALL.md, the installers' box and the mod's page in the Mods tab): no setup step,
+`hd-minimap` 0.2.5 from the catalogue (upstream's code-mod port of Chironeyes' Minimap HD Cemu pack, [GameBanana](https://gamebanana.com/mods/727687), MIT; credited in INSTALL.md and the mod's page in the Mods tab): no setup step,
 no GameCube disc; it draws the HD game's own GamePad map art through the layout-art services (`WWHD_HUD_GAME`,
 `layout-pane:` / `layout-texture:`, game_layouts.cpp) and the map/HUD bridge (docs/mod-sdk-map-hud.md).
 
@@ -180,12 +180,13 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   off the art keeps the game's soft outline: `guest_mods.py` writes `smooth: false` into hd-minimap's `options.json`
   (`SWITCH_DEFAULTS`; `--mod-option` still wins), sizes as the manifest (190 / 300).
 - **Always built in, a switch in the game (the owner's choice).** The installers offer only the HD minimap (the
-  GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in: "Turn it on
-  now" (off by default) or switched off (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled`
-  is `0`). The Mods tab's row and page have a working switch (`guestbuiltin::set_enabled`); a switched-off mod is not
-  loaded at the next start (its hook checks stay in the game code: nothing runs). No `enabled` file is on (installs
-  from before). If the mod's step fails (the catalogue unreachable) and the player left it off, the installer builds
-  the game again without it. A release whose `make_sd.py` has no `--guest-mod-off` gets it only when ticked.
+  GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in switched off
+  (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled` is `0`); there is no installer box
+  for it (the owner, 2026-12-01): the game's menu turns it on. The Mods tab's row and page have a working switch
+  (`guestbuiltin::set_enabled`); a switched-off mod is not loaded at the next start (its hook checks stay in the game
+  code: nothing runs). No `enabled` file is on (installs from before). If the mod's step fails (the catalogue
+  unreachable), the installer builds the game again without it. A release whose `make_sd.py` has no `--guest-mod-off`
+  gets none.
 - **The package inside the NRO (the owner's choice).** Copying only `wwhd.nro` is enough: `guest_mods.py` writes each
   mod's package files (the manifest, the image folders, the top-level licence/notice files: the HD minimap's images
   are Chironeyes' MIT artwork, whose notice must travel with them) and its default settings into `mod_<id>.c`
@@ -195,8 +196,9 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   earlier build's `mods/<id>/options.json` and `enabled` are taken over once), so a new build keeps the player's
   choices; options the file lacks take the NRO's defaults. Only a setup's output still goes to the SD card
   (`mods/<id>/data/`, gc-minimap's maps). The mod's page shows "Artwork: (c) 2026 Chironeyes, MIT".
-- **Installers.** An "HD minimap (optional)" box on the game page (off by default; saved with the other choices),
-  `--guest-mod hd-minimap`; strings in Spanish, English and Portuguese.
+- **Installers.** No box: the game page has no HD minimap option, and every build (install, update, a dev build)
+  passes `--guest-mod hd-minimap --guest-mod-off hd-minimap`, so it is always there and always off until the player
+  turns it on in the game.
 - **With gc-minimap.** Both hook daPy_Execute's return (chained) and get consecutive guest regions, but both default
   to the bottom-left corner (gc-minimap 0.3.1: x 6, y 18, size 225; hd-minimap: x 12, y 20, size 190) and both draw
   on the sea and in dungeons: on together they overlap unless one is moved in the options.

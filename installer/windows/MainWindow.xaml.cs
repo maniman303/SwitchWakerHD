@@ -134,10 +134,6 @@ public partial class MainWindow : Window
         TxtShH.Text = Str.Get("sh_h");
         TxtShD.Text = Str.Get("sh_d");
         TxtOldH.Text = Str.Get("old_h");
-        TxtHmH.Text = Str.Get("hm_h");
-        TxtHmNew.Text = Str.Get("hm_new");
-        TxtHmD.Text = Str.Get("hm_d");
-        TxtHmOn.Text = Str.Get("hm_on");
         TxtPtH.Text = Str.Get("ptbr_h");
         TxtPtD.Text = Str.Get("ptbr_d");
         BtnPtLink.Content = Str.Get("ptbr_link");
@@ -407,7 +403,6 @@ public partial class MainWindow : Window
         oldGcMinimap = c.OldGameCubeMinimap;   // (#121)
         ChkShaders.IsChecked = c.PrepareShaders;
         ChkOldBuilds.IsChecked = c.RemoveOldBuilds;
-        ChkHdMinimap.IsChecked = c.HdMinimap;
         ValidateGame();
         ShowKeys();
         ShowPtbr();
@@ -470,7 +465,6 @@ public partial class MainWindow : Window
         engine.GamePath = gamePath;
         engine.GameArg  = GameArg();
         engine.ForwarderKeys = keysPath != null && File.Exists(keysPath) ? keysPath : null;
-        engine.HdMinimap = ChkHdMinimap.IsChecked == true;
         engine.PtbrDownload = ptbrDownload;
         engine.OldGameCubeMinimap = oldGcMinimap;
         engine.PrepareShaders = ChkShaders.IsChecked == true;
@@ -726,8 +720,8 @@ public partial class MainWindow : Window
         TxtFwdDone.Visibility = keysPath != null ? Visibility.Visible : Visibility.Collapsed;
         TxtFwdDone.Text = Str.Get(nspFresh ? "fwd_done" : "fwd_missing");
         TxtFwdDone.Foreground = (Brush)FindResource(nspFresh ? "Fg" : "Warn");
-        TxtHmDone.Visibility = Visibility.Visible;   // (#121: always built in; on or off)
-        TxtHmDone.Text = Str.Get(!engine.HdMinimapIncluded ? "hm_done_missing" : ChkHdMinimap.IsChecked == true ? "hm_done" : "hm_done_off")
+        TxtHmDone.Visibility = Visibility.Visible;   // (#121: always built in, switched off)
+        TxtHmDone.Text = Str.Get(!engine.HdMinimapIncluded ? "hm_done_missing" : "hm_done_off")
                        + (oldGcMinimap != null ? "\n" + Str.Get("mm_dropped_done") : "");
         TxtPtDone.Visibility = ptbrDownload != null ? Visibility.Visible : Visibility.Collapsed;
         TxtPtDone.Text = Str.Get("ptbr_done");

@@ -150,23 +150,6 @@
             </StackPanel>
           </Border>
 
-          <!-- The HD minimap (#121): always built into the game; this box switches it on from the first start, else
-               the player switches it on in the game's menu (Mods > Built-in) -->
-          <Border Background="{StaticResource Card}" CornerRadius="8" Padding="16,12" Margin="0,22,0,0">
-            <StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                <TextBlock x:Name="TxtHmH" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                <Border Background="{StaticResource Accent}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
-                  <TextBlock x:Name="TxtHmNew" FontSize="11" FontWeight="SemiBold" Foreground="#06223A"/>
-                </Border>
-              </StackPanel>
-              <TextBlock x:Name="TxtHmD" Style="{StaticResource Dim}" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,8"/>
-              <CheckBox x:Name="ChkHdMinimap" IsChecked="False">
-                <TextBlock x:Name="TxtHmOn" Foreground="White"/>
-              </CheckBox>
-            </StackPanel>
-          </Border>
-
           <!-- Optional: Brazilian Portuguese (the player's own download of Triforce-Heroes' fan translation) -->
           <Border Background="{StaticResource Card}" CornerRadius="8" Padding="16,12" Margin="0,22,0,0">
             <StackPanel>
