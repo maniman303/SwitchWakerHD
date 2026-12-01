@@ -185,7 +185,7 @@ StreamSlice pack_uniforms(bool vertex, const Shader& sh, const uint32_t* regs, f
 // result's size is the size to bind (mode 2: a multiple of 256, as dkCmdBufPushConstants requires). Empty when
 // the stream slice is full.
 StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32_t* regs, float scaleX, float scaleY,
-                                 const float (*texScale)[2], bool aoNoise);
+                                 const float (*texScale)[2], bool aoNoise, bool sameState = false);
 struct UniformPackStats {
     uint64_t blocks = 0;      // pack_uniforms_cached calls
     uint64_t unchanged = 0;   // ... whose values were all the same as the copy's (same frame)

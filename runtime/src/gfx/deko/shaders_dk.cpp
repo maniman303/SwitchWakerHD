@@ -1925,7 +1925,7 @@ UniformCache* uniform_cache(bool vertex, Shader& sh) {
 }  // namespace
 
 StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32_t* regs, float scaleX, float scaleY,
-                                 const float (*texScale)[2], bool aoNoise) {
+                                 const float (*texScale)[2], bool aoNoise, bool sameState) {
     if (sh.bindings.ufBlockSlot < 0 || !sh.dec) return {};
     UniformCache& c = *uniform_cache(vertex, sh);
     g_ufStats.blocks++;
@@ -1958,18 +1958,26 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
         const uint64_t submission = gx2::submitted_uniforms_id();
         bool sameInputs = g_uboInputMemo.load(std::memory_order_relaxed) && c.opsStable && !c.registerOps &&
                           c.submission == submission && c.ao == aoNoise;
+        uint32_t movedSlots = 0;  // (sameState: the blocks whose address or size moved since the last pack)
         for (uint32_t slot = 0; slot < c.blockCount; slot++) {
             const uint32_t address = regs[c.blockRegs[slot]];
             blockAddr[slot] = address;
             blockSize[slot] = address ? std::min<uint32_t>(regs[c.blockRegs[slot] + 1] + 1, 0x10000) : 0;
+            if (blockAddr[slot] != c.lastBlockAddr[slot] || blockSize[slot] != c.lastBlockSize[slot])
+                movedSlots |= 1u << slot;
             sameInputs &= blockAddr[slot] == c.lastBlockAddr[slot] && blockSize[slot] == c.lastBlockSize[slot];
         }
         if (sameInputs) {
             g_ufStats.inputMemoHits++;
         } else {
-            const uint8_t* blockSrc[std::size(c.blockRegs)];
-            bool stable = !c.registerOps;
+            // sameState: the registers did not change since the last pack (only vertex-shader block addresses did), so a
+            // block that did not move copies what it copied last time and a register-sourced entry needs no work. The
+            // ops of one moving block are the whole of a grass continuation's pack.
+            const uint32_t redoSlots = sameState ? movedSlots : ~0u;
+            const uint8_t* blockSrc[std::size(c.blockRegs)] = {};
+            bool stable = sameState ? c.opsStable : !c.registerOps;
             for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+                if (!(redoSlots & (1u << slot))) continue;
                 const uint8_t* submitted = nullptr;
                 if (blockAddr[slot]) {
                     submitted = gx2::submitted_uniform_block(blockAddr[slot], blockSize[slot]);
@@ -1979,6 +1987,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= blockSize[slot]);
             }
             for (const UniformCache::Op& op : c.ops) {
+                if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
                 const uint8_t* src;
                 if (op.block == ~0u) src = reinterpret_cast<const uint8_t*>(regs + op.src);
                 else {
@@ -2006,37 +2015,40 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             }
         }
     }
-    if (c.regs >= 0) {
-        const auto* src = reinterpret_cast<const uint8_t*>(regs + c.regBase);
-        for (uint32_t o = 0; o < c.regBytes; o += 16) put16(uint32_t(c.regs) + o, src + o);
-    }
-    auto bitsf = [](uint32_t value) {
-        float result;
-        memcpy(&result, &value, 4);
-        return result;
-    };
-    if (c.alphaRef >= 0) {
-        const float ref = bitsf(regs[Latte::REGADDR::SX_ALPHA_REF]);
-        put(uint32_t(c.alphaRef), &ref, 4);
-    }
-    if (c.pointSize >= 0) {
-        const float point = float(regs[Latte::REGADDR::PA_SU_POINT_SIZE] & 0xFFFF) / 8.0f;
-        const float v = (point == 0 ? 0.125f : point) * scaleX;
-        put(uint32_t(c.pointSize), &v, 4);
-    }
-    if (c.windowToClip >= 0) {
-        const float width = 2.0f * bitsf(regs[Latte::REGADDR::PA_CL_VPORT_XSCALE]);
-        const float height = -2.0f * bitsf(regs[Latte::REGADDR::PA_CL_VPORT_YSCALE]);
-        const float v[2] = {width != 0 ? 2.0f / width : 0, height != 0 ? 2.0f / height : 0};
-        put(uint32_t(c.windowToClip), v, 8);
-    }
-    if (c.fragCoordScale >= 0) {
-        const float v[4] = {scaleX != 0 ? 1.0f / scaleX : 1.0f, scaleY != 0 ? 1.0f / scaleY : 1.0f, 0, 0};
-        put(uint32_t(c.fragCoordScale), v, 16);
-    }
-    for (auto [offset, unit] : c.texScales) {
-        static const float one[2] = {1.0f, 1.0f};
-        put(offset, texScale ? texScale[unit] : one, 8);
+    // (sameState: the registers did not change since the last pack, so these entries hold what that pack put there)
+    if (!sameState) {
+        if (c.regs >= 0) {
+            const auto* src = reinterpret_cast<const uint8_t*>(regs + c.regBase);
+            for (uint32_t o = 0; o < c.regBytes; o += 16) put16(uint32_t(c.regs) + o, src + o);
+        }
+        auto bitsf = [](uint32_t value) {
+            float result;
+            memcpy(&result, &value, 4);
+            return result;
+        };
+        if (c.alphaRef >= 0) {
+            const float ref = bitsf(regs[Latte::REGADDR::SX_ALPHA_REF]);
+            put(uint32_t(c.alphaRef), &ref, 4);
+        }
+        if (c.pointSize >= 0) {
+            const float point = float(regs[Latte::REGADDR::PA_SU_POINT_SIZE] & 0xFFFF) / 8.0f;
+            const float v = (point == 0 ? 0.125f : point) * scaleX;
+            put(uint32_t(c.pointSize), &v, 4);
+        }
+        if (c.windowToClip >= 0) {
+            const float width = 2.0f * bitsf(regs[Latte::REGADDR::PA_CL_VPORT_XSCALE]);
+            const float height = -2.0f * bitsf(regs[Latte::REGADDR::PA_CL_VPORT_YSCALE]);
+            const float v[2] = {width != 0 ? 2.0f / width : 0, height != 0 ? 2.0f / height : 0};
+            put(uint32_t(c.windowToClip), v, 8);
+        }
+        if (c.fragCoordScale >= 0) {
+            const float v[4] = {scaleX != 0 ? 1.0f / scaleX : 1.0f, scaleY != 0 ? 1.0f / scaleY : 1.0f, 0, 0};
+            put(uint32_t(c.fragCoordScale), v, 16);
+        }
+        for (auto [offset, unit] : c.texScales) {
+            static const float one[2] = {1.0f, 1.0f};
+            put(offset, texScale ? texScale[unit] : one, 8);
+        }
     }
     const bool changed = lo < hi;  // (the granule bits are cleared at the end whatever the mode)
     auto clear_dirty = [&] {

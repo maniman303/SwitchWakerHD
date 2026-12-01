@@ -382,6 +382,21 @@ millisecond, from 1.9 ms with the hook; and the shipped window's picture is pixe
 What is left of the feature in the shipped window is then: 1 100 continuations at ~0.9 us each (the copy, the
 bind, the support pack and the draw - step 2) and the ~5 700 full draws' `note_same_draw`.
 
+**Step 2 (same day): the support pack, per continuation.** Only vertex-shader block addresses move between two
+clumps and `pack_uniforms_cached` re-read every remapped entry (and the `c.regs` range, the alpha ref, the viewport
+entries, the texture scales) on every call. It now takes a `sameState` flag (set by `direct_continue`, whose
+grammar is exactly "no register changed but a block address"): a block that did not move copies what it copied
+last time, a register-sourced entry is skipped, and the register fields are left as the last pack wrote them.
+The picture is unchanged (mean diff 0 against `drawruns 0`), but the win is small: the instrumented pack is
+**508 us/frame** for 1 100 continuations (0.46 us, and the draw command 108 us, the checks 412 us), and its cost
+is the per-call overhead (the stream slice and the push), not the entries that were re-copied: -0.04 us per
+continuation, +0.17 ms on the net (-2.29 -> -2.46 in the next boot). Kept because it is a strict
+improvement, but it is not the lever the estimate suggested.
+
+Where the feature's remaining time is, measured: the replay 1 028 us/frame for 1 230 continuations (0.84 us:
+pack 0.46, draw 0.10, the rest the checks and the coverage probe) and `note_same_draw` 1 165 us for 5 784 calls.
+Both are now small per call and numerous - the next real step is to stop needing one of each per draw, i.e. 6.1.
+
 ### 6.4 (D) Make the measurement trustworthy
 
 `perf_test.py toggle` should record, per recording, the shadow scale, FXAA, internal resolution and the

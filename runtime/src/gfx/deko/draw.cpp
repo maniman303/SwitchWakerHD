@@ -399,17 +399,20 @@ const bool g_runsTime = [] {
     return e && *e && *e != '0';
 }();
 uint64_t g_detectNs = 0, g_detectCalls = 0, g_noteNs = 0, g_noteCalls = 0;
+uint64_t g_packNs = 0, g_packCalls = 0, g_drawNs = 0, g_drawCalls = 0;  // (6.5's direct replay, one piece)
 struct RunsTimer {
-    const bool on = g_runsTime;
-    const uint64_t start = on ? now_ns() : 0;
+    bool on = g_runsTime;
+    uint64_t start = on ? now_ns() : 0;
     uint64_t* const total;
     uint64_t* const calls;
     RunsTimer(uint64_t* t, uint64_t* c) : total(t), calls(c) {}
-    ~RunsTimer() {
+    void stop() {
         if (!on) return;
+        on = false;
         *total += now_ns() - start;
         ++*calls;
     }
+    ~RunsTimer() { stop(); }
 };
 bool is_occlusion(const uint32_t* r, bool vertex) {
     const uint32_t reg = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
@@ -1227,11 +1230,13 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
     LOG("[dk] draw runs coverage: %.0f searches, %.0f memo hits per frame", perFrame(run.coverScans),
         perFrame(run.coverHits));
     if (g_runsTime)
-        LOG("[dk] draw runs time (WWHD_DK_RUNS_TIME): detection %.0f us in %.0f calls, noting %.0f us in %.0f calls "
-            "per frame",
-            perFrame(g_detectNs) / 1000.0, perFrame(g_detectCalls), perFrame(g_noteNs) / 1000.0, perFrame(g_noteCalls));
+        LOG("[dk] draw runs time (WWHD_DK_RUNS_TIME): detection %.0f us in %.0f calls, noting %.0f us in %.0f calls, "
+            "replay pack %.0f us, draw %.0f us per frame",
+            perFrame(g_detectNs) / 1000.0, perFrame(g_detectCalls), perFrame(g_noteNs) / 1000.0, perFrame(g_noteCalls),
+            perFrame(g_packNs) / 1000.0, perFrame(g_drawNs) / 1000.0);
     g_occlusionChecks = g_occlusionHashed = 0;
     g_detectNs = g_detectCalls = g_noteNs = g_noteCalls = 0;
+    g_packNs = g_packCalls = g_drawNs = g_drawCalls = 0;
 }
 
 namespace {
@@ -1679,6 +1684,7 @@ bool direct_continue(const uint32_t* r, SameStateDraw& s, uint32_t block, uint32
     }
     const uint32_t addr = r[mmSQ_VTX_UNIFORM_BLOCK_START + block * 7];
     if (!addr) return replay_no(deko_batch::Decline::kZeroBlock);
+    RunsTimer packTimer{&g_packNs, &g_packCalls};
     if (p.asUbo) {
         const StreamAlloc slice = stream_alloc(p.bound, DK_UNIFORM_BUF_ALIGNMENT);
         if (!slice) return replay_no(deko_batch::Decline::kScratchFull);
@@ -1698,20 +1704,24 @@ bool direct_continue(const uint32_t* r, SameStateDraw& s, uint32_t block, uint32
         R.perf.uboBytes += p.bound;
     }
     if (p.support) {
-        // (r already holds this draw's addresses: replay_pieces' save/restore exists for the pieces after piece 0)
+        // Only block addresses moved since the draw before this one (gx2's state_broken() is clear), so the pack has to
+        // re-read the block that moved, not the registers or the other blocks: its last argument says so.
         const StreamSlice u = pack_uniforms_cached(g_ufMode, true, *s.vs, r, g_drawScale, g_drawScale,
-                                                  g_unitScale[kVertexStage], false);
+                                                  g_unitScale[kVertexStage], false, true);
         if (!u) {
             static int logged = 0;
             if (logged++ < 4) LOG("[dk] draw runs: the support pack returned an empty slice (shader %016llx)",
                                   (unsigned long long)s.vs->glslHash);
         }
     }
+    packTimer.stop();
+    RunsTimer drawTimer{&g_drawNs, &g_drawCalls};
     if (s.indexed)
         dkCmdBufDrawIndexed(R.cmd, s.mode, s.indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(s.trim), 0);
     else
         dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - s.trim, 0);
     note_draw_recorded();
+    drawTimer.stop();
     deko_batch::note_replay(1, p.asUbo ? 1 : 0, p.bound, p.support ? 1 : 0, true);
     return true;
 }
