@@ -86,6 +86,9 @@ bool instant_text() { return instant; } void set_instant_text(bool b) { instant=
 bool no_text_pauses() { return no_pauses; } void set_no_text_pauses(bool b) { no_pauses=b; }
 static bool fix_bugs = true;
 bool fix_game_bugs() { return fix_bugs; } void set_fix_game_bugs(bool b) { fix_bugs=b; }
+static bool better_tree_cuts_on = true;
+bool better_tree_cuts() { return better_tree_cuts_on; }
+void set_better_tree_cuts(bool b) { better_tree_cuts_on=b; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }
@@ -133,7 +136,7 @@ int main() {
     for(const auto& entry:entries()) env(entry.startup_env,nullptr);
     env("WWHD_MOD_CAMERA_SPEED",nullptr);env("WWHD_MOD_MOUSE_SENS",nullptr);
     env("WWHD_MOD_MOVE_FACTOR",nullptr);env("WWHD_MOD_MOVE_SWIM",nullptr);env("WWHD_MOD_MOVE_STAMINA",nullptr);
-    assert(entries().size()==27);  // with camera-directed-items (#203), quick-use (#196), leaf-rise, instant-text, no-text-pauses, game-progress, achievements, classic-wind-waker and fix-game-bugs
+    assert(entries().size()==28);  // with camera-directed-items (#203), quick-use (#196), leaf-rise, instant-text, no-text-pauses, game-progress, achievements, classic-wind-waker, fix-game-bugs and better-tree-cuts
     // Fix original game bugs (#336): on by default, saved like the others, the start-up switch wins
     assert(find("fix-game-bugs") && std::string(find("fix-game-bugs")->category)=="Game" && find("fix-game-bugs")->default_enabled);
     assert(mods::fix_game_bugs());
@@ -143,6 +146,16 @@ int main() {
     load_saved(); assert(!mods::fix_game_bugs());
     assert(set_enabled("fix-game-bugs",true) && mods::fix_game_bugs() && preferences["mod.fix-game-bugs.enabled"]=="1");
     preferences.erase("mod.fix-game-bugs.enabled");
+    // Disable tree cuts blur: on by default, saved like the others
+    assert(find("better-tree-cuts") && std::string(find("better-tree-cuts")->category)=="Gameplay" &&
+           find("better-tree-cuts")->default_enabled && mods::better_tree_cuts());
+    assert(set_enabled("better-tree-cuts",false) && !mods::better_tree_cuts() &&
+           preferences["mod.better-tree-cuts.enabled"]=="0");
+    mods::set_better_tree_cuts(true);  // (a new start: the switch starts on and reads the settings)
+    load_saved(); assert(!mods::better_tree_cuts());
+    assert(set_enabled("better-tree-cuts",true) && mods::better_tree_cuts() &&
+           preferences["mod.better-tree-cuts.enabled"]=="1");
+    preferences.erase("mod.better-tree-cuts.enabled");
     // Classic Wind Waker (Speedrun, #405; the real switch of mods/speedrun.cpp): off by default, saved, back after a
     // restart, the start-up switch wins
     assert(find("classic-wind-waker") && std::string(find("classic-wind-waker")->category)=="Speedrun");

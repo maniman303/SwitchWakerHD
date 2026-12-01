@@ -107,6 +107,11 @@ void set_no_text_pauses(bool on);
 // behaves exactly as the original.
 bool fix_game_bugs();
 void set_fix_game_bugs(bool on);
+// Disable tree cuts blur (better_tree_cuts.cpp): the small-tree cut keeps its camera kick but not the frame blur
+// that holds the previous 30 Hz frame (the stutter-looking double image), on by default; off, the original shock
+// exactly.
+bool better_tree_cuts();
+void set_better_tree_cuts(bool on);
 void instant_text_step();
 
 // Optional enemy targeting assistance. Off preserves the game's targeting unchanged.

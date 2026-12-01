@@ -3705,7 +3705,10 @@ void choose_language(int language, int region) {
     });
 }
 
-void tab_about() {
+// The System tab's Quit Game button: quit_row() turns it into the question after the tab bar.
+bool g_quit_button = false;
+
+void tab_about(bool& open) {
     const char* env = getenv("WWHD_LANGUAGE");
     const bool env_set = env && *env;
     char* end = nullptr;
@@ -3807,6 +3810,16 @@ void tab_about() {
     }
     note(menu_i18n::tr("Built with Dear ImGui %s (MIT License, Omar Cornut and contributors)."), IMGUI_VERSION);
     note("%s", menu_i18n::tr("The world editor's handles use ImGuizmo (MIT License, Cedric Guillemet)."));
+    ImGui::Spacing();
+    bool close = false;
+#ifdef __ANDROID__
+    const bool ask = quit::bottom_row(true, &close, false);
+#else
+    (void)open;
+    const bool ask = quit::bottom_row(false, nullptr, false);
+#endif
+    if (ask) g_quit_button = true;
+    if (close) open = false;
 }
 
 // the presented frame rate, over half a second; true when it was just updated
@@ -3943,18 +3956,12 @@ void tab_audio() {
     note("%s", menu_i18n::tr("Plays each active channel in turn at a low level. Subwoofer uses an 80 Hz tone."));
 }
 
-// The bottom row of the Settings window (every tab): Quit Game, and on Android Close Settings before it.
-// Quit Game asks first (quit_dialog.h); Quit then ends the game through the host (hostui::quit).
+// The System tab's Quit Game button (drawn in tab_about) and the quit shortcut: Quit Game asks first
+// (quit_dialog.h); Quit then ends the game through the host (hostui::quit).
 bool g_test_quit = false;  // WWHD_TEST_OVERLAY=quit: choose Quit Game once the menu is up
 void quit_row(bool& open) {
-#ifdef __ANDROID__
-    bool close = false;
-    bool ask = quit::bottom_row(true, &close);
-    if (close) open = false;
-#else
-    (void)open;
-    bool ask = quit::bottom_row(false, nullptr);
-#endif
+    bool ask = g_quit_button;
+    g_quit_button = false;
     if (ask) LOG("[quit] Settings > Quit Game: asking");
     auto request = g_quit_shortcut.load();
     if (request == QuitShortcut::PendingGame || request == QuitShortcut::PendingSettings) {
@@ -4074,8 +4081,7 @@ void settings_window() {
                 if (ImGui::BeginTabItem(tab_label.c_str(), nullptr, f)) {
                     if (U.tab != i) U.cap_action = -1, g_capturing_keys = false, U.cap_note.clear();
                     U.tab = i;
-                    // the page ends one row above the bottom of the window: the bottom row (quit_row)
-                    ImGui::BeginChild("page", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), ImGuiChildFlags_NavFlattened);
+                    ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
                     switch (tabs[i].builtin) {
                     case kSaves: tab_saves(); break;
                     case kGraphics: tab_graphics(); break;
@@ -4084,7 +4090,7 @@ void settings_window() {
                     case kMods: tab_mods(); break;
                     case kControls: tab_controls(); break;
                     case kShortcuts: tab_shortcuts(); break;
-                    case kAbout: tab_about(); break;
+                    case kAbout: tab_about(open); break;
                     default: if (tabs[i].draw) tabs[i].draw(); break;  // an added tab
                     }
                     ImGui::EndChild();

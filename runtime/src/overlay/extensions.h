@@ -33,7 +33,7 @@ struct BuiltinTab {
 };
 inline constexpr BuiltinTab kBuiltinTabs[] = {
     {"saves", "Saves"}, {"graphics", "Graphics"}, {"display", "Display"}, {"audio", "Audio"},
-    {"mods", "Mods"},   {"controls", "Controls"}, {"shortcuts", "Shortcuts"}, {"about", "Language / About"},
+    {"mods", "Mods"},   {"controls", "Controls"}, {"shortcuts", "Shortcuts"}, {"about", "System"},
 };
 inline constexpr int kBuiltinCount = int(sizeof kBuiltinTabs / sizeof kBuiltinTabs[0]);
 
@@ -69,7 +69,7 @@ struct Features {
     bool mod_downloads = true;  // the online mod list (Mod list settings, mods available to download, the Story
                                 // Notebook download); without: only the mods already in the mods folder
     bool speaker_choice = true; // Audio: the Speakers choice (stereo / surround 5.1); without: the host's output as is
-    bool keyboard = true;       // keyboard and mouse hints (Saves, Language / About); without: the controller's only
+    bool keyboard = true;       // keyboard and mouse hints (Saves, System); without: the controller's only
 };
 void set_features(const Features& features);
 const Features& features();  // any thread

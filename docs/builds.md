@@ -168,7 +168,7 @@ What that means for the port on the Japanese build:
 
 The European build has English, French, German, Italian and Spanish itself and chooses between them
 by the console language, which the port's settings decide (`F1` → Language, or `WWHD_LANGUAGE`). On the
-Switch, until the player picks one there (hold Minus → Language / About), it is the Switch's own system
+Switch, until the player picks one there (hold Minus → System), it is the Switch's own system
 language when the game has it, else English (`runtime/src/console_language_default.cpp`, issue #152).
 Its five `permanent_2d_Eu*.pack` files are part of that game, so a **language source**
 ([language-packs.md](language-packs.md)) is neither needed nor accepted on that build: it exists to

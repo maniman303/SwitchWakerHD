@@ -797,7 +797,7 @@ void register_ext() {
     menu_i18n::set_language_source(ui_text::language_code);  // upstream's menu texts in the game's language (menu_i18n.h)
     // the Switch renderer has its own options (Switch tab); one screen, and the controller maps by position
     // Saves, Picture, Controls, Audio, Mods, Warp, Dev (its content only with "Show developer options"),
-    // Language / About
+    // System
     ext::add_tab({"picture", "Picture", tab_picture, nullptr}, "audio");
     ext::add_tab({"controller", "Controls", tab_controller, nullptr}, "audio");
     ext::add_tab({"warp", "Warp", tab_warp, nullptr});

@@ -42,7 +42,7 @@ Every function the decompilation has verified (38,828 functions in 3,486 unit sp
   keeps working; see Mods below).
 
 The game log says how many run decompiled (`[decomp] decomp build: ...`), and the version shown in
-Settings (`F1`) > Language / About and in the performance report ends in `decomp`.
+Settings (`F1`) > System and in the performance report ends in `decomp`.
 
 ## Status
 
@@ -237,7 +237,7 @@ then asks it which game functions the installed code mods hook; fast mode keeps 
 are built and played by the recompiled version only: with the decomp version, setup's randomizer says to choose the
 recompiled version first.
 
-The version shown in Settings (`F1`) > Language / About ends in `decomp`. The decomp version uses the same saves,
+The version shown in Settings (`F1`) > System ends in `decomp`. The decomp version uses the same saves,
 settings and shader caches as the recompiled version.
 
 What setup uses and makes:

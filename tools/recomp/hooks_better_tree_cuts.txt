@@ -1,0 +1,7 @@
+# Better tree cuts (runtime/src/mods/better_tree_cuts.cpp; built-in mod, on by default).
+# dTree_data_c::WorkAt (025C6A58) starts camera shock pattern 4 with flags -33 just before this call:
+# position/FOV/bank and SHAKE_BLURE_RATE (0x10). The blur overlays the previous 30 Hz frame; the shake's
+# negative frames wrap the blur rate byte and hold the opposite-phase image on two of the seven frames.
+# The handler clears 0x10 while the mod is on; r5 is the flags and r3/r4/r6 are already set.
+@025C6C50 # just before StartShock (bl 025CB334): drop SHAKE_BLURE_RATE from the tree cut's shock flags
+           # (canonical/USA; the EU build's instruction is 025C6C10, builds.py maps it)

@@ -13,7 +13,7 @@ If the console showed *"The software was closed because an error occurred"*, als
 
 ## 1. Note the version and what you did
 
-- The version is in the options menu's **Language / About** tab (hold **Minus** while playing).
+- The version is in the options menu's **System** tab (hold **Minus** while playing).
 - Write down where you were (island or dungeon, which room), what you did just before, and whether you had
   changed anything in the options menu (Picture tab: resolution, effects; sys-clk clocks).
 

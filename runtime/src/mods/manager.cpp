@@ -110,6 +110,11 @@ const Entry catalogue[] = {
      "Fixes bugs that are in the original game, such as the pause menu losing its selection cursor after a door "
      "when the map's chart was zoomed in. Off, the game behaves exactly as the original.",
      "WWHD_MOD_FIX_GAME_BUGS", fix_game_bugs, set_fix_game_bugs, false, true},
+    {"better-tree-cuts", "Disable tree cuts blur", "Gameplay",
+     "Small trees still kick the camera when cut, but without the frame blur that overlays the previous 30 Hz "
+     "frame: that blur holds the opposite-phase image on two of the seven shake frames, which looks like the game "
+     "stuttering. Off: the original effect exactly.",
+     "WWHD_MOD_BETTER_TREE_CUTS", better_tree_cuts, set_better_tree_cuts, false, true},
     // shown in Mods > More > Speedrun (overlay/mods_tab.h), not in the built-in list
     {"classic-wind-waker", "Classic Wind Waker (dive and storage)", "Speedrun",
      "Brings back the original GameCube Wind Waker behaviour that speedrun tricks use: the dive out of a ledge climb "

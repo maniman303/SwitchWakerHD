@@ -1,9 +1,9 @@
 // Settings > Quit Game (issue #231): a way to end the game from inside it, for a Steam Deck in Gaming
 // Mode or an Android handheld played with a controller, where there is no window to close. The button
-// sits in the Settings window's bottom row on every tab; it asks "Quit Wind Waker HD?" (the macOS quit
-// prompt's wording, quit_prompt.h) with Cancel (first, in focus) and Quit, before the host quits the
-// way closing the TV window (or the app menu's Quit) does (hostui::quit). Kept free of the game so
-// runtime/tools/quit_menu_ui_test.cpp can drive it offscreen.
+// sits in the System tab's page (with Close Settings on Android); it asks "Quit Wind Waker HD?" (the
+// macOS quit prompt's wording, quit_prompt.h) with Cancel (first, in focus) and Quit, before the host
+// quits the way closing the TV window (or the app menu's Quit) does (hostui::quit). Kept free of the
+// game so runtime/tools/quit_menu_ui_test.cpp can drive it offscreen.
 #pragma once
 #include "../menu_i18n.h"
 #include "../quit_prompt.h"
@@ -16,17 +16,17 @@ constexpr const char* kButton = "Quit Game";
 constexpr const char* kQuit = "Quit##quit_game";
 constexpr const char* kCancel = "Cancel##quit_game";
 
-// The Settings window's bottom row (the page above ends one row higher): Quit Game at the right; with
-// close (Android: no window close button there) a wide Close Settings before it. Returns true when
-// Quit Game was chosen; *close is set when Close Settings was.
-inline bool bottom_row(bool with_close, bool* close) {
+// The System tab's quit row: Quit Game at the left (right: at the right); with close (Android: no window
+// close button there) a wide Close Settings before it. Returns true when Quit Game was chosen; *close is
+// set when Close Settings was.
+inline bool bottom_row(bool with_close, bool* close, bool right = true) {
     const ImGuiStyle& st = ImGui::GetStyle();
     const char* button = menu_i18n::tr(kButton);
     const float w = ImGui::CalcTextSize(button, nullptr, true).x + st.FramePadding.x * 2 + ImGui::GetFontSize() * 2;
     if (with_close) {
         if (ImGui::Button(menu_i18n::tr("Close Settings"), ImVec2(-(w + st.ItemSpacing.x), 0)) && close) *close = true;
         ImGui::SameLine();
-    } else {
+    } else if (right) {
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - w);
     }
     return ImGui::Button(button, ImVec2(w, 0));

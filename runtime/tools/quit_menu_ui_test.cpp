@@ -1,5 +1,5 @@
-// Offscreen Settings > Quit Game (overlay/quit_dialog.h, issue #231): the bottom row's button is there
-// (desktop and Android forms), a controller reaches it from the page with the D-pad, and its
+// Offscreen Settings > Quit Game (overlay/quit_dialog.h, issue #231): the button is in the System tab's
+// page (desktop and Android forms), a controller reaches it from the page with the D-pad, and its
 // confirmation starts on Cancel; A / Enter / B / Esc / Cancel return to the menu, only Quit (mouse,
 // touch-style click or the controller moved onto it) quits. No window, audio or game files.
 // Optional argument: a folder for BMP pictures of the menu and the confirmation.
@@ -7,6 +7,7 @@
 #include "imgui_internal.h"
 #include "backends/imgui_impl_sdlrenderer3.h"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <iostream>
@@ -31,22 +32,23 @@ int main(int argc, char** argv) {
     bool android = false, back = false, in_game = true, closed = false;
     Answer forced = Answer::None;
     int quits = 0;
-    // the Settings window as overlay.cpp lays it out: tabs, a page one row shorter, the bottom row
+    // the Settings window as overlay.cpp lays it out: the System tab's page with the quit row at its end
     auto frame = [&] {
         ImGui_ImplSDLRenderer3_NewFrame(); ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(50, 40), ImGuiCond_Always); ImGui::SetNextWindowSize(ImVec2(860, 560));
         ImGui::Begin("Wind Waker HD  -  Settings", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+        bool close = false, ask = false;
         if (ImGui::BeginTabBar("tabs")) {
-            if (ImGui::BeginTabItem("Audio")) {
-                ImGui::BeginChild("page", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()), ImGuiChildFlags_NavFlattened);
+            if (ImGui::BeginTabItem("System")) {
+                ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_NavFlattened);
                 ImGui::Button("Mute"); ImGui::Button("Default"); ImGui::Button("Test speakers");
+                ImGui::Dummy(ImVec2(0, std::max(0.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing())));
+                ask = bottom_row(android, &close, false);
                 ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
         }
-        bool close = false;
-        const bool ask = bottom_row(android, &close);
         if (close) closed = true;
         const auto answer = dialog(ask, in_game, back, forced);
         back = false;
@@ -56,6 +58,11 @@ int main(int argc, char** argv) {
         return answer;
     };
     auto settings = [] { return ImGui::FindWindowByName("Wind Waker HD  -  Settings"); };
+    auto page_window = [] {
+        ImGuiWindow* p = ImGui::FindWindowByID(ImGui::FindWindowByName("Wind Waker HD  -  Settings")->GetID("page"));
+        if (!p) for (ImGuiWindow* c : ImGui::FindWindowByName("Wind Waker HD  -  Settings")->DC.ChildWindows) if (strstr(c->Name, "page")) p = c;
+        return p;
+    };
     auto popup = [] { return ImGui::FindWindowByName(quitprompt::kTitle); };
     auto popup_up = [&] { ImGuiWindow* p = popup(); return p && p->Active; };  // drawn in the last frame
     auto press = [&](ImGuiKey key) {
@@ -63,7 +70,7 @@ int main(int argc, char** argv) {
         return a != Answer::None ? a : b;
     };
     auto settle = [&] { for (int i = 0; i < 4; i++) assert(frame() == Answer::None); };
-    auto quit_button = [&] { return settings()->GetID(kButton); };
+    auto quit_button = [&] { return page_window()->GetID(kButton); };
     auto click_at = [&](ImVec2 p) {
         io.AddMousePosEvent(p.x, p.y); frame();
         io.AddMouseButtonEvent(0, true); auto a = frame(); io.AddMouseButtonEvent(0, false); auto b = frame();
@@ -81,19 +88,18 @@ int main(int argc, char** argv) {
     };
 
     frame(); settle();
-    // The desktop row: Quit Game at the bottom right of the window, no Close Settings.
+    // The desktop row: Quit Game at the bottom left of the System page, no Close Settings.
     {
         ImGuiWindow* w = settings();
-        ImVec2 c = button_center(w, kButton);
-        assert(c.x > w->Pos.x + w->Size.x * 0.75f && c.y > w->Pos.y + w->Size.y - ImGui::GetFrameHeightWithSpacing() * 1.5f);
+        ImVec2 c = button_center(page_window(), kButton);
+        assert(c.x < w->Pos.x + w->Size.x * 0.25f && c.y > w->Pos.y + w->Size.y - ImGui::GetFrameHeightWithSpacing() * 1.5f);
         capture("quit-menu");
     }
     // Controller: from the page, D-pad Down reaches Quit Game; A opens the question on Cancel; A again
     // answers Cancel and the menu is back with Quit Game in focus.
     {
         // the navigation cursor on the page's first button, as when the menu opens on a tab
-        ImGuiWindow* page = ImGui::FindWindowByID(settings()->GetID("page"));
-        if (!page) for (ImGuiWindow* c : settings()->DC.ChildWindows) if (strstr(c->Name, "page")) page = c;
+        ImGuiWindow* page = page_window();
         assert(page);
         ImGui::SetFocusID(page->GetID("Mute"), page);
         settle();
@@ -129,7 +135,7 @@ int main(int argc, char** argv) {
     }
     // Mouse / touch: click Quit Game, then Cancel, then Quit Game and Quit.
     {
-        ImVec2 q = button_center(settings(), kButton);
+        ImVec2 q = button_center(page_window(), kButton);
         assert(click_at(q) == Answer::None); settle(); assert(popup_up());
         ImVec2 cancel = button_center(popup(), kCancel);
         assert(click_at(cancel) == Answer::Cancel); settle(); assert(!popup_up() && quits == 1);
@@ -151,8 +157,8 @@ int main(int argc, char** argv) {
     // Android: Close Settings fills the row before Quit Game; both work.
     {
         android = true; settle();
-        ImVec2 close = button_center(settings(), "Close Settings");
-        ImVec2 q = button_center(settings(), kButton);
+        ImVec2 close = button_center(page_window(), "Close Settings");
+        ImVec2 q = button_center(page_window(), kButton);
         assert(close.x < q.x && std::abs(close.y - q.y) < 1);
         capture("quit-menu-android");
         assert(click_at(close) == Answer::None); assert(closed);
@@ -168,6 +174,6 @@ int main(int argc, char** argv) {
         settle(); assert(!popup_up());
     }
     ImGui_ImplSDLRenderer3_Shutdown(); ImGui::DestroyContext(); SDL_DestroyRenderer(renderer); SDL_DestroySurface(surface);
-    std::cout << "Quit Game: button in the bottom row (desktop and Android), controller reach, Cancel first, "
+    std::cout << "Quit Game: button in the System tab (desktop and Android), controller reach, Cancel first, "
                  "A/B/Enter/Esc/mouse answers passed\n";
 }

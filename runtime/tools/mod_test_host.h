@@ -90,6 +90,9 @@ bool instant_text() { return instant; } void set_instant_text(bool b) { instant=
 bool no_text_pauses() { return no_pauses; } void set_no_text_pauses(bool b) { no_pauses=b; }
 static bool fix_bugs = true;
 bool fix_game_bugs() { return fix_bugs; } void set_fix_game_bugs(bool b) { fix_bugs=b; }
+static bool better_tree_cuts_on = true;
+bool better_tree_cuts() { return better_tree_cuts_on; }
+void set_better_tree_cuts(bool b) { better_tree_cuts_on=b; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }

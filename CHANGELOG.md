@@ -30,6 +30,11 @@ what is on `devel` and not released yet (also in the
   the default and keeps the current behaviour. Saved (`WWHD_AUTO_PIP_BATON=0/1` for a run). Also: the
   **GamePad picture-in-picture** shortcut bound in Settings › Shortcuts now pins in Automatic as Cmd+G does,
   instead of switching the view to plain picture-in-picture.
+- **Disable tree cuts blur** (built-in mod, on by default). Cutting a small tree still kicks the camera, but without
+  the frame blur that overlaid the previous 30 Hz frame on two of the seven shake frames: that blur held the
+  opposite-phase image and looked like the game stuttering even at a steady 30 fps. Off, the original effect
+  runs unchanged. Settings › Mods › Built-in, or `mod.better-tree-cuts.enabled`; the effect's full
+  implementation is in [docs/tree-cut-shake-blur.md](docs/tree-cut-shake-blur.md).
 - **Zoom the camera with the mouse wheel** (#696, thanks @Eggtooth). A new choice, **Mouse wheel** in **Settings ›
   Controls › Camera**: *First person* (forward enters first person, back leaves it: the former First-person shortcut
   switch), *Zoom* (forward brings the camera closer, back further) or *Bindings* (the Wheel up / Wheel down bindings,
@@ -126,6 +131,9 @@ what is on `devel` and not released yet (also in the
 
 ### Fixed
 
+- **Settings › System: Quit Game no longer steals controller focus from the Mods list.** The Quit Game button
+  moved from the window's bottom row into the System tab (formerly Language / About), so controller navigation
+  through the Mods list no longer lands on it. A short Quit Game shortcut still opens its question from any tab.
 - **Decomp version: a big stutter every few seconds** (reported on Discord, Windows 11). Every 300 frames (every 5 s at
   60 fps, 2.5 s at 120 fps, 10 s at 30 fps) the decomp version's native-draw path wrote a block of about 20 long
   statistics lines (`[native-draw] ... last 300 frames`, `[j3d-desc]`, `[native-pass]`, `[j3d-d1]`,

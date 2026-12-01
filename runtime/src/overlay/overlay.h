@@ -4,7 +4,7 @@
 // the first Esc only frees the mouse); on macOS also Cmd+, (app menu > Settings..., fixed; most Mac keyboards
 // send F1 only with Fn unless the top row is set to standard function keys); on a controller, hold Select/Minus for half a second (press Minus on the Switch) or press
 // Home. While it is open the game sees no buttons (it keeps running) and the overlay takes keyboard,
-// mouse and controller. Tabs: Saves, Graphics, Display, Audio, Mods, Controls, Language / About. Every option
+// mouse and controller. Tabs: Saves, Graphics, Display, Audio, Mods, Controls, System. Every option
 // calls the same functions as the macOS menu bar (which stays in sync) or the SDL host's shortcuts.
 // When the game asks for text, the overlay shows its text prompt (text_entry.h) with the same input rules.
 // Ports add or hide tabs, and plug in fonts, shortcuts, a system keyboard and layers over the game,
@@ -15,7 +15,7 @@
 //
 // Test switches:
 //   WWHD_TEST_OVERLAY=open[:<tab>][@<frame>]   open the overlay (tab: saves, graphics, display, audio, mods,
-//                                              controls, about, or an added tab's id) at TV frame <frame>
+//                                              controls, about (shown as System), or an added tab's id) at TV frame <frame>
 //                                              (default 1)
 //   WWHD_TEST_MOD_DISABLE/WWHD_TEST_MOD_REMOVE=<id>  normal package actions in headless runs
 //   WWHD_TEST_CATALOGUE_INSTALL=<id>         refresh and install through the normal catalogue UI worker

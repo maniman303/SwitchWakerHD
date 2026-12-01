@@ -188,7 +188,7 @@ and comes back at the next start.
 | **Mods** | Built-in gameplay and camera mods, and cheats |
 | **Warp** | Travel straight to any island, dungeon or room |
 | **Dev** | Update check; developer options behind *Show developer options* |
-| **Language / About** | The game's language, version information |
+| **System** | The game's language, version information |
 
 ### Controls and gyro aiming
 

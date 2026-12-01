@@ -522,7 +522,7 @@
  "Chiave piccola",
  "Kleiner Schlüssel",
  "Petite clé"},
-// Language / About (tab_about, language_list)
+// System (tab_about, language_list)
 {" and ", " y ", " e ",
  " e ",
  " und ",
