@@ -389,17 +389,41 @@ const int g_aoMode = [] {
 // values), wherever the game loaded it (its heap address differs between the USA and European builds).
 constexpr uint32_t kOcclusionSize[2] = {1584, 384};  // pixel, vertex (Outset, US v0)
 constexpr uint64_t kOcclusionHash[2] = {0x26870ca3f2e34dfaull, 0x36e37317f62658e9ull};
+// (diagnostic, [dk] draw runs line) how often a program of the occlusion pass's size is asked about: everything else is
+// rejected by the size, so this is what the check costs a draw
+uint64_t g_occlusionChecks = 0, g_occlusionHashed = 0;
+// WWHD_DK_RUNS_TIME=1 (a test): the detection's own time, per frame, in the [dk] draw runs line. Off: nothing is
+// measured and the timer costs one branch.
+const bool g_runsTime = [] {
+    const char* e = getenv("WWHD_DK_RUNS_TIME");
+    return e && *e && *e != '0';
+}();
+uint64_t g_detectNs = 0, g_detectCalls = 0, g_noteNs = 0, g_noteCalls = 0;
+struct RunsTimer {
+    const bool on = g_runsTime;
+    const uint64_t start = on ? now_ns() : 0;
+    uint64_t* const total;
+    uint64_t* const calls;
+    RunsTimer(uint64_t* t, uint64_t* c) : total(t), calls(c) {}
+    ~RunsTimer() {
+        if (!on) return;
+        *total += now_ns() - start;
+        ++*calls;
+    }
+};
 bool is_occlusion(const uint32_t* r, bool vertex) {
     const uint32_t reg = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
     const uint32_t addr = r[reg] << 8, size = r[reg + 1] << 3;
     if (size != kOcclusionSize[vertex]) return false;
+    ++g_occlusionChecks;
     const uint64_t frame = R.frame + 1;  // the frame being recorded
     static uint64_t checked[2] = {~0ull, ~0ull};
     static uint32_t addrSeen[2] = {};
     static bool result[2] = {};
     if (checked[vertex] == frame && addrSeen[vertex] == addr) return result[vertex];
+    ++g_occlusionHashed;
     const uint64_t h = program_hash_of(program_hash_ref(addr, size), addr, size, frame);
-    const bool match = size == kOcclusionSize[vertex] && h == kOcclusionHash[vertex];
+    const bool match = h == kOcclusionHash[vertex];
     static uint32_t logged[2] = {};  // (other programs of that size come and go every frame: only new matches)
     if (match && logged[vertex] != addr) {
         LOG("[dk] %s program at %08X (size %u, hash %016llx): the occlusion pass, AO fix applied",
@@ -1196,6 +1220,16 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         "declined: %s",
         perFrame(run.runs), perFrame(run.pieces), perFrame(run.direct), perFrame(run.blocks),
         perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none");
+    // what the detection itself costs (same_state_continue's is_occlusion): programs asked about per frame, and how many
+    // of those needed the program-hash map instead of the per-program memo
+    LOG("[dk] draw runs detection: %.0f occlusion checks, %.0f hashed per frame", perFrame(g_occlusionChecks),
+        perFrame(g_occlusionHashed));
+    if (g_runsTime)
+        LOG("[dk] draw runs time (WWHD_DK_RUNS_TIME): detection %.0f us in %.0f calls, noting %.0f us in %.0f calls "
+            "per frame",
+            perFrame(g_detectNs) / 1000.0, perFrame(g_detectCalls), perFrame(g_noteNs) / 1000.0, perFrame(g_noteCalls));
+    g_occlusionChecks = g_occlusionHashed = 0;
+    g_detectNs = g_detectCalls = g_noteNs = g_noteCalls = 0;
 }
 
 namespace {
@@ -1690,6 +1724,7 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
     if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
     SameStateDraw& s = g_sameDraw;
     if (!s.valid || !s.vs) return false;  // (the last full draw cannot start a sequence: not the grass, or not covered)
+    RunsTimer timer{&g_detectNs, &g_detectCalls};
     if (s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch) return false;
     if (s.instances != 1 || instances != 1 || prim != s.prim || count != s.count || indexType != s.indexType ||
         indexAddr != s.indexAddr || baseVertex != s.baseVertex)
@@ -1745,6 +1780,7 @@ void note_same_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t i
                     uint32_t baseVertex, uint32_t instances, Shader* vs, DkPrimitive mode, bool indexed,
                     const IndexList& indices, uint32_t trim) {
     SameStateDraw& s = g_sameDraw;
+    RunsTimer timer{&g_noteNs, &g_noteCalls};
     // (6.3) nothing has changed since this draw yet: from here a continuation is only about block addresses
     draw_batch::state_broken() = false;
     g_directPlan = {};  // (6.5) the sequence is new: its block and slot are worked out at its first continuation

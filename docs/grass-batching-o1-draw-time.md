@@ -343,6 +343,31 @@ Fixed on the same day: `can_hold` ran its 16-block `submitted_uniform_covers` sc
 which is pointless with `drawreplay 0` (nothing will be replayed) and cost 0.9 ms in that window; the scan now
 needs `replay_on()` (each replayed block is checked again in `same_state_continue` anyway).
 
+**Where the detection's time actually is** (instrumented on that console run). `WWHD_DK_RUNS_TIME=1` (a test:
+`[dk] draw runs time` in the 5 s stats) times `same_state_continue` past its `s.valid` early-out and
+`note_same_draw`; `[dk] draw runs detection` counts the `is_occlusion` queries that get past the size test. The
+times include the timer's own two clock reads (~50-100 ns a call), so the code is slightly cheaper than shown:
+
+| window | `same_state_continue` | `note_same_draw` | `is_occlusion` |
+|---|---|---|---|
+| `drawruns 0` | 0 calls | 231 us in 6 889 calls | 0 |
+| `drawruns 1, drawreplay 0` | 259 us in 6 156 calls (42 ns each) | 571 us in 6 896 calls | 0 |
+| shipped | 1 077 us in 1 230 calls (0.88 us each: the replay is inside) | 1 628 us in 5 781 calls | 3 checks/frame |
+
+So 6.3 did what it was for: the detection left in the command loop is **0.6 ms a frame** in the detection-only
+window (259 us of checks + 340 us more in `note_same_draw`), not the 1.9 ms the hook cost. And `is_occlusion` costs
+the grass **nothing** - the size test rejects every grass draw (the 3 queries a frame are other programs), so the
+guess above that its two program lookups were the next lever was wrong; the counters disproved it (5.7).
+
+What the A/B still reports as +1.3-1.4 ms for `drawreplay 0` is therefore mostly not detection code: the GPU time
+co-moves with the window (31.4 -> 32.9 ms) and the frame sits at the GPU limit, which is the effect 5.4 warns
+about. 0.6 ms of that gap is measured code, the other ~0.8 ms is the frame's own state.
+
+The instrumented numbers also say where the remaining render-thread time is in the shipped window:
+`note_same_draw` is 1.6 ms a frame for 5 781 full draws - after the replay itself (1 077 us for 1 230
+continuations, ~0.9 us each including the copy, the bind and the draw), the biggest single item of the feature.
+Splitting `can_hold`'s scan out of it is the next thing to measure.
+
 ### 6.4 (D) Make the measurement trustworthy
 
 `perf_test.py toggle` should record, per recording, the shadow scale, FXAA, internal resolution and the
@@ -407,6 +432,10 @@ since its remaining value would be other run groups).
    camera?) `perf_test.py` does not record enough state to answer it; see 6.4.
 2. How many pieces does the run detection actually cover per frame in `outset_grass`, and what breaks the
    rest: the `[dk] draw runs per frame` line and `[gx2]`'s `breakWrite`/`breakOp`/`notAllowed` counters.
+   *Answered for the draw-time O1 (2026-12-01): `outset_grass` replays 1 100 continuations a frame with
+   `declined: none` - nothing breaks them, the grass is one sequence per pass - and the detection's own time is
+   0.6 ms (`[dk] draw runs time` with `WWHD_DK_RUNS_TIME=1`; 6.3). `[gx2]`'s counters are the Vulkan
+   renderer's now.*
 3. Does the grass vertex program read its matrix block at fixed indices (3 `vec4`), or as a buffer with a
    dynamic index? That decides 6.1 vs 6.2 (read the translated VS from `shadercache_gl.bin`, or log it in
    `gfx/deko/shaders_dk.cpp`).
