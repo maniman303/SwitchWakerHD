@@ -108,12 +108,11 @@ m += (interleavedGradientNoise(gl_FragCoord.xy + seed) - 0.5) / 255.0;
 color = vec4(mix(sharp, blur, clamp(m, 0.0, 1.0)), 1.0);
 ```
 
-- `inner`/`outer` are in normalized screen radius; implemented as 0.12 / 0.90: the sharp center is a
-  little smaller than the first version's 0.18, the edges and corners reach full strength.
+- `inner`/`outer` are in normalized screen radius; implemented as 0.12 / 0.90 (the sharp center was
+  0.18), the edges and corners reach full strength.
 - `strength` comes from the game rate (`rate/255`): the rate is the original overlay's alpha, not a
-  blur radius. It is multiplied by the mod settings strength (below; default 7.5 = 1.5x) and clamped
-  at 1. The 9-tap kernel at 1.5 texels widens the blur; the first version read too light on the
-  console.
+  blur radius. It is multiplied by the mod settings strength (below; default 5 = the mask's 1.5x) and
+  clamped at 1. The 9-tap kernel at 1.5 texels widens the blur.
 - Dither is a per-pixel interleaved gradient noise; a frame seed avoids a fixed pattern.
 
 ### State and accounting
@@ -138,8 +137,8 @@ The half-resolution image is private to the mod. On format or size change, free 
 - `bool radial_blur();`
 - `void set_radial_blur(bool);`
 - `float radial_blur_strength();` / `void set_radial_blur_strength(float);` — 0..10, the mod settings
-  slider: 5 is the first version's strength, 7.5 the default (1.5x), 10 twice as strong.
-- `float radial_blur_gain();` — `strength * 0.2`, the shader's mask multiplier (0..2).
+  slider: 5 is the default (the mask's 1.5x), 10 is 3x, 0 is no blur.
+- `float radial_blur_gain();` — `strength * 0.3`, the shader's mask multiplier (0..3).
 - `void radial_blur_request(int strength);`
 - `int radial_blur_peek();`
 - `void radial_blur_clear();`
@@ -187,7 +186,7 @@ radial one. With that mod off, a tree cut gets the radial effect like the other 
 - manual on the console later:
   - tree cut with the radial mod off/on, and with **Disable tree cuts blur** on/off (that mod wins for
     tree cuts: no blur at all while it is on);
-  - the **Blur strength** slider at 0, 5, 7.5 and 10 while a blur is on;
+  - the **Blur strength** slider at 0, 5 and 10 while a blur is on;
   - Swift Sail boost;
   - a boss attack that uses the frame blur;
   - 30 and 60 fps;
@@ -222,7 +221,7 @@ contents.
 
 Implemented in this change. First console look: the effect worked but read too light, so the blur was
 widened from a 5-tap cross to a 9-tap kernel at 1.5 half-resolution texels and the sharp center
-shrunk (inner 0.18 -> 0.12). The mask strength is the mod's **Blur strength** slider (0..10): the
-default 7.5 is 1.5x the first version's, 10 is 2x, 5 is the first version's. Built and deployed
+shrunk (inner 0.18 -> 0.12). The mask strength is the mod's **Blur strength** slider (0..10, gain
+`value * 0.3`): the default 5 is the mask's 1.5x, 10 is 3x, 0 is no blur. Built and deployed
 (Switch NRO, shaders embedded, on by default; `WWHD_MOD_RADIAL_BLUR=0` turns it off). The remaining
 A/B checks below are still to run.

@@ -26,10 +26,10 @@ std::atomic<bool> g_radial_blur{[] {
     const char* e = getenv("WWHD_MOD_RADIAL_BLUR");
     return !e || atoi(e) != 0;
 }()};
-// 0..10, the mod settings slider: 5 is the first version's strength, 7.5 the default, 10 twice as strong.
+// 0..10, the mod settings slider: 5 is the default (the mask's 1.5x), 10 is 3x, 0 is no blur.
 std::atomic<float> g_radial_strength{[] {
     const char* e = getenv("WWHD_MOD_RADIAL_BLUR_STRENGTH");
-    return std::clamp(e ? (float)atof(e) : 7.5f, 0.0f, 10.0f);
+    return std::clamp(e ? (float)atof(e) : 5.0f, 0.0f, 10.0f);
 }()};
 std::atomic<int> g_request{0};
 }  // namespace
@@ -45,8 +45,8 @@ float radial_blur_strength() { return g_radial_strength.load(std::memory_order_r
 void set_radial_blur_strength(float value) {
     g_radial_strength.store(std::clamp(value, 0.0f, 10.0f), std::memory_order_relaxed);
 }
-// the shader's mask multiplier: 0 (no blur) .. 2 (twice the first version's strength)
-float radial_blur_gain() { return radial_blur_strength() * 0.2f; }
+// the shader's mask multiplier: 0.3 per step (5 = 1.5x, the default; 10 = 3x)
+float radial_blur_gain() { return radial_blur_strength() * 0.3f; }
 // render thread: the game asked for a frame blur this pass (0..255)
 void radial_blur_request(int strength) {
     if (!radial_blur()) return;

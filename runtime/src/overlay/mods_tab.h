@@ -1481,13 +1481,9 @@ inline void builtin_page(Host& h, const mods::manager::Entry& e) {
     ImGui::TextUnformatted(tr(e.name));
     bool on = e.enabled();
     std::string id = e.id;
-    if (id != "target-letterbox") {
-        if (on_switch("##on_builtin", &on)) {
-            hostui::post([id, on] { mods::manager::set_enabled(id, on); });
-            if (id == "story-system" && on && !find_view(mods::packages::list(), mods::required::kStoryNotebook)) install_story_notebook(h);
-        }
-        ImGui::SameLine();
-        colored(on ? kGood : kMuted, on ? "On" : "Off");
+    if (id != "target-letterbox" && on_switch("##on_builtin", &on)) {
+        hostui::post([id, on] { mods::manager::set_enabled(id, on); });
+        if (id == "story-system" && on && !find_view(mods::packages::list(), mods::required::kStoryNotebook)) install_story_notebook(h);
     }
     ImGui::SameLine();
     colored(on ? kGood : kMuted, on ? tr("On") : tr("Off"));

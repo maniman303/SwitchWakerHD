@@ -205,7 +205,7 @@ attacks), not only the tree cut. The guest side is the existing `hook_02732D3C`:
 as the strength and the original pass still runs with a zero rate, so scene pass 13 stays fresh
 without the blend. The renderer applies the blur at the HUD switch, or at the frame end when no HUD
 switch came. The design, the pass placement and the A/B list are in
-[docs/radial-blur-plan.md](radial-blur-plan.md). Its **Blur strength** slider (0-10, default 7.5) is in
+[docs/radial-blur-plan.md](radial-blur-plan.md). Its **Blur strength** slider (0-10, default 5) is in
 the mod's settings page.
 
 **Disable tree cuts blur** (on by default) wins for tree cuts: while it is on, its instruction hook

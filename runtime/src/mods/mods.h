@@ -116,8 +116,8 @@ void set_better_tree_cuts(bool on);
 // current-frame radial blur; the guest hook posts the rate, the deko3d HUD switch consumes it.
 bool radial_blur();
 void set_radial_blur(bool on);
-// 0..10 (mod settings slider): 5 the first version's strength, 7.5 the default, 10 twice as strong;
-// radial_blur_gain is the shader's mask multiplier (0..2)
+// 0..10 (mod settings slider): 5 the default (1.5x the mask), 10 three times as strong; radial_blur_gain
+// is the shader's mask multiplier (0..3)
 float radial_blur_strength();
 void set_radial_blur_strength(float value);
 float radial_blur_gain();

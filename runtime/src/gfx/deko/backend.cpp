@@ -1239,8 +1239,8 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     StreamAlloc u = stream_alloc(kUboSize, DK_UNIFORM_BUF_ALIGNMENT);
     if (!u) return false;
     RadialUbo p{};
-    // the game's rate (the old overlay's alpha) times the mod settings strength: 5 = the first version's
-    // look, 7.5 = the default (1.5x), 10 = 2x; the center mask is smaller than the first version's.
+    // the game's rate (the old overlay's alpha) times the mod settings strength: 5 is the default (1.5x),
+    // 10 is 3x; the center mask is smaller than the earlier 0.18.
     p.params[0] = std::clamp(strength * mods::radial_blur_gain(), 0.0f, 1.0f);
     p.params[1] = 0.12f;  // inner: the sharp center is a little smaller than the first version's 0.18
     p.params[2] = 0.90f;  // outer: full strength at the corners

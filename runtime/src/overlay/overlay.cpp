@@ -2195,9 +2195,8 @@ void builtin_options(const std::string& id) {
                           hostui::set("mod.radial-screen-blur.strength", std::to_string(value));
                           mods::packages::remember_option("radial-screen-blur.strength", value);
                       });
-        help(menu_i18n::tr("0: no blur (the mod stays on); 5: the first version's strength; 7.5: the default; "
-                           "10: twice as strong. The center of the screen stays sharp and the blur grows toward "
-                           "the edges."));
+        help(menu_i18n::tr("0: no blur (the mod stays on). Higher values blur more; 5 is the default and 10 the "
+                           "strongest. The center of the screen stays sharp and the blur grows toward the edges."));
         if (const char* override = std::getenv("WWHD_MOD_RADIAL_BLUR_STRENGTH"))
             note(menu_i18n::tr("WWHD_MOD_RADIAL_BLUR_STRENGTH=%s overrides the saved strength at startup."), override);
     } else if (id == "direct-camera") {
