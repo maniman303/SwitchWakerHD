@@ -65,12 +65,20 @@ jobs:
         env:
           VERSION: ${{ steps.v.outputs.version }}
         run: |
-          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.sha 2>/dev/null || true)
-          type=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.type 2>/dev/null || true)
-          if [[ "$type" == tag && -n "$sha" ]]; then
-            sha=$(gh api "repos/$GH_REPO/git/tags/$sha" -q .object.sha)
+          # gh api prints the error body (JSON) on stdout for a 404: a failed call must clear the value, not
+          # leave the message in it.
+          if ! sha=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.sha 2>/dev/null); then
+            sha=""
           fi
-          if [[ -z "$sha" ]]; then
+          if ! type=$(gh api "repos/$GH_REPO/git/ref/tags/$VERSION" -q .object.type 2>/dev/null); then
+            type=""
+          fi
+          if [[ "$type" == tag && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            if ! sha=$(gh api "repos/$GH_REPO/git/tags/$sha" -q .object.sha 2>/dev/null); then
+              sha=""
+            fi
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "state=absent" >> "$GITHUB_OUTPUT"
             echo "tag $VERSION: absent (created after the build gate)"
           elif [[ "$sha" == "$GITHUB_SHA" ]]; then
