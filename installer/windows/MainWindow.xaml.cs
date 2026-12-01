@@ -435,6 +435,8 @@ public partial class MainWindow : Window
         TxtUpdBody.Text = saved.Release != "" ? Str.Get("upd_body", saved.Release) : Str.Get("upd_body_new");
         TxtUpdChoices.Text = saved.Describe();
         TxtUpdSame.Text = Str.Get("upd_same", offered);
+        TxtUpdOldH.Text = Str.Get("old_h");
+        ChkUpdOldBuilds.ToolTip = Str.Get("old_d", InstallEngine.WorkDir);
         var missing = saved.Missing();
         TxtUpdMissing.Text = missing == null ? "" : Str.Get("upd_missing", missing);
         TxtUpdMissing.Visibility = missing == null ? Visibility.Collapsed : Visibility.Visible;
@@ -444,10 +446,20 @@ public partial class MainWindow : Window
         UpdatePanel.Visibility = Visibility.Visible;
     }
 
+    // The update card's box and the game page's (#120) are one choice: either one moves the other.
+    void ChkOldBuilds_Toggled(object sender, RoutedEventArgs e)
+    {
+        var box = sender as CheckBox;
+        var other = box == ChkOldBuilds ? ChkUpdOldBuilds : ChkOldBuilds;
+        if (other != null) other.IsChecked = box?.IsChecked;
+    }
+
     void BtnUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (saved == null || running || workDirProblem != null) return;
+        var removeOld = ChkUpdOldBuilds.IsChecked == true;   // the card's box: ApplySaved would put the saved choice back
         ApplySaved(saved);   // (the game page may have been changed since)
+        ChkOldBuilds.IsChecked = removeOld;
         if (saved.Missing() != null || !GameReady()) { ShowPage(Page.Game); return; }
         StartInstall();
     }

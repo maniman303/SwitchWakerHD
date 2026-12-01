@@ -40,7 +40,9 @@ can change is how little the player has to do for it: one click on the computer,
 only their paths) after a successful build. At the next start, when the work folder has a build and a newer
 release is out, the first page offers **"Update to vX (same game and options)"**: one click runs the same
 steps with the saved choices (each path checked again; a missing one goes back to the normal pages), then the
-Done page as today. The in-game notice then says "run the installer and choose Update".
+Done page as today. The offer has *Remove older builds* (#120) next to its button, on as in the game page
+unless the last build turned it off, so the older releases' folders go too. The in-game notice then says "run
+the installer and choose Update".
 
 - Where: `installer/shared/EngineBase.cs` (save and load the choices, checked like the pages check them), the
   Windows UI (`installer/windows/MainWindow.xaml.cs`) and the desktop UI (`installer/desktop/MainWindow.axaml.cs`,

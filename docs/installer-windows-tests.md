@@ -36,6 +36,8 @@ drives and network shares.
 | 7d | Pick a mapped network drive (`Z:\`) | Refused: network drive |
 | 7e | *Use the default folder* after 7a, then install | Back to the usual folder; next start uses it (the remembered pick is gone) |
 | 7f | After 7a built, a newer release out: open the installer | The update offer is the `D:\` build's; *Update to vX* builds there |
+| 7g | Update offer: its *Remove older builds* box is on; untick it and press *Update to vX* | Builds the new release; the older builds' folders stay in the folder (log has no "Removing older builds"); the next start's offer and game page show the box off |
+| 7h | Update offer: untick its box, then switch the language and tick it again | The tick survives the language switch, and the box on the game page matches it both ways |
 
 ## B. Keys and game files (stop before any download)
 

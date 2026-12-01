@@ -89,7 +89,8 @@ sealed class SavedChoices
         return null;
     }
 
-    // the welcome page's list of these choices, in the pages' own words (their headings without "(optional)")
+    // the welcome page's list of these choices, in the pages' own words (their headings without "(optional)");
+    // "Remove older builds" (#120) is not listed: the update card has its own box for it
     public string Describe()
     {
         static string Name(string key) => Regex.Replace(Str.Get(key), @"\s*\([^)]*\)$", "");
@@ -101,7 +102,6 @@ sealed class SavedChoices
         if (OldGameCubeMinimap != null) sb.Append("\n•  ").Append(Str.Get("mm_dropped_short"));
         if (PtbrDownload != null) sb.Append("\n•  ").Append(Name("ptbr_h")).Append(": ").Append(PtbrDownload);
         if (PrepareShaders) sb.Append("\n•  ").Append(Name("sh_h"));
-        if (RemoveOldBuilds) sb.Append("\n•  ").Append(Name("old_h"));   // (#120: the one-click update removes them too)
         return sb.ToString();
     }
 

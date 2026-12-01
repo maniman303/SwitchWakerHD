@@ -39,6 +39,10 @@
                 <TextBlock x:Name="TxtUpdChoices" Margin="0,0,0,4"/>
                 <TextBlock x:Name="TxtUpdSame" Classes="dim" Margin="0,0,0,6"/>
                 <TextBlock x:Name="TxtUpdMissing" Foreground="{StaticResource Warn}" Margin="0,0,0,6" IsVisible="False"/>
+                <!-- Older builds (#120): the game page's box, here for the one-click update (on unless the last build turned it off) -->
+                <CheckBox x:Name="ChkUpdOldBuilds" IsChecked="True" Margin="0,0,0,6" IsCheckedChanged="ChkOldBuilds_Toggled">
+                  <TextBlock x:Name="TxtUpdOldH" FontWeight="SemiBold" Foreground="White"/>
+                </CheckBox>
                 <Button x:Name="BtnUpdate" Classes="primary" HorizontalAlignment="Left" Click="BtnUpdate_Click"/>
               </StackPanel>
             </Border>
@@ -106,7 +110,7 @@
             <Border Background="{StaticResource Card}" CornerRadius="8" Padding="16,12" Margin="0,22,0,0">
               <StackPanel>
                 <CheckBox x:Name="ChkShaders" IsChecked="True" Margin="0,0,0,4">
-                  <TextBlock x:Name="TxtShH" FontWeight="SemiBold"/>
+                  <TextBlock x:Name="TxtShH" FontWeight="SemiBold" Foreground="White"/>
                 </CheckBox>
                 <TextBlock x:Name="TxtShD" Classes="dim" FontSize="13" TextWrapping="Wrap"/>
               </StackPanel>
@@ -115,8 +119,8 @@
             <!-- Older builds (#120): removed after a successful build -->
             <Border Background="{StaticResource Card}" CornerRadius="8" Padding="16,12" Margin="0,22,0,0">
               <StackPanel>
-                <CheckBox x:Name="ChkOldBuilds" IsChecked="True" Margin="0,0,0,4">
-                  <TextBlock x:Name="TxtOldH" FontWeight="SemiBold"/>
+                <CheckBox x:Name="ChkOldBuilds" IsChecked="True" Margin="0,0,0,4" IsCheckedChanged="ChkOldBuilds_Toggled">
+                  <TextBlock x:Name="TxtOldH" FontWeight="SemiBold" Foreground="White"/>
                 </CheckBox>
                 <TextBlock x:Name="TxtOldD" Classes="dim" FontSize="13" TextWrapping="Wrap"/>
               </StackPanel>
@@ -134,7 +138,7 @@
                 </StackPanel>
                 <TextBlock x:Name="TxtHmD" Classes="dim" FontSize="13" TextWrapping="Wrap" Margin="0,0,0,8"/>
                 <CheckBox x:Name="ChkHdMinimap" IsChecked="False">
-                  <TextBlock x:Name="TxtHmOn"/>
+                  <TextBlock x:Name="TxtHmOn" Foreground="White"/>
                 </CheckBox>
               </StackPanel>
             </Border>

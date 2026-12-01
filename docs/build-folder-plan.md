@@ -61,7 +61,9 @@ before each use) and `pacman-fetch.py` in `~/Library/Caches/SwitchWakerHD-Instal
 
 Update mode (#110): `installer-choices.txt` stays in the work folder, so the update offer is the chosen folder's.
 Picking another folder loads that folder's last choices and offer when it has them (an older work folder on a
-disk plugged in again), and *Update to vX* stays off while the folder is refused.
+disk plugged in again), and *Update to vX* stays off while the folder is refused. The offer carries the game
+page's *Remove older builds* box (#120) next to its button, so the one-click update cleans up too; it is the
+same choice (either box moves the other) and follows the last build until the player changes it.
 
 ## Not changed
 
