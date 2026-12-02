@@ -1368,3 +1368,31 @@
  "Accelera le dissolvenze e le transizioni di scena lasciando il gioco normale alla sua velocità.",
  "Beschleunigt Überblendungen und Szenenwechsel, das normale Spiel läuft im normalen Tempo.",
  "Accélère les fondus et les transitions de scène sans changer la vitesse normale du jeu."},
+// ---- built-in mods: Relaxed pick ups (mods/relaxed_pick.cpp, overlay.cpp builtin_options)
+{"Strength", "Intensidad", "Intensidade",
+ "Intensità",
+ "Stärke",
+ "Intensité"},
+{"0: off (the mod stays on). 5: the default, the prompt stays for about half a second after it goes. 10: twice "
+ "that, and objects within twice the reach still count. Higher values are more forgiving; lower ones are closer "
+ "to the original timing.",
+ "0: desactivado (el mod sigue activado). 5: el valor por defecto, el aviso sigue visible medio segundo después de "
+ "desaparecer. 10: el doble, y los objetos al doble de distancia también cuentan. Los valores altos son más "
+ "indulgentes; los bajos se acercan al tiempo original.",
+ "0: desligado (o mod continua ligado). 5: o padrão, o aviso fica mais meio segundo depois de sumir. 10: o dobro, e "
+ "objetos ao dobro da distância ainda contam. Valores altos perdoam mais; os baixos ficam perto do tempo original.",
+ "0: spento (il mod resta attivo). 5: il valore predefinito, l'avviso resta per circa mezzo secondo dopo che "
+ "sparisce. 10: il doppio, e contano anche gli oggetti al doppio della distanza. Valori alti sono più indulgenti; "
+ "quelli bassi si avvicinano al tempo originale.",
+ "0: aus (der Mod bleibt an). 5: der Standard, der Hinweis bleibt etwa eine halbe Sekunde nach seinem Verschwinden. "
+ "10: doppelt so lange, und auch Gegenstände in doppelter Reichweite zählen. Höhere Werte verzeihen mehr, "
+ "niedrigere kommen dem ursprünglichen Zeitpunkt näher.",
+ "0 : désactivé (le mod reste actif). 5 : la valeur par défaut, l'invite reste environ une demi-seconde après sa "
+ "disparition. 10 : deux fois plus, et les objets à deux fois la portée comptent aussi. Les valeurs élevées "
+ "pardonnent plus, les basses se rapprochent du moment d'origine."},
+{"WWHD_MOD_RELAXED_PICK_EFFECT=%s overrides the saved strength at startup.",
+ "WWHD_MOD_RELAXED_PICK_EFFECT=%s anula la intensidad guardada al iniciar.",
+ "WWHD_MOD_RELAXED_PICK_EFFECT=%s substitui a intensidade guardada ao iniciar.",
+ "WWHD_MOD_RELAXED_PICK_EFFECT=%s sostituisce l'intensità salvata all'avvio.",
+ "WWHD_MOD_RELAXED_PICK_EFFECT=%s überschreibt beim Start die gespeicherte Stärke.",
+ "WWHD_MOD_RELAXED_PICK_EFFECT=%s remplace l'intensité enregistrée au démarrage."},

@@ -1,4 +1,4 @@
-// Built-in mod "Relaxed pick ups" (mods/manager.cpp, on by default).
+// Built-in mod "Relaxed pick ups" (mods/manager.cpp, off by default).
 //
 // The game rebuilds the attention action list from scratch every frame with a hard range/angle/height test and no
 // hysteresis. The entry that list holds is the whole "Pick Up" prompt: dAttention_c::getActionBtnB (024EE094) hands it
@@ -30,6 +30,7 @@
 // not sit in it there and the mod has no effect in that (opt-in, experimental) build. Nothing in the decompilation
 // submodule is changed for it (AGENTS.md, "Never edit decomp/").
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 
 #include "mods.h"
@@ -42,7 +43,7 @@ namespace {
 
 std::atomic<bool> g_relaxed_pick{[] {
     const char* e = getenv("WWHD_MOD_RELAXED_PICK");
-    return !e || atoi(e) != 0;
+    return e && atoi(e) != 0;
 }()};
 
 // dAttention_c (HD 0x198) and its action list (dAttList_c, 0x10 each: weight, distance, type, actor id)
@@ -61,8 +62,10 @@ enum : unsigned { kDistTable = 0x101D3CC0, kActTypeTbl = 0x101D5194, kDistRowByt
 enum : unsigned { kTypeCarry = 4, kTypeDoor = 5, kTypeTreasure = 6, kTypeShip = 7 };
 enum : unsigned { kEvtCndCanDoor = 0x04, kMaskNone = 0 };
 
-// the hold: 15 logic steps (0.5 s at the game's 30 Hz)
+// The hold: 15 logic steps (0.5 s at the game's 30 Hz) at the default strength (5). The strength also scales the
+// extra reach: 10 is twice that (30 steps, twice the distance row's radius), 0 turns the effect off.
 constexpr uint64_t kHoldSteps = 15;
+constexpr int kEffectDefault = 5;
 
 struct Latch {
     uint32_t pid = UINT32_MAX;
@@ -70,6 +73,15 @@ struct Latch {
     uint64_t until = 0;  // step() this holds to
 };
 Latch g_latch;
+
+std::atomic<int> g_effect{[] {
+    const char* e = getenv("WWHD_MOD_RELAXED_PICK_EFFECT");
+    if (!e) return kEffectDefault;
+    char* end = nullptr;
+    const long v = strtol(e, &end, 10);
+    if (end == e || *end || v < 0) return kEffectDefault;
+    return int(v > 10 ? 10 : v);
+}()};
 
 bool reachable(uint32_t p, uint32_t bytes) {
     return p >= mem::kMem2Start && p <= mem::kMem2End - bytes;
@@ -104,8 +116,9 @@ uint32_t actor_by_id(Cpu* c, uint32_t id) {
 
 // Would the game's own checks still hold for this target with the front-angle test left out? That test is what a
 // player running past an object breaks; the distance, the height band, the actor's flags and the event condition are
-// the game's (d_attention.cpp calcWeight: check_distace over the two attention points, and the row's limits).
-bool in_reach(uint32_t actor, uint32_t attention, unsigned type) {
+// the game's (d_attention.cpp calcWeight: check_distace over the two attention points, and the row's limits). SCALE is
+// the strength (effect / 5): it multiplies the row's radius, so 10 reaches twice as far as the game itself allows.
+bool in_reach(uint32_t actor, uint32_t attention, unsigned type, double scale) {
     const uint32_t mask = action_mask(type);
     if (mask == kMaskNone || !(ld32(actor + kActorAttnFlags) & mask)) return false;
     if ((type == kTypeDoor || type == kTypeTreasure) && !(ld16(actor + kActorEventCond) & kEvtCndCanDoor))
@@ -121,8 +134,8 @@ bool in_reach(uint32_t actor, uint32_t attention, unsigned type) {
     const double dy = ldf32(actor + kActorAttnPos + 4) - ldf32(player + kActorAttnPos + 4);
     const double dz = ldf32(actor + kActorAttnPos + 8) - ldf32(player + kActorAttnPos + 8);
     if (!(dy > ymin) || !(dy < ymax)) return false;
-    // the widest the row allows (angle 0): the angle is not tested in the grace window
-    const double limit = radius + angle_adjust;
+    // the widest the row allows (angle 0), times the strength: the angle is not tested in the grace window
+    const double limit = (radius + angle_adjust) * scale;
     return dx * dx + dz * dz <= limit * limit;
 }
 
@@ -139,10 +152,13 @@ void put_back(uint32_t attention, uint32_t count, const Latch& l) {
 }
 
 void query(Cpu* c, uint32_t attention) {
-    if (!g_relaxed_pick.load(std::memory_order_relaxed) || !reachable(attention, 0x198) || !playable()) {
+    const int effect = g_effect.load(std::memory_order_relaxed);
+    if (!g_relaxed_pick.load(std::memory_order_relaxed) || effect <= 0 || !reachable(attention, 0x198) ||
+        !playable()) {
         g_latch = {};
         return;
     }
+    const double scale = effect / (double)kEffectDefault;
     const uint32_t count = ld32(attention + kAttACount);
     if (!ld32(attention + kAttPlayer) || count > kAttSlots) {
         g_latch = {};
@@ -160,7 +176,7 @@ void query(Cpu* c, uint32_t attention) {
         if (!reachable(actor, 0x10) || ld32(actor + kActorProcId) != pid) continue;
         g_latch.pid = pid;
         g_latch.type = (uint8_t)type;
-        g_latch.until = step() + kHoldSteps;
+        g_latch.until = step() + (uint64_t)std::llround((double)kHoldSteps * scale);
         return;
     }
     // nothing this frame: keep what the prompt showed, while the hold lasts and the target is still in reach
@@ -169,7 +185,7 @@ void query(Cpu* c, uint32_t attention) {
         return;
     }
     const uint32_t actor = actor_by_id(c, g_latch.pid);
-    if (actor && in_reach(actor, attention, g_latch.type)) put_back(attention, count, g_latch);
+    if (actor && in_reach(actor, attention, g_latch.type, scale)) put_back(attention, count, g_latch);
 }
 
 }  // namespace
@@ -179,6 +195,18 @@ void set_relaxed_pick(bool on) {
     if (g_relaxed_pick.exchange(on, std::memory_order_relaxed) != on) {
         g_latch = {};
         LOG("[mods] relaxed pick ups %s", on ? "on" : "off");
+    }
+}
+
+// 0..10 (the slider): 0 off, 5 the default hold and reach, 10 twice both
+float relaxed_pick_effect() { return float(g_effect.load(std::memory_order_relaxed)); }
+void set_relaxed_pick_effect(float value) {
+    long v = std::lround(value);
+    if (v < 0) v = 0;
+    if (v > 10) v = 10;
+    if (g_effect.exchange(int(v), std::memory_order_relaxed) != int(v)) {
+        g_latch = {};
+        LOG("[mods] relaxed pick ups strength %ld", v);
     }
 }
 

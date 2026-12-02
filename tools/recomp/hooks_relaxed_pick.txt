@@ -1,4 +1,4 @@
-# Relaxed pick ups (runtime/src/mods/relaxed_pick.cpp; built-in mod, on by default).
+# Relaxed pick ups (runtime/src/mods/relaxed_pick.cpp; built-in mod, off by default).
 #
 # dAttention_c::getActionBtnB (entered at 024EE094; the decompilation's symbol 024EE090 is the trailing blr of
 # dAttention_c::GetLockonList before it) is the scan daPy_lk_c::setAtnList makes each frame for the A prompt, and the

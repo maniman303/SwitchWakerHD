@@ -77,7 +77,7 @@ same values.
     again) lifts him a little; holding the button waves on. The height of one wave (50 %, 100 %,
     150 % or 200 %) is in the Mods tab. The glide still uses magic. (Idea from the GreenNaugahyde
     Android fork.)
-  - *Relaxed pick ups* (on by default): pressing A a moment after the Pick Up or Open prompt has gone
+  - *Relaxed pick ups* (off by default): pressing A a moment after the Pick Up or Open prompt has gone
     while you run past something still picks it up or opens it instead of rolling; the prompt also
     stays up a little longer. See [prompt-action-mismatch.md](prompt-action-mismatch.md).
 - **Mods:** options of your enabled mods that their authors put on the page. An option that only

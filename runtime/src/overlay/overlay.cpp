@@ -2199,6 +2199,20 @@ void builtin_options(const std::string& id) {
                            "strongest. The center of the screen stays sharp and the blur grows toward the edges."));
         if (const char* override = std::getenv("WWHD_MOD_RADIAL_BLUR_STRENGTH"))
             note(menu_i18n::tr("WWHD_MOD_RADIAL_BLUR_STRENGTH=%s overrides the saved strength at startup."), override);
+    } else if (id == "relaxed-picking") {
+        option_slider(menu_i18n::tr("Strength"), mods::relaxed_pick_effect(), 0.f, 10.f, "%.0f",
+                      mods::set_relaxed_pick_effect,
+                      [](float value) {
+                          const int snap = int(std::lround(value));
+                          mods::set_relaxed_pick_effect(float(snap));
+                          hostui::set("mod.relaxed-picking.effect", std::to_string(snap));
+                          mods::packages::remember_option("relaxed-picking.effect", double(snap));
+                      });
+        help(menu_i18n::tr("0: off (the mod stays on). 5: the default, the prompt stays for about half a second after "
+                           "it goes. 10: twice that, and objects within twice the reach still count. Higher values are "
+                           "more forgiving; lower ones are closer to the original timing."));
+        if (const char* override = std::getenv("WWHD_MOD_RELAXED_PICK_EFFECT"))
+            note(menu_i18n::tr("WWHD_MOD_RELAXED_PICK_EFFECT=%s overrides the saved strength at startup."), override);
     } else if (id == "direct-camera") {
         option_slider(menu_i18n::tr("Camera speed"), mods::camera_speed(), .5f, 2.f, "%.2fx", mods::set_camera_speed,
             [](float speed) { game_settings::set_camera_speed(speed); });  // as the item menu's settings page (game_settings.h)

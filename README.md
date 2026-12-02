@@ -251,7 +251,7 @@ place before the story gets there can break its events, so try it on a copy of y
 ### Mods and cheats
 
 Most built-in mods start off; turn on the ones you like. *Fix original game bugs*, *Disable tree
-cuts blur* and *Relaxed pick ups* (and the Switch's *Radial screen blur*) start on.
+cuts blur* (and the Switch's *Radial screen blur*) start on.
 
 | Mod | What it does |
 |---|---|

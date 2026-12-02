@@ -28,7 +28,7 @@ The engine even contains the missing idea: the lock-on list holds its target out
 radius — it is built from `mDistXZMax` only, so an entry is dropped the instant the enter radius or
 the front angle fails.
 
-Fixed by the built-in mod **Relaxed pick ups** (§6.1, on by default).
+Fixed by the built-in mod **Relaxed pick ups** (§6.1, off by default).
 
 ## 2. The two halves of the mechanic
 
@@ -276,8 +276,8 @@ true a moment ago is still true when the press arrives.
 
 ### 6.1 Implemented: an action-target latch at the action list's read
 
-On by default; **Mods > Built-in > Relaxed pick ups**, `WWHD_MOD_RELAXED_PICK=0` at start, saved as
-`mod.relaxed-picking.enabled`. Off, the game's own code runs unchanged.
+Off by default: switch it on in **Mods > Built-in > Relaxed pick ups** (`WWHD_MOD_RELAXED_PICK=1` at
+start), saved as `mod.relaxed-picking.enabled`. Off, the game's own code runs unchanged.
 
 | part | where |
 | --- | --- |
@@ -296,7 +296,11 @@ port runs there, before the game's scan:
   type 4–7; Speak entries are never latched — they go through `orderTalk`/the event system, which check
   the actor themselves). While the game finds a target, the hold is rearmed from it.
 * **how long**: 15 logic steps (0.5 s at 30 Hz; the port's true 60 counts the same 30 Hz clock, so the
-  hold is 0.5 s there too). A reaction is ~0.2 s plus the one step between the drawn prompt and the press.
+  hold is 0.5 s there too) at the default strength. A reaction is ~0.2 s plus the one step between the
+  drawn prompt and the press. The mod's **Strength** slider (`mod.relaxed-picking.effect`, 0–10,
+  `WWHD_MOD_RELAXED_PICK_EFFECT`) scales both numbers by `strength / 5`: 0 is off (the mod stays on), 5
+  is this behaviour, 10 holds for 30 steps (1 s) and counts targets within twice the distance row's
+  radius.
 * **what it does when the game finds nothing**: if the hold still lasts and the latched target is still
   *in reach*, the port puts that entry back at the **end** of the action list, so any target the game did
   find this frame keeps its priority, and the game's scan (and with it the prompt and A) sees it.

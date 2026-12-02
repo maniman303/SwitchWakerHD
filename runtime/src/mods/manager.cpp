@@ -119,7 +119,7 @@ const Entry catalogue[] = {
      "Pressing A a moment after the Pick Up or Open prompt has gone still picks the object up, opens it or climbs "
      "into the boat instead of making Link roll. The prompt also stays up a moment longer, so it is easier to see and "
      "react to. Off: the original timing, where it can be gone before you press A.",
-     "WWHD_MOD_RELAXED_PICK", relaxed_pick, set_relaxed_pick, false, true},
+     "WWHD_MOD_RELAXED_PICK", relaxed_pick, set_relaxed_pick, false, false},
 #ifdef __SWITCH__
     {"radial-screen-blur", "Radial screen blur", "Gameplay",
      "Replaces the game's previous-frame blur (tree cuts, the Swift Sail, boss attacks) with a current-frame "
@@ -226,6 +226,7 @@ void load_saved() {
         number("mod.target-letterbox.mode", "WWHD_TARGET_LETTERBOX_MODE", 1.f, 2.f,
                [](float value) { if (std::floor(value) == value) set_targeting_letterbox_mode(int(value)); });
     number("mod.lock-on.range", "WWHD_MOD_LOCK_ON_RANGE", 1.f, 3.f, set_lock_on_range);
+    number("mod.relaxed-picking.effect", "WWHD_MOD_RELAXED_PICK_EFFECT", 0.f, 10.f, set_relaxed_pick_effect);
     number("mod.leaf-rise.height", "WWHD_MOD_LEAF_HEIGHT", 25.f, 400.f, set_leaf_rise_height);
 #ifdef __SWITCH__
     number("mod.radial-screen-blur.strength", "WWHD_MOD_RADIAL_BLUR_STRENGTH", 0.f, 10.f, set_radial_blur_strength);

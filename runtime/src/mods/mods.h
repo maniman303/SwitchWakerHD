@@ -114,9 +114,12 @@ bool better_tree_cuts();
 void set_better_tree_cuts(bool on);
 // Relaxed pick ups (relaxed_pick.cpp): the action target the A prompt showed stays selectable for a few frames past
 // the game's range/angle window, so a press that arrives a moment late still picks it up, opens it or climbs in
-// instead of rolling (docs/prompt-action-mismatch.md), on by default; off, the original timing exactly.
+// instead of rolling (docs/prompt-action-mismatch.md), off by default; switched off, the original timing exactly.
 bool relaxed_pick();
 void set_relaxed_pick(bool on);
+// 0..10 strength: 0 off, 5 the default hold and reach, 10 twice both
+float relaxed_pick_effect();
+void set_relaxed_pick_effect(float value);
 // Radial screen blur (radial_blur.cpp, Switch/deko3d only): replaces the game's previous-frame blur with a
 // current-frame radial blur; the guest hook posts the rate, the deko3d HUD switch consumes it.
 bool radial_blur();

@@ -89,9 +89,12 @@ bool fix_game_bugs() { return fix_bugs; } void set_fix_game_bugs(bool b) { fix_b
 static bool better_tree_cuts_on = true;
 bool better_tree_cuts() { return better_tree_cuts_on; }
 void set_better_tree_cuts(bool b) { better_tree_cuts_on=b; }
-static bool relaxed_pick_on = true;
+static bool relaxed_pick_on = false;
 bool relaxed_pick() { return relaxed_pick_on; }
 void set_relaxed_pick(bool b) { relaxed_pick_on=b; }
+static float relaxed_pick_strength = 5.f;
+float relaxed_pick_effect() { return relaxed_pick_strength; }
+void set_relaxed_pick_effect(float v) { relaxed_pick_strength = v; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }
@@ -159,16 +162,25 @@ int main() {
     assert(set_enabled("better-tree-cuts",true) && mods::better_tree_cuts() &&
            preferences["mod.better-tree-cuts.enabled"]=="1");
     preferences.erase("mod.better-tree-cuts.enabled");
-    // Relaxed pick ups: on by default, saved like the others
+    // Relaxed pick ups: off by default, saved like the others
     assert(find("relaxed-picking") && std::string(find("relaxed-picking")->category)=="Gameplay" &&
-           find("relaxed-picking")->default_enabled && mods::relaxed_pick());
-    assert(set_enabled("relaxed-picking",false) && !mods::relaxed_pick() &&
-           preferences["mod.relaxed-picking.enabled"]=="0");
-    mods::set_relaxed_pick(true);  // (a new start: the switch starts on and reads the settings)
-    load_saved(); assert(!mods::relaxed_pick());
+           !find("relaxed-picking")->default_enabled && !mods::relaxed_pick());
     assert(set_enabled("relaxed-picking",true) && mods::relaxed_pick() &&
            preferences["mod.relaxed-picking.enabled"]=="1");
+    mods::set_relaxed_pick(false);  // (a new start: the switch starts off and reads the settings)
+    load_saved(); assert(mods::relaxed_pick());
+    assert(set_enabled("relaxed-picking",false) && !mods::relaxed_pick() &&
+           preferences["mod.relaxed-picking.enabled"]=="0");
     preferences.erase("mod.relaxed-picking.enabled");
+    // ... and its strength: 0..10, saved like the other numbers; out of range keeps the default
+    env("WWHD_MOD_RELAXED_PICK_EFFECT", nullptr);
+    preferences["mod.relaxed-picking.effect"] = "8";
+    mods::set_relaxed_pick_effect(5.f);
+    load_saved(); assert(mods::relaxed_pick_effect() == 8.f);
+    preferences["mod.relaxed-picking.effect"] = "11";
+    mods::set_relaxed_pick_effect(5.f);
+    load_saved(); assert(mods::relaxed_pick_effect() == 5.f);
+    preferences.erase("mod.relaxed-picking.effect");
     // Classic Wind Waker (Speedrun, #405; the real switch of mods/speedrun.cpp): off by default, saved, back after a
     // restart, the start-up switch wins
     assert(find("classic-wind-waker") && std::string(find("classic-wind-waker")->category)=="Speedrun");
