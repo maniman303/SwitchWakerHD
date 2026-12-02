@@ -78,6 +78,13 @@ struct MenuTexts {
     const char* shadowFastTip;
     const char* shadowOriginalTip;
     const char* shadowHighTip;
+    const char* shadowDistanceLabel;
+    const char* shadowDistanceDefault;
+    const char* shadowDistanceHigh;
+    const char* shadowDistanceVeryHigh;
+    const char* shadowDistanceDefaultTip;
+    const char* shadowDistanceHighTip;
+    const char* shadowDistanceVeryHighTip;
     const char* ao;
     const char* aoHelp;
     const char* fxaa;

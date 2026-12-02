@@ -48,8 +48,9 @@
 02610258  # resmgr_sync.cpp: ResMgr_loadFromPack: the same
 02612E64  # resmgr_sync.cpp: ResMgr_loadArchive: an archive from a loaded pack only when its heap holds it (resmgr_fit.
 02732D3C  # interp_fx.cpp: HD 3D layer overlay pass: the frame blur's per-frame share of a logic step (interp_fx.cpp)
-02736C10  # interp_fx.cpp: hdLayerShadow drawShadowPass: cascade split distances put back after the pass is painted (
-027987BC  # interp_fx.cpp: updateShadowSurface: shadow cascade split distances between the steps (interp_fx.cpp)
+# 02736C10, 027987BC and 027FB678 are kept on the Switch: they also apply the Picture tab's Shadow
+# distance (Default/High/Very high, docs/shadow-distance-plan.md), not only the 60 fps interpolation
+# blend.
 027C93A8  # interp.cpp: shadow cascade setup (worker): the step's exact camera on passes before a logic pass (inte
 027F093C  # j3d_draw_guard.cpp: J3DDrawBuffer::frameInit
 027F0C14  # j3d_draw_guard.cpp: J3DDrawBuffer::entryZSort: a packet in a bucket already is not entered again
@@ -57,5 +58,4 @@
 027F0E04  # j3d_draw_guard.cpp: J3DDrawBuffer::entryImm
 027F10CC  # j3d_draw_guard.cpp: J3DDrawBuffer::drawHead
 027F1174  # j3d_draw_guard.cpp: J3DDrawBuffer::drawTail
-027FB678  # interp_fx.cpp: uploadShadowEnvironment: shadow cascade fade ranges between the steps (interp_fx.cpp)
 02838148  # interp.cpp: J3DUClipper::clip: on j3dSys's view, the exact camera on blended logic passes (interp.cpp)

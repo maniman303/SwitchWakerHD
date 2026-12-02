@@ -48,6 +48,7 @@
 #include "interp_fade.h"
 #include "interp_slots.h"
 #include "interp_trail.h"
+#include "gfx/renderer.h"
 #include "mods/mods.h"
 #include "runtime.h"
 #ifdef WWHD_DECOMP_FAST
@@ -3419,11 +3420,64 @@ namespace interp { float display_t(); bool display_record(); bool display_record
 namespace {
 // (painted on the HD render threads, the TV's and the GamePad's layers each with their own surface:
 // the records are per surface / environment, under a lock)
-struct SplitRec { uint64_t step = ~0ull; std::vector<float> before, after; };
+struct SplitRec { uint64_t step = ~0ull; int mode = -1; std::vector<float> before, after; };
 std::mutex g_split_lock;
 std::unordered_map<uint32_t, SplitRec> g_split_dist, g_split_fade;
 thread_local bool g_in_shadow_pass = false;
+// The distance choice of the shadow pass being painted (latched at its entry, so the split and fade
+// hooks cannot see different settings), whether the split transform was applied, and the game's original
+// splits for the fade transform.
+thread_local int g_shadow_distance = render::kShadowDistanceDefault;
+thread_local bool g_shadow_split_valid = false;
+thread_local int g_shadow_split_count = 0;
+thread_local float g_shadow_original_splits[4] = {};
 thread_local std::vector<std::pair<uint32_t, uint32_t>> g_split_put_back;
+// The retail hdLayerShadow tuning block is 18 floats: 1000, 300, 2, 2500, ... (docs/shadow-distance-plan.md
+// 3.2). The far cascades use the game's fit projection (mOtherMode = 1), which has no texel quantization
+// and shimmers on the low-resolution far maps. Mode 2 is the game's cropped projection with
+// geometry::quantizeDown (a texel grid) for exactly those cascades; retail leaves it unused. Find the
+// block by its values rather than by a build-specific address, then set mOtherMode (base + 0x4A) to 0.
+// WWHD_SHADOW_STABLE=0 keeps the retail fit for an A/B.
+uint32_t find_shadow_tuning() {
+    static const uint32_t pattern[18] = {
+        0x447A0000u, 0x43960000u, 0x40000000u, 0x451C4000u, 0x43FA0000u, 0x43480000u,
+        0x41F00000u, 0x44610000u, 0xC2C80000u, 0x40200000u, 0x43480000u, 0x447A0000u,
+        0x44D48000u, 0x428C0000u, 0x44E10000u, 0xC4E10000u, 0x42A00000u, 0x41F00000u,
+    };
+    for (uint32_t a = 0x10100000u; a < 0x10200000u; a += 4) {
+        uint32_t i = 0;
+        while (i < 18 && ld32(a + 4 * i) == pattern[i]) ++i;
+        if (i == 18) return a;
+    }
+    return 0;
+}
+void stabilize_far_cascades() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        static const bool off = getenv("WWHD_SHADOW_STABLE") && !atoi(getenv("WWHD_SHADOW_STABLE"));
+        if (off) {
+            LOG("[shadow] far cascades: retail fit (WWHD_SHADOW_STABLE=0)");
+            return;
+        }
+        const uint32_t base = find_shadow_tuning();
+        if (!base) {
+            LOG("[shadow] far cascades: tuning block not found, retail fit kept");
+            return;
+        }
+        st8(base + 0x4A, 0);  // mOtherMode 0 -> view mode 2 for cascades 1/2
+        LOG("[shadow] far cascades: texel-quantized projection (tuning %08X)", base);
+    });
+}
+// a record in one mode only: a setting change starts the blend from scratch
+SplitRec& split_rec(std::unordered_map<uint32_t, SplitRec>& map, uint32_t key, int mode) {
+    if (map.size() > 8) map.clear();
+    SplitRec& r = map[key];
+    if (r.mode != mode) {
+        r = SplitRec{};
+        r.mode = mode;
+    }
+    return r;
+}
 bool split_blend_on() {
     static const bool off = getenv("WWHD_INTERP_SHADOW_SPLIT") && !atoi(getenv("WWHD_INTERP_SHADOW_SPLIT"));
     return !off && on(16) && g_in_shadow_pass;
@@ -3472,24 +3526,62 @@ bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 }
 extern "C" void f_02736C10_orig(Cpu*);
 extern "C" void hook_02736C10(Cpu* c) {
-    const bool saved = g_in_shadow_pass;
+    stabilize_far_cascades();
+    const bool saved_in = g_in_shadow_pass;
+    const int saved_distance = g_shadow_distance;
     g_in_shadow_pass = true;
+    g_shadow_distance = render::shadow_distance();
+    g_shadow_split_valid = false;
+    g_shadow_split_count = 0;
     f_02736C10_orig(c);
-    g_in_shadow_pass = saved;
+    g_shadow_distance = saved_distance;
+    g_in_shadow_pass = saved_in;
+    g_shadow_split_valid = false;
     for (const auto& [a, v] : g_split_put_back) st32(a, v);
     g_split_put_back.clear();
 }
 extern "C" void f_027987BC_orig(Cpu*);
 extern "C" void hook_027987BC(Cpu* c) {
-    const uint32_t s = c->r[3], n = ld32(s + 0x254), d = ld32(s + 0x264);
-    if (!split_blend_on() || n == 0 || n > 8 || d < 0x10000000 || d >= 0x50000000) { f_027987BC_orig(c); return; }
+    // The culling path can reach the same surface update outside a painted shadow pass; leave it alone
+    // there (a second transform would scale the splits twice). Default with the interpolation off is the
+    // untouched game path and costs no allocation.
+    if (!g_in_shadow_pass) { f_027987BC_orig(c); return; }
+    const uint32_t s = c->r[3];
+    // The port texel-snaps the far cascades (stabilize_far_cascades); cascade 0 keeps the game's
+    // unquantized projection, whose shadow edges swim on foliage. Give it the same quantized, cropped
+    // projection (view mMode 2) — the game set it to 1 just before this call.
+    const bool near_quant = s >= 0x10000000 && s < 0x50000000 && render::shadow_near_quant();
+    if (near_quant) {
+        const uint32_t views = ld32(s + 0x2C0);
+        if (views >= 0x10000000 && views < 0x50000000) st32(views + 0x7C, 2);
+    }
+    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { f_027987BC_orig(c); return; }
+    const uint32_t n = ld32(s + 0x254), d = ld32(s + 0x264);
+    if (n == 0 || n > 8 || d < 0x10000000 || d >= 0x50000000) { f_027987BC_orig(c); return; }
     std::vector<float> cur(n + 1), out, before;
     for (uint32_t i = 0; i <= n; i++) cur[i] = (float)ldf32(d + 4 * i);
-    bool blend;
-    {
+    g_shadow_split_valid = false;
+    const int mode_key = g_shadow_distance;
+    if (g_shadow_distance != render::kShadowDistanceDefault) {
+        for (uint32_t i = 0; i < 4 && i <= n; i++) g_shadow_original_splits[i] = cur[i];
+        if (render::shadow_distance_apply_splits(cur.data(), int(n), g_shadow_distance)) {
+            g_shadow_split_valid = true;
+            g_shadow_split_count = int(n);
+            static thread_local int logged = -1;
+            static thread_local uint64_t calls = 0;
+            if (mode_key != logged || (++calls % 120) == 0) {
+                LOG("[shadow-distance] %s split: near %.1f, middle %.1f -> %.1f, far %.1f -> %.1f, depth %.1f -> %.1f",
+                    render::shadow_distance_name(g_shadow_distance),
+                    g_shadow_original_splits[0], g_shadow_original_splits[1], cur[1],
+                    g_shadow_original_splits[2], cur[2], g_shadow_original_splits[3], cur[3]);
+                logged = mode_key;
+            }
+        }
+    }
+    bool blend = false;
+    if (split_blend_on()) {
         std::lock_guard<std::mutex> lock(g_split_lock);
-        if (g_split_dist.size() > 8) g_split_dist.clear();
-        SplitRec& r = g_split_dist[s];
+        SplitRec& r = split_rec(g_split_dist, s, mode_key);
         blend = split_blend(r, cur, out, false);
         before = r.before;
     }
@@ -3500,27 +3592,57 @@ extern "C" void hook_027987BC(Cpu* c) {
                 before[std::min(1u, n)], cur[std::min(1u, n)], out[std::min(1u, n)], before[std::min(2u, n)], cur[std::min(2u, n)],
                 out[std::min(2u, n)]);
         for (uint32_t i = 0; i <= n; i++) {
-            g_split_put_back.push_back({d + 4 * i, ld32(d + 4 * i)});
+            // Default restores the game's 30 fps values for the culling job; a distance mode keeps the
+            // drawn (transformed) values there so the cull job sees the same layout.
+            if (g_shadow_distance == render::kShadowDistanceDefault)
+                g_split_put_back.push_back({d + 4 * i, ld32(d + 4 * i)});
             stf32(d + 4 * i, out[i]);
         }
+    } else if (g_shadow_split_valid) {
+        for (uint32_t i = 0; i <= n; i++) stf32(d + 4 * i, cur[i]);
     }
     f_027987BC_orig(c);
 }
 extern "C" void f_027FB678_orig(Cpu*);
 extern "C" void hook_027FB678(Cpu* c) {
+    if (!g_in_shadow_pass) { f_027FB678_orig(c); return; }
+    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { f_027FB678_orig(c); return; }
     const uint32_t e = c->r[3];
-    if (!split_blend_on() || e < 0x10000000 || e >= 0x50000000) { f_027FB678_orig(c); return; }
-    std::vector<float> cur(4), out;
+    if (e < 0x10000000 || e >= 0x50000000) { f_027FB678_orig(c); return; }
+    float cur[4], mod[4], out[4];
     for (int i = 0; i < 4; i++) cur[i] = (float)ldf32(e + 0x1D4 + 4 * i);
-    bool blend;
-    {
-        std::lock_guard<std::mutex> lock(g_split_lock);
-        if (g_split_fade.size() > 8) g_split_fade.clear();
-        blend = split_blend(g_split_fade[e], cur, out, true);
+    for (int i = 0; i < 4; i++) mod[i] = cur[i];
+    const bool changed = (g_shadow_distance != render::kShadowDistanceDefault) && g_shadow_split_valid &&
+                         render::shadow_distance_apply_fade(mod, g_shadow_original_splits, g_shadow_split_count,
+                                                            g_shadow_distance);
+    if (changed) {
+        static thread_local int logged = -1;
+        const int mode_key = g_shadow_distance;
+        if (mode_key != logged) {
+            LOG("[shadow-distance] %s fade: near %.1f (1/%.1f), far %.1f (1/%.1f)",
+                render::shadow_distance_name(g_shadow_distance),
+                mod[0], mod[1] > 0.0f ? 1.0f / mod[1] : 0.0f, mod[2], mod[3] > 0.0f ? 1.0f / mod[3] : 0.0f);
+            logged = mode_key;
+        }
     }
-    if (!blend) { f_027FB678_orig(c); return; }
+    bool blend = false;
+    if (split_blend_on()) {
+        std::lock_guard<std::mutex> lock(g_split_lock);
+        SplitRec& r = split_rec(g_split_fade, e, g_shadow_distance);
+        std::vector<float> curv(mod, mod + 4), outv;
+        blend = split_blend(r, curv, outv, true);
+        if (blend) for (int i = 0; i < 4; i++) out[i] = outv[i];
+    }
+    if (!blend && !changed) { f_027FB678_orig(c); return; }
     uint32_t exact[4];
-    for (int i = 0; i < 4; i++) { exact[i] = ld32(e + 0x1D4 + 4 * i); stf32(e + 0x1D4 + 4 * i, out[i]); }
+    for (int i = 0; i < 4; i++) {
+        exact[i] = ld32(e + 0x1D4 + 4 * i);
+        stf32(e + 0x1D4 + 4 * i, blend ? out[i] : mod[i]);
+    }
     f_027FB678_orig(c);
-    for (int i = 0; i < 4; i++) st32(e + 0x1D4 + 4 * i, exact[i]);
+    // The environment object is uploaded again by the main scene and the materials after the shadow
+    // pass. Keep the distance mode's fades there (as the split array is kept), otherwise the next upload
+    // puts the game's default near/far fade back and High looks like Default except for one frame.
+    // Default and a pass whose split transform did not run keep the existing restore.
+    if (!changed) for (int i = 0; i < 4; i++) st32(e + 0x1D4 + 4 * i, exact[i]);
 }

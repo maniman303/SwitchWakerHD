@@ -71,6 +71,12 @@ The shadow maps are drawn at the game's own size by default. A player who chose 
 baseline built before that option: for a like-for-like comparison leave `switchShadowScale` out of the settings.ini
 (or `raw shadowscale 1` in a toggle).
 
+Picture tab > Shadow distance also changes the shadow pass: High makes every cascade 1.5x larger (more casters and
+1.5x the map size), and Very high makes the near cascade 5.25x larger with 3x maps, removes the middle cascade and
+keeps the actor span (the heaviest setting). Leave
+`switchShadowDistance` out of the comparison's settings.ini, or use `raw shadowdistance default` in a toggle;
+the perf recorder logs it as part of the boot conditions.
+
 ## Rules for agents
 
 - **Check the clocks first.** Read the `[dk] clocks:` line of the session log (debug server `raw logtext`): it must say CPU 1020 MHz

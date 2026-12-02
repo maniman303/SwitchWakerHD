@@ -29,6 +29,7 @@
 #include "Cafe/HW/Latte/LatteAddrLib/LatteAddrLib.h"
 #include "dk_capture.h"
 #include "gfx/render_mips.h"
+#include "gfx/shadow_distance.h"
 #include "dk_draw.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
@@ -768,6 +769,9 @@ std::atomic<float> g_shadowRequested{[] {
     return f > 0 ? std::clamp(f, 0.5f, 2.0f) : 1.0f;
 }()};
 float g_shadowFrame = g_shadowRequested.load();  // latched at a frame's start with the resolution
+// High shadow distance covers 1.5x the world with the same maps; render them at 1.5x so the texel
+// density (and the far-cascade aliasing) stays what Default has. Latched with g_shadowFrame.
+int g_shadowDistanceFrame = render::kShadowDistanceDefault;
 float g_resFrame = g_resRequested.load();
 std::atomic<float> g_resShown{g_resFrame};
 bool screen_shaped(const Surface* s) {
@@ -790,7 +794,17 @@ bool is_shadow_map(const Surface* s) {
            s->mips <= 1;  // (the three maps are the slices of one array)
 }
 float wanted_scale(const Surface* s) {
-    if (is_shadow_map(s)) return g_shadowFrame;
+    if (is_shadow_map(s)) {
+        // the distance factor keeps the texel density close to Default's: High covers 1.5x the world
+        // with 1.5x maps; Very high's near pass covers 3.5x the default near band, so it asks for 3.5x
+        // maps, never drops below 3x (every Shadow maps level stays sharp) and allows 4x -- 3072 to
+        // 4096 square x 3 layers
+        const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
+        const float k = very ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
+        float want = g_shadowFrame * k;
+        if (very && want < 3.0f) want = 3.0f;
+        return std::min(want, very ? 4.0f : 2.0f);
+    }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
     if (g_resFrame == 1.0f) return 1.0f;
     // before its image exists: a 2D one unless the description says otherwise
@@ -930,6 +944,10 @@ void latch_res_scale() {
     if (const float sw = g_shadowRequested.load(std::memory_order_relaxed); sw != g_shadowFrame) {
         g_shadowFrame = sw;
         R.surfaceEpoch++;  // the shadow maps take the new scale at their next use
+    }
+    if (const int dist = gfxsw::shadow_distance(); dist != g_shadowDistanceFrame) {
+        g_shadowDistanceFrame = dist;
+        R.surfaceEpoch++;  // High needs 1.5x the shadow map size at its next use
     }
     const float want = g_resRequested.load(std::memory_order_relaxed);
     if (want == g_resFrame) return;

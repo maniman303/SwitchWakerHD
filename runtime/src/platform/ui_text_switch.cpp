@@ -541,6 +541,13 @@ const MenuTexts kMenuEnglish = {
     .shadowHighTip = "Draws the shadow maps at twice the size: sharper shadows, but about 17-20% slower in the busiest "
         "views\n"
         "(Outset's tall grass, the lookout) and more memory.",
+    .shadowDistanceLabel = "Shadow distance",
+    .shadowDistanceDefault = "Default",
+    .shadowDistanceHigh = "High",
+    .shadowDistanceVeryHigh = "Very high",
+    .shadowDistanceDefaultTip = "The game's own cascade distances. Default.",
+    .shadowDistanceHighTip = "The close and middle passes reach 1.5x further; the actor pass keeps its length. The maps are 1.5x larger so the detail stays. More shadow draws and GPU time.",
+    .shadowDistanceVeryHighTip = "The close pass is 3.5x the default near span; the middle pass then reaches where High's middle pass ends, and the actor pass keeps its length. The maps render at 3.5x to 4x, at every Shadow maps level. The heaviest setting.",
     .ao = "Ambient occlusion",
     .aoHelp = "The soft dark corners and creases the game adds where surfaces meet. Off draws them flat and is "
         "about 1%\n"
@@ -706,6 +713,13 @@ const MenuTexts kMenuSpanish = {
     .shadowHighTip = "Dibuja los mapas de sombras al doble de tamaño: sombras más nítidas, pero un 17-20% más lento en las "
         "vistas\n"
         "más cargadas (la hierba alta de Isla Initia, el mirador) y más memoria.",
+    .shadowDistanceLabel = "Distancia de sombras",
+    .shadowDistanceDefault = "Normal",
+    .shadowDistanceHigh = "Alta",
+    .shadowDistanceVeryHigh = "Muy alta",
+    .shadowDistanceDefaultTip = "Las distancias de cascada del juego. Por defecto.",
+    .shadowDistanceHighTip = "Los pases cercano y medio llegan 1.5x mas lejos; el de actores mantiene su longitud. Los mapas son 1.5x mas grandes para mantener el detalle. Mas dibujos de sombra y GPU.",
+    .shadowDistanceVeryHighTip = "El pase cercano es 3.5x el tramo cercano normal; el medio llega hasta donde acaba el medio de Alta, y el de actores mantiene su longitud. Los mapas se dibujan 3.5x a 4x en todos los niveles de Mapas. La opcion mas pesada.",
     .ao = "Oclusión ambiental",
     .aoHelp = "Las esquinas y pliegues suavemente oscuros que el juego añade donde se juntan superficies. "
         "Desactivada, se dibujan\n"
@@ -880,6 +894,13 @@ const MenuTexts kMenuFrench = {
     .shadowHighTip = "Dessine les cartes d'ombres à double taille : ombres plus nettes, mais environ 17-20 % plus lent "
         "dans les vues\n"
         "les plus chargées (les hautes herbes de l'île de l'Aurore, la tour de guet) et plus de mémoire.",
+    .shadowDistanceLabel = "Distance des ombres",
+    .shadowDistanceDefault = "Normale",
+    .shadowDistanceHigh = "Haute",
+    .shadowDistanceVeryHigh = "Tres haute",
+    .shadowDistanceDefaultTip = "Les distances de cascade du jeu. Par defaut.",
+    .shadowDistanceHighTip = "Les passes proche et moyenne atteignent 1.5x plus loin ; celle des acteurs garde sa longueur. Les cartes sont 1.5x plus grandes pour garder le detail. Plus de dessins et de GPU.",
+    .shadowDistanceVeryHighTip = "La passe proche fait 3.5x la portee proche par defaut ; la passe moyenne atteint alors la fin de celle de Haute, et celle des acteurs garde sa longueur. Les cartes sont rendues de 3.5x a 4x, a tous les niveaux de Cartes. L'option la plus lourde.",
     .ao = "Occlusion ambiante",
     .aoHelp = "Les coins et plis légèrement sombres que le jeu ajoute là où les surfaces se rejoignent. Désactivée, "
         "ils sont\n"
@@ -1057,6 +1078,13 @@ const MenuTexts kMenuGerman = {
     .shadowHighTip = "Zeichnet die Schattenkarten in doppelter Größe: schärfere Schatten, aber etwa 17-20 % langsamer in "
         "den\n"
         "anspruchsvollsten Ansichten (das hohe Gras der Insel Präludien, der Ausguck) und mehr Speicher.",
+    .shadowDistanceLabel = "Schattendistanz",
+    .shadowDistanceDefault = "Standard",
+    .shadowDistanceHigh = "Hoch",
+    .shadowDistanceVeryHigh = "Sehr hoch",
+    .shadowDistanceDefaultTip = "Die Kaskadenabstande des Spiels. Standard.",
+    .shadowDistanceHighTip = "Der nahe und der mittlere Durchgang reichen 1.5x weiter; der Akteur-Durchgang behalt seine Lange. Die Karten sind 1.5x grosser, damit die Details bleiben. Mehr Draws und GPU-Zeit.",
+    .shadowDistanceVeryHighTip = "Der nahe Durchgang ist 3.5x der normalen Nahe; der mittlere reicht dann bis zum Ende des mittleren von Hoch, der Akteur-Durchgang behalt seine Lange. Die Karten werden auf jeder Kartenstufe mit 3.5x bis 4x gerendert. Die schwerste Option.",
     .ao = "Umgebungsverdeckung",
     .aoHelp = "Die weichen dunklen Ecken und Falten, die das Spiel dort hinzufügt, wo Flächen aufeinandertreffen. "
         "Aus: flach\n"
@@ -1233,6 +1261,13 @@ const MenuTexts kMenuItalian = {
     .shadowHighTip = "Disegna le mappe delle ombre al doppio della dimensione: ombre più nitide, ma circa il 17-20% più "
         "lento nelle\n"
         "visuali più pesanti (l'erba alta dell'Isola Primula, la torre di vedetta) e più memoria.",
+    .shadowDistanceLabel = "Distanza delle ombre",
+    .shadowDistanceDefault = "Normale",
+    .shadowDistanceHigh = "Alta",
+    .shadowDistanceVeryHigh = "Molto alta",
+    .shadowDistanceDefaultTip = "Le distanze delle cascate del gioco. Predefinito.",
+    .shadowDistanceHighTip = "Il passaggio vicino e quello medio arrivano 1.5x piu lontano; quello degli attori mantiene la sua lunghezza. Le mappe sono 1.5x piu grandi per mantenere il dettaglio. Piu draw e GPU.",
+    .shadowDistanceVeryHighTip = "Il passaggio vicino e 3.5x la portata vicina normale; quello medio arriva dove finisce quello di Alta, e quello degli attori mantiene la sua lunghezza. Le mappe sono rese da 3.5x a 4x, a ogni livello di Mappe. L'opzione piu pesante.",
     .ao = "Occlusione ambientale",
     .aoHelp = "Gli angoli e le pieghe leggermente scuri che il gioco aggiunge dove le superfici si incontrano. "
         "Disattivata, sono\n"
@@ -1403,6 +1438,13 @@ const MenuTexts kMenuPortuguese = {
     .shadowHighTip = "Desenha os mapas de sombra com o dobro do tamanho: sombras mais nítidas, mas cerca de 17-20% mais "
         "lento nas cenas\n"
         "mais pesadas (o capim alto de Outset, o mirante) e mais memória.",
+    .shadowDistanceLabel = "Distancia das sombras",
+    .shadowDistanceDefault = "Padrao",
+    .shadowDistanceHigh = "Alta",
+    .shadowDistanceVeryHigh = "Muito alta",
+    .shadowDistanceDefaultTip = "As distancias de cascata do jogo. Padrao.",
+    .shadowDistanceHighTip = "As passagens proxima e media chegam 1.5x mais longe; a dos atores mantem o comprimento. Os mapas sao 1.5x maiores para manter o detalhe. Mais desenhos e GPU.",
+    .shadowDistanceVeryHighTip = "A passagem proxima e 3.5x o alcance proximo padrao; a media chega onde a de Alta termina, e a dos atores mantem o comprimento. Os mapas sao desenhados de 3.5x a 4x, em todos os niveis de Mapas. A opcao mais pesada.",
     .ao = "Oclusão de ambiente",
     .aoHelp = "Os cantos e dobras suavemente escuros que o jogo adiciona onde as superfícies se encontram. Desativada, "
         "desenha tudo plano e fica cerca de 1%\n"

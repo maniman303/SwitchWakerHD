@@ -21,6 +21,12 @@ bool skip_ao();
 void set_skip_ao(bool on);
 float shadow_scale();
 void set_shadow_scale(float scale);
+// the shadow cascade distance (the Picture tab's Default / High / Very high)
+int shadow_distance();
+void set_shadow_distance(int mode);
+// the near shadow cascade's texel-quantized projection (a test lever, off by default)
+bool shadow_near_quant();
+void set_shadow_near_quant(bool on);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

@@ -65,9 +65,35 @@ std::atomic<int> g_grass{[] {
     const char* e = std::getenv("WWHD_GRASS_DISTANCE");
     return e ? std::clamp(std::atoi(e), 0, 100000) : 0;
 }()};
+// shadow distance (the Picture tab's Default / High / Very high): the game's own layout unless a
+// setting or WWHD_SHADOW_DISTANCE (default/high/veryhigh, or 0/1/2) says otherwise
+std::atomic<int> g_shadowDistance{[] {
+    const char* e = std::getenv("WWHD_SHADOW_DISTANCE");
+    const int m = shadow_distance_from_name(e);
+    return m >= 0 ? m : int(kShadowDistanceDefault);
+}()};
+// the near cascade's texel-quantized projection: off by default -- the game's mode 2 also crops the
+// map to the bounds' diameter (a square), which throws away ~a third of the texels on the wide near
+// cascade and reads as blur; the lever stays for the pop A/B
+std::atomic<bool> g_shadowNearQuant{[] {
+    const char* e = std::getenv("WWHD_SHADOW_NEAR_QUANT");
+    return e && std::strcmp(e, "0") != 0;
+}()};
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
+int shadow_distance() { return g_shadowDistance.load(std::memory_order_relaxed); }
+void set_shadow_distance(int mode) {
+    const int m = std::clamp(mode, int(kShadowDistanceDefault), int(kShadowDistanceVeryHigh));
+    if (g_shadowDistance.exchange(m) != m)
+        LOG("[render] shadow distance %s (from the next shadow pass)", shadow_distance_name(m));
+}
+bool shadow_near_quant() { return g_shadowNearQuant.load(std::memory_order_relaxed); }
+void set_shadow_near_quant(bool on) {
+    if (g_shadowNearQuant.exchange(on) != on)
+        LOG("[render] near cascade projection %s (from the next shadow pass)",
+            on ? "texel-quantized" : "the game's");
+}
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

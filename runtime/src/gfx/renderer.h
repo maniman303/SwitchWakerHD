@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <string>
 
+#include "shadow_distance.h"
+
 namespace render {
 
 enum class Api : int { Metal = 0, Vulkan = 1, Platform = 2 };
@@ -192,6 +194,17 @@ void set_bloom_strength(float strength);
 // Tall grass draw distance (Vulkan): patches farther than this from the camera are not drawn; 0 draws all, as the original.
 int grass_distance();
 void set_grass_distance(int distance);
+// Shadow distance (the Picture tab; docs/shadow-distance-plan.md): the cascade split distances and fade
+// ranges the HD shadow pass uses. Default/High/Very high; the value is read at each shadow pass, so a
+// change applies from the next one.
+int shadow_distance();
+void set_shadow_distance(int mode);
+// The near cascade's shadow projection: the port texel-snaps cascades 1/2 (stabilize_far_cascades) but
+// cascade 0 keeps the game's unquantized projection, whose edges swim on foliage. 1 gives cascade 0 the
+// same quantized cropped projection -- off by default: its square crop costs ~a third of the near
+// cascade's texels (reads as blur). Live for an A/B; WWHD_SHADOW_NEAR_QUANT=1 at start.
+bool shadow_near_quant();
+void set_shadow_near_quant(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();
