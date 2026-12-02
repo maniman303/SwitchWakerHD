@@ -42,6 +42,7 @@
 #include "Cafe/HW/Latte/Core/LatteShader.h"
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
+#include "gfx/area_sample.h"
 #include "gx2/gx2.h"
 #include "gx2/gx2_cmd.h"
 #include "platform/host.h"
@@ -99,7 +100,8 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 2;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 3;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+                                       // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1002,13 +1004,33 @@ std::mutex g_listedMutex;
 std::vector<Listed> g_listed;
 
 // ---- translation
-// null, or why the program cannot be translated
+// WWHD_DK_AREA_FIX=0: keep deko3d's shader sources as they were (no gfx/area_sample.h rewrite). A start-time
+// switch, not live: a program's source is part of its DKSH cache key.
+bool area_fix_on() {
+    static const bool on = [] {
+        const char* e = getenv("WWHD_DK_AREA_FIX");
+        return !e || std::strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+// null, or why the program cannot be translated. `fix`: the upscaled-target fix of a known pixel program
+// (gfx/area_sample.h), which the decompiler needs before it emits the source (it declares its uf_texNScale)
+// and the caller applies to the source afterwards.
 const char* decompile(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, uint64_t base, uint32_t address,
-                      uint32_t size, LatteDecompilerOutput_t& output) {
+                      uint32_t size, LatteDecompilerOutput_t& output, gfx::area_sample::Program* fix = nullptr) {
     if ((regs[Latte::REGADDR::VGT_GS_MODE] & 3) != 0) return "geometry shaders are not implemented by the deko3d renderer";
     if (vertex && !fetch) return "vertex shader has no fetch program";
     LatteShader_UpdatePSInputs(const_cast<uint32_t*>(regs));
     LatteDecompilerOptions options;
+    // The pixel programs the Metal and Vulkan renderers fix on upscaled render targets (gfx/area_sample.h):
+    // the light buffer's Gaussian taps, the sun shadow mask's gather rays and the bloom extract sample the
+    // console's 960x540/640x360 grid. With the units set the decompiler declares uf_texNScale for them, which
+    // pack_uniforms fills with the sampled texture's own scale; the caller rewrites the source below.
+    const gfx::area_sample::Program fixed =
+        vertex || !area_fix_on() ? gfx::area_sample::Program{}
+                                 : gfx::area_sample::pixel_program(ppc_ptr(address), size);
+    options.areaSampledTextures = fixed.units;
+    if (fix) *fix = fixed;
     if (vertex)
         LatteDecompiler_DecompileVertexShader(base, const_cast<uint32_t*>(regs), ppc_ptr(address), size, fetch, options,
                                               &output);
@@ -1298,6 +1320,8 @@ ShaderMemory shader_memory() {
     return m;
 }
 
+// the known pixel programs whose source got the upscaled-target fix, logged once each
+std::unordered_set<uint64_t> g_areaFixLogged;
 Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, uint64_t fsKey, uint64_t frame,
                   uint64_t coreHash) {
     uint32_t start = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
@@ -1352,9 +1376,10 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     shaders.emplace(key, std::move(owned));
     (vertex ? g_lastVs : g_lastPs) = shader;
     LatteDecompilerOutput_t output{};
+    gfx::area_sample::Program areaFix;
     Stage stage(vertex ? "translating a vertex shader" : "translating a pixel shader");
     std::unique_lock<std::mutex> decompiling(g_decompileMutex);  // (this fork) translate_listed's thread decompiles too
-    if (const char* error = decompile(regs, vertex, fetch, base, address, size, output)) {
+    if (const char* error = decompile(regs, vertex, fetch, base, address, size, output, &areaFix)) {
         shader->status = ShaderStatus::Failed;
         shader->error = error;
         if (g_failuresLogged++ < kLoggedFailures)
@@ -1386,6 +1411,17 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     std::string glsl = shader->dec->strBuf_shaderSource->c_str();
     delete shader->dec->strBuf_shaderSource;  // tens of KB per variant, never read again
     shader->dec->strBuf_shaderSource = nullptr;
+    // The upscaled-target fix (gfx/area_sample.h): the same source rewrite the Metal and Vulkan renderers
+    // apply, so these programs read the console's texel grid on a scaled target instead of the host's. The
+    // rewritten source's hash keys the DKSH caches (a program's source changes once per shader cache build,
+    // not per session).
+    if (areaFix.fix != gfx::area_sample::Fix::None) {
+        const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
+        if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
+            g_areaFixLogged.size() <= 8)
+            LOG("[dk] pixel shader %08X (%u bytes): %d sample(s) on the console's grid (upscaled targets)",
+                address, size, rewritten);
+    }
     shader->glslHash = hash_bytes(glsl.data(), glsl.size(), vertex ? 0x1111 : 0x2222);
     for (int i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
         if (shader->mapping.uniformBuffersBindingPoint[i] >= 0) shader->uboBytes[i] = declared_block_bytes(glsl, vertex, i);
@@ -2174,12 +2210,15 @@ bool translate_listed(uint32_t* regs, bool vertex, const uint8_t* program, uint3
     std::vector<uint32_t> saved(regs, regs + 0x10000);  // decompile changes the pixel-shader inputs in them
     auto run = [&](std::string& out) {
         LatteDecompilerOutput_t output{};
-        if (decompile(regs, vertex, fs, base, kProgram, programSize, output)) return false;
+        gfx::area_sample::Program fix;
+        if (decompile(regs, vertex, fs, base, kProgram, programSize, output, &fix)) return false;
         LatteDecompilerShader* dec = FinishDecompiledShader(output);
         out = dec->strBuf_shaderSource->c_str();
         delete dec->strBuf_shaderSource;
         dec->strBuf_shaderSource = nullptr;
         delete dec;
+        // the same fix translate() applies, so a listed source's hash is the one a draw asks for
+        if (fix.fix != gfx::area_sample::Fix::None) gfx::area_sample::rewrite(out, fix, /*msl=*/false, /*twin=*/false);
         return true;
     };
     if (!run(glsl)) return false;

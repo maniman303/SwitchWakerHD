@@ -1,6 +1,12 @@
 #pragma once
-// Pixel-shader fixes for upscaled render targets, shared by the Metal and the Vulkan renderer:
-// blur taps on the console's grid (issues #66, #67, #307) and the shadow mask's gather spacing (issue #135).
+// Pixel-shader fixes for upscaled render targets, shared by the Metal, the Vulkan and the deko3d (Switch)
+// renderer: blur taps on the console's grid (issues #66, #67, #307) and the shadow mask's gather spacing
+// (issue #135).
+//
+// deko3d applies the same rewrites (runtime/src/gfx/deko/shaders_dk.cpp): the decompiler emits Cemu's GLSL
+// (both dialect branches), glsl_to_deko compiles its Vulkan branch, and the same units are marked in
+// LatteDecompilerOptions::areaSampledTextures, so a program's source and its DKSH cache key change together
+// (tools/switch/dksh_cache/translate.cpp mirrors it for the offline cache).
 //
 // Blur taps on the console's grid.
 //

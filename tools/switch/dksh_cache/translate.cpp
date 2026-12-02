@@ -36,6 +36,7 @@
 #include "Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompiler.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "fetch_attributes.h"
+#include "gfx/area_sample.h"
 #include "shader_files.h"
 #include "util/helpers/StringBuf.h"
 
@@ -273,9 +274,13 @@ int translate(const char* manifestPath, const char* programsPath, const char* ou
         }
         std::vector<uint8_t> program = it->second;  // (the decompiler may read it as words: an aligned copy)
         const uint64_t base = v.programHash ^ (v.vertex ? 0x1111 : 0x2222);
+        // the upscaled-target fix of a known pixel program (gfx/area_sample.h), as shaders_dk.cpp applies it
+        const gfx::area_sample::Program areaFix =
+            v.vertex ? gfx::area_sample::Program{} : gfx::area_sample::pixel_program(program.data(), v.programSize);
         auto decompile = [&](std::string& glsl) {
             LatteShader_UpdatePSInputs(regs.data());
             LatteDecompilerOptions options;
+            options.areaSampledTextures = areaFix.units;
             LatteDecompilerOutput_t output{};
             if (v.vertex)
                 LatteDecompiler_DecompileVertexShader(base, regs.data(), program.data(), v.programSize, fetch, options,
@@ -284,6 +289,8 @@ int translate(const char* manifestPath, const char* programsPath, const char* ou
                 LatteDecompiler_DecompilePixelShader(base, regs.data(), program.data(), v.programSize, options, &output);
             if (!output.shader || output.shader->hasError || !output.shader->strBuf_shaderSource) return false;
             glsl = FinishDecompiledShader(output)->strBuf_shaderSource->c_str();
+            if (areaFix.fix != gfx::area_sample::Fix::None)
+                gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
             return true;
         };
         std::string glsl;

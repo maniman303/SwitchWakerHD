@@ -4,7 +4,9 @@ Status: **implemented** (2026-12-02). The Picture tab has one shadow setting, **
 (Default / High / Very high), saved as `switchShadowDistance`. A separate **Shadow passes** option was
 added the same day, tried on hardware and **removed again** (section 9): the cascade layout cannot give
 the near pass's detail without the near pass, and the two goals conflicted. The console/emulator visual
-check of the final build is still pending.
+check of the final build is still pending. Section 7 (2026-12-02) has the fix for the edges that
+shimmer while the player moves: the shadow mask's Gaussian taps and gather rays assume the console's
+texel grid, and deko3d now applies the same upscaled-target rewrites as the Metal and Vulkan renderers.
 
 ## 1. The setting
 
@@ -130,6 +132,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
   transforms, the degenerate/no-fade cases and the setting names (`ctest -R shadow_distance`).
+- `runtime/src/gfx/deko/shaders_dk.cpp`, `runtime/src/gfx/area_sample.h`, `tools/switch/dksh_cache/translate.cpp`
+  — the shadow mask's console-grid fixes on deko3d (section 7).
 - `tools/recomp/hooks.txt` — `02736C10`, `027987BC`, `027FB678`; `tools/recomp/switch_skip_hooks.txt`
   keeps them on the Switch for this setting (they also serve the 60 fps interpolation blend).
 - `tools/switch/perf_test.py` — records `switchShadowDistance` with the boot conditions.
@@ -160,7 +164,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   `updateShadowSurface`. It is **off by default**: mode 2 also crops the map to the bounds' diameter (a
   square), and on the now much wider near cascade that loses roughly a third of the texels, which reads
   as blur (seen on Eden, 2026-12-02). If the pop turns out to be this, the fix needs a quantized
-  projection *without* the square crop, i.e. a shader/port-side texel snap rather than the game's mode.
+  projection *without* the square crop, i.e. a shader/port-side texel snap rather than the game's mode
+  (not done; see section 7 for what the shimmer turned out to be).
 
 
 ## 6. History: the removed Passes setting
@@ -183,6 +188,40 @@ cascade 0's draw lists (`027F1088`) and let cascade 1 cover `[near, far]`. It wa
 
 This is also why the setting has no "Low": the useful cheap option was "less detail", and that is what
 the game's own **Shadow maps** setting already does, without changing the cascade layout.
+
+## 7. The shimmer while the player moves: the shadow mask's grid (not the cascade grid)
+
+Reported after High/Very high shipped: while Link walks or runs the shadow edges buzz/shimmer, they look
+like **moving staircases**, and they are steady when only the camera turns.
+
+- **Not the cascade grid (looked at first, 2026-12-02; reverted).** The game does re-fit every cascade's
+  projection to the casters' bounds and only quantizes the far cascades, to the console's 1024 grid, so
+  the map's texel grid does slide with that fit (view modes, `agl::shadow::collectProjectedBounds`, the
+  correction matrix in `configureProjection`). Snapping every cascade's correction to the map's own texel
+  grid was tried and changed nothing visible: the staircases stayed ("weaker", at best), in the near and
+  the far field alike. The change was taken out again; the finding is kept here so it is not re-tried.
+- **The cause: the shadow mask is computed on the console's grid while the port draws it larger.** The sun
+  shadow the player sees is the 960x540 screen-space mask (G of the light buffer), which the game blurs,
+  shrinks to 240x135, blurs again and enlarges to 480x270; the lit materials read it from that level. Two of
+  those steps assume the console's texel grid (gfx/area_sample.h):
+  - the Gaussian's three bilinear taps stay **1.36 guest texels** apart: at 1.5x they land 2 pixels apart,
+    the pixels between them get no weight, and the mask's 1-texel steps survive as staircases (issue #66);
+  - the mask's gather rebuilds the surface normal from a 2x2 quad of the scene depth, whose texels come out
+    1/1.5 guest texels apart while the view rays stay one guest texel apart: the normal leans towards the
+    camera, and with it the lookup's bias, so the edge **moves** as the camera or Link does (issue #135).
+- **What the port did about it.** The Metal and Vulkan renderers had both fixes; **deko3d had neither**
+  (no `area_sample`, `sharp_text` or `sampler_lod_bias` in `gfx/deko/`). Since 2026-12-02 the deko3d shader
+  path applies them to the same programs: `decompile()` sets `LatteDecompilerOptions::areaSampledTextures`
+  for the program's units (the decompiler then declares `uf_texNScale`), the source is rewritten with
+  `area_sample::rewrite` before it is hashed/queued, and `pack_uniforms` already filled those uniforms per
+  draw from the sampled texture's own scale (`g_unitScale`; that path existed for `uf_fragCoordScale`).
+  `tools/switch/dksh_cache/translate.cpp` (the offline DKSH cache) mirrors it, so a program's source and
+  its cache key stay one. The two Gaussian taps, the sun shadow mask and the bloom extract get it; the
+  optional depth-key edge blur (`render::shadow_edges`) is still Vulkan-only. `WWHD_DK_AREA_FIX=0`
+  (settings.ini `[dev]`, a start-time switch) keeps deko3d's sources as they were, for an A/B or if a
+  rewritten program fails to compile (the log's `pixel shader ... failed`).
+- **Not done on deko3d yet:** the sharper-text gain (`gfx/sharp_text.h`, another console-grid fix of the
+  same family) and the sampler LOD bias emulation (Vulkan/MoltenVK only).
 
 ## Appendix: addresses and offsets (retail RPX, for debugging)
 
