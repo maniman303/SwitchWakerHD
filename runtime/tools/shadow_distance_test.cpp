@@ -22,18 +22,25 @@ int main() {
         assert(!shadow_distance_apply_splits(s, 3, kShadowDistanceDefault));
         for (int i = 0; i < 4; i++) assert(s[i] == before[i]);
     }
-    // Distance High: the near and middle spans 1.5x, the actor span kept.
+    // Distance High: the near pass is 1.5x the game's near pass; the middle and actor passes keep
+    // their lengths and are shifted out by the extra 0.5x near span.
     {
         float s[4] = {30, 1000, 3425, 14000};
         assert(shadow_distance_apply_splits(s, 3, kShadowDistanceHigh));
-        assert(close(s[0], 30) && close(s[1], 1485) && close(s[2], 5122.5f) && close(s[3], 15697.5f));
+        assert(close(s[0], 30) && close(s[1], 1485) && close(s[2], 3910) && close(s[3], 14485));
+        assert(close(s[1] - s[0], 1.5f * (1000 - 30)));  // near pass 1.5x
+        assert(close(s[2] - s[1], 3425 - 1000));         // middle pass 1x
+        assert(close(s[3] - s[2], 14000 - 3425));        // actor pass 1x
     }
-    // Very High: near = 3.5x the near span, middle until High's far edge (near + 1.5 * the whole range),
-    // actor span kept.
+    // Very High: the near pass is 3x the game's near pass; the middle and actor passes keep their
+    // lengths and are shifted out by the extra 2x near span.
     {
         float s[4] = {30, 1000, 3425, 14000};
         assert(shadow_distance_apply_splits(s, 3, kShadowDistanceVeryHigh));
-        assert(close(s[0], 30) && close(s[1], 3425) && close(s[2], 5122.5f) && close(s[3], 15697.5f));
+        assert(close(s[0], 30) && close(s[1], 2940) && close(s[2], 5365) && close(s[3], 15940));
+        assert(close(s[1] - s[0], 3.0f * (1000 - 30)));  // near pass 3x
+        assert(close(s[2] - s[1], 3425 - 1000));         // middle pass 1x
+        assert(close(s[3] - s[2], 14000 - 3425));        // actor pass 1x
     }
     // n < 3 is left alone.
     {
@@ -52,20 +59,19 @@ int main() {
         assert(!shadow_distance_apply_splits(s, 3, kShadowDistanceHigh));
     }
     // The fade bands keep the game's own widths (200 / 970 units): only their positions move.
-    // High: near starts at the new middle, the far band ends at the new far edge.
+    // High: the near band starts at the 1.5x near pass, the far band ends at the shifted far edge.
     {
         float f[4] = {1000, 1.0f / 200, 2455, 1.0f / 970};
         float s[4] = {30, 1000, 3425, 14000};
         assert(shadow_distance_apply_fade(f, s, 3, kShadowDistanceHigh));
-        assert(close(f[0], 1485) && close(f[1], 1.0f / 200) && close(f[2], 4152.5f) && close(f[3], 1.0f / 970));
+        assert(close(f[0], 1485) && close(f[1], 1.0f / 200) && close(f[2], 2940) && close(f[3], 1.0f / 970));
     }
-    // Very High: same widths; the near band starts where the near pass ends, the far band ends where
-    // the middle pass ends (High's far edge).
+    // Very High: same widths; the near band starts at the 3x near pass, the far band at the shifted far edge.
     {
         float f[4] = {1000, 1.0f / 200, 2455, 1.0f / 970};
         float s[4] = {30, 1000, 3425, 14000};
         assert(shadow_distance_apply_fade(f, s, 3, kShadowDistanceVeryHigh));
-        assert(close(f[0], 3425) && close(f[1], 1.0f / 200) && close(f[2], 4152.5f) && close(f[3], 1.0f / 970));
+        assert(close(f[0], 2940) && close(f[1], 1.0f / 200) && close(f[2], 4395) && close(f[3], 1.0f / 970));
     }
     // The game's no-fade/special encoding is left alone.
     {

@@ -4,9 +4,10 @@
 //
 // The game's normal layout covers [near, middle] with cascade 0, [middle, far] with cascade 1 and
 // [far, depth] with cascade 2 (models only).
-//   High scales the near and middle spans by 1.5 with `near` fixed and keeps the actor span.
-//   Very high moves the near/middle split to 3.5x the default near span and ends the middle pass where
-//   High ends (near + 1.5 * the whole range); the actor span is kept.
+//   High makes the near pass 1.5x the game's near pass; the middle and actor passes keep their game
+//   lengths (so only the extra 0.5x near span shifts them out).
+//   Very high makes the near pass 3x the game's near pass; the middle and actor passes keep their
+//   game lengths (shifted out by the extra 2x near span).
 // The maps are rendered larger for those modes so the texel density stays close to Default's.
 #pragma once
 
@@ -17,8 +18,8 @@ namespace render {
 
 enum ShadowDistance : int {
     kShadowDistanceDefault = 0,   // the game's own distances
-    kShadowDistanceHigh = 1,      // near and middle 1.5x, actor span kept
-    kShadowDistanceVeryHigh = 2,  // near 3.5x the near span, middle to High's far edge, actor span kept
+    kShadowDistanceHigh = 1,      // near pass 1.5x, the other passes' lengths kept
+    kShadowDistanceVeryHigh = 2,  // near pass 3x, the other passes' lengths kept
     kShadowDistanceCount = 3,
 };
 
@@ -46,23 +47,20 @@ inline bool shadow_distance_apply_splits(float* s, int n, int distance) {
     if (!std::isfinite(s[0]) || !std::isfinite(s[1]) || !std::isfinite(s[2])) return false;
     const float near = s[0];
     if (!(near >= 0.0f) || !(s[1] > near) || !(s[2] > s[1])) return false;
-    const float oldFar = s[2];
-    const float span0 = s[1] - near;
+    const float nearLen = s[1] - near;
+    const float middleLen = s[2] - s[1];
     // n is the cascade count, so s[0..n] has n+1 entries: with n == 3 the depth is s[3].
-    const float span2 = (std::isfinite(s[3]) && s[3] > oldFar) ? s[3] - oldFar : 0.0f;
-    // High and Very high both end the world's shadows at High's far edge, near + 1.5 * the whole range;
-    // they differ in the near/middle split: High 1.5x the near span, Very high 3.5x, so Very high's
-    // middle pass is 1.5*(near+middle) - 3.5*near long and reaches that edge.
-    const float far = near + 1.5f * (oldFar - near);
-    float middle = near + (distance == kShadowDistanceVeryHigh ? 3.5f : 1.5f) * span0;
-    if (!(middle < far)) middle = near + 1.5f * span0;  // bands too uneven for 3.5x: keep High's split
+    const float actorLen = (std::isfinite(s[3]) && s[3] > s[2]) ? s[3] - s[2] : 0.0f;
+    // Only the near pass grows: 1.5x on High, 3x on Very high. The middle and actor passes keep the
+    // game's own lengths and are simply shifted out by the extra near span.
+    const float factor = distance == kShadowDistanceVeryHigh ? 3.0f : 1.5f;
+    const float middle = near + factor * nearLen;
+    const float far = middle + middleLen;
     if (!(middle > near) || !(far > middle) || !std::isfinite(far)) return false;
-    // the world range must still leave the actor cascade something to cover
-    if (span2 > 0.0f && !(far < oldFar + span2)) return false;
     s[1] = middle;
     s[2] = far;
-    if (span2 > 0.0f) {
-        const float depth = far + span2;
+    if (actorLen > 0.0f) {
+        const float depth = far + actorLen;
         if (std::isfinite(depth) && depth > far) s[3] = depth;
     }
     return true;
@@ -84,9 +82,11 @@ inline bool shadow_distance_apply_fade(float* f, const float* original, int n, i
     const float nearWidth = 1.0f / f[1];
     const float farWidth = 1.0f / f[3];
     if (!(nearWidth > 0.0f) || !(farWidth > 0.0f) || !std::isfinite(nearWidth) || !std::isfinite(farWidth)) return false;
-    const float newFar = near + 1.5f * (original[2] - near);
-    float newMiddle = near + (distance == kShadowDistanceVeryHigh ? 3.5f : 1.5f) * (original[1] - near);
-    if (!(newMiddle < newFar)) newMiddle = near + 1.5f * (original[1] - near);
+    // the near pass grows (1.5x / 3x), the middle pass keeps the game's length, and the far band ends
+    // at the shifted far edge; the widths stay the game's own.
+    const float factor = distance == kShadowDistanceVeryHigh ? 3.0f : 1.5f;
+    const float newMiddle = near + factor * (original[1] - near);
+    const float newFar = newMiddle + (original[2] - original[1]);
     const float farStart = newFar - farWidth;
     if (!(farStart >= 0.0f) || !(farStart < newFar)) return false;
     f[0] = newMiddle;

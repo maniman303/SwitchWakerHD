@@ -546,8 +546,8 @@ const MenuTexts kMenuEnglish = {
     .shadowDistanceHigh = "High",
     .shadowDistanceVeryHigh = "Very high",
     .shadowDistanceDefaultTip = "The game's own cascade distances. Default.",
-    .shadowDistanceHighTip = "The close and middle passes reach 1.5x further; the actor pass keeps its length. The maps are 1.5x larger so the detail stays. More shadow draws and GPU time.",
-    .shadowDistanceVeryHighTip = "The close pass is 3.5x the default near span; the middle pass then reaches where High's middle pass ends, and the actor pass keeps its length. The maps render at 3.5x to 4x, at every Shadow maps level. The heaviest setting.",
+    .shadowDistanceHighTip = "The near pass is 1.5x the game's near span; the middle and actor passes keep their lengths (shifted out by the extra half span). The maps are 1.5x larger. More shadow draws and GPU time.",
+    .shadowDistanceVeryHighTip = "The near pass is 3x the game's near span; the middle and actor passes keep their lengths (shifted out by the extra two spans). The maps render at 3.5x to 4x, at every Shadow maps level. The heaviest setting.",
     .ao = "Ambient occlusion",
     .aoHelp = "The soft dark corners and creases the game adds where surfaces meet. Off draws them flat and is "
         "about 1%\n"
@@ -718,8 +718,8 @@ const MenuTexts kMenuSpanish = {
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Muy alta",
     .shadowDistanceDefaultTip = "Las distancias de cascada del juego. Por defecto.",
-    .shadowDistanceHighTip = "Los pases cercano y medio llegan 1.5x mas lejos; el de actores mantiene su longitud. Los mapas son 1.5x mas grandes para mantener el detalle. Mas dibujos de sombra y GPU.",
-    .shadowDistanceVeryHighTip = "El pase cercano es 3.5x el tramo cercano normal; el medio llega hasta donde acaba el medio de Alta, y el de actores mantiene su longitud. Los mapas se dibujan 3.5x a 4x en todos los niveles de Mapas. La opcion mas pesada.",
+    .shadowDistanceHighTip = "El pase cercano es 1.5x el tramo cercano del juego; el medio y el de actores mantienen sus longitudes (desplazados por el medio tramo extra). Los mapas son 1.5x mas grandes. Mas dibujos de sombra y GPU.",
+    .shadowDistanceVeryHighTip = "El pase cercano es 3x el tramo cercano del juego; el medio y el de actores mantienen sus longitudes (desplazados por los dos tramos extra). Los mapas se dibujan 3.5x a 4x en todos los niveles de Mapas. La opcion mas pesada.",
     .ao = "Oclusión ambiental",
     .aoHelp = "Las esquinas y pliegues suavemente oscuros que el juego añade donde se juntan superficies. "
         "Desactivada, se dibujan\n"
@@ -899,8 +899,8 @@ const MenuTexts kMenuFrench = {
     .shadowDistanceHigh = "Haute",
     .shadowDistanceVeryHigh = "Tres haute",
     .shadowDistanceDefaultTip = "Les distances de cascade du jeu. Par defaut.",
-    .shadowDistanceHighTip = "Les passes proche et moyenne atteignent 1.5x plus loin ; celle des acteurs garde sa longueur. Les cartes sont 1.5x plus grandes pour garder le detail. Plus de dessins et de GPU.",
-    .shadowDistanceVeryHighTip = "La passe proche fait 3.5x la portee proche par defaut ; la passe moyenne atteint alors la fin de celle de Haute, et celle des acteurs garde sa longueur. Les cartes sont rendues de 3.5x a 4x, a tous les niveaux de Cartes. L'option la plus lourde.",
+    .shadowDistanceHighTip = "La passe proche fait 1.5x la portee proche du jeu ; les passes moyenne et des acteurs gardent leurs longueurs (decalees du demi-troncon en plus). Les cartes sont 1.5x plus grandes. Plus de dessins et de GPU.",
+    .shadowDistanceVeryHighTip = "La passe proche fait 3x la portee proche du jeu ; les passes moyenne et des acteurs gardent leurs longueurs (decalees des deux troncons en plus). Les cartes sont rendues de 3.5x a 4x, a tous les niveaux de Cartes. L'option la plus lourde.",
     .ao = "Occlusion ambiante",
     .aoHelp = "Les coins et plis légèrement sombres que le jeu ajoute là où les surfaces se rejoignent. Désactivée, "
         "ils sont\n"
@@ -1083,8 +1083,8 @@ const MenuTexts kMenuGerman = {
     .shadowDistanceHigh = "Hoch",
     .shadowDistanceVeryHigh = "Sehr hoch",
     .shadowDistanceDefaultTip = "Die Kaskadenabstande des Spiels. Standard.",
-    .shadowDistanceHighTip = "Der nahe und der mittlere Durchgang reichen 1.5x weiter; der Akteur-Durchgang behalt seine Lange. Die Karten sind 1.5x grosser, damit die Details bleiben. Mehr Draws und GPU-Zeit.",
-    .shadowDistanceVeryHighTip = "Der nahe Durchgang ist 3.5x der normalen Nahe; der mittlere reicht dann bis zum Ende des mittleren von Hoch, der Akteur-Durchgang behalt seine Lange. Die Karten werden auf jeder Kartenstufe mit 3.5x bis 4x gerendert. Die schwerste Option.",
+    .shadowDistanceHighTip = "Der nahe Durchgang ist 1.5x die Nahe des Spiels; der mittlere und der Akteur-Durchgang behalten ihre Langen (um die zusatzliche halbe Spanne verschoben). Die Karten sind 1.5x grosser. Mehr Draws und GPU-Zeit.",
+    .shadowDistanceVeryHighTip = "Der nahe Durchgang ist 3x die Nahe des Spiels; der mittlere und der Akteur-Durchgang behalten ihre Langen (um die zwei zusatzlichen Spannen verschoben). Die Karten werden auf jeder Kartenstufe mit 3.5x bis 4x gerendert. Die schwerste Option.",
     .ao = "Umgebungsverdeckung",
     .aoHelp = "Die weichen dunklen Ecken und Falten, die das Spiel dort hinzufügt, wo Flächen aufeinandertreffen. "
         "Aus: flach\n"
@@ -1266,8 +1266,8 @@ const MenuTexts kMenuItalian = {
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Molto alta",
     .shadowDistanceDefaultTip = "Le distanze delle cascate del gioco. Predefinito.",
-    .shadowDistanceHighTip = "Il passaggio vicino e quello medio arrivano 1.5x piu lontano; quello degli attori mantiene la sua lunghezza. Le mappe sono 1.5x piu grandi per mantenere il dettaglio. Piu draw e GPU.",
-    .shadowDistanceVeryHighTip = "Il passaggio vicino e 3.5x la portata vicina normale; quello medio arriva dove finisce quello di Alta, e quello degli attori mantiene la sua lunghezza. Le mappe sono rese da 3.5x a 4x, a ogni livello di Mappe. L'opzione piu pesante.",
+    .shadowDistanceHighTip = "Il passaggio vicino e 1.5x la portata vicina del gioco; quello medio e quello degli attori mantengono le loro lunghezze (spostati della mezza portata in piu). Le mappe sono 1.5x piu grandi. Piu draw e GPU.",
+    .shadowDistanceVeryHighTip = "Il passaggio vicino e 3x la portata vicina del gioco; quello medio e quello degli attori mantengono le loro lunghezze (spostati delle due portate in piu). Le mappe sono rese da 3.5x a 4x, a ogni livello di Mappe. L'opzione piu pesante.",
     .ao = "Occlusione ambientale",
     .aoHelp = "Gli angoli e le pieghe leggermente scuri che il gioco aggiunge dove le superfici si incontrano. "
         "Disattivata, sono\n"
@@ -1443,8 +1443,8 @@ const MenuTexts kMenuPortuguese = {
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Muito alta",
     .shadowDistanceDefaultTip = "As distancias de cascata do jogo. Padrao.",
-    .shadowDistanceHighTip = "As passagens proxima e media chegam 1.5x mais longe; a dos atores mantem o comprimento. Os mapas sao 1.5x maiores para manter o detalhe. Mais desenhos e GPU.",
-    .shadowDistanceVeryHighTip = "A passagem proxima e 3.5x o alcance proximo padrao; a media chega onde a de Alta termina, e a dos atores mantem o comprimento. Os mapas sao desenhados de 3.5x a 4x, em todos os niveis de Mapas. A opcao mais pesada.",
+    .shadowDistanceHighTip = "A passagem proxima e 1.5x o alcance proximo do jogo; a media e a dos atores mantem os comprimentos (deslocadas pelo meio alcance extra). Os mapas sao 1.5x maiores. Mais desenhos e GPU.",
+    .shadowDistanceVeryHighTip = "A passagem proxima e 3x o alcance proximo do jogo; a media e a dos atores mantem os comprimentos (deslocadas pelos dois alcances extras). Os mapas sao desenhados de 3.5x a 4x, em todos os niveis de Mapas. A opcao mais pesada.",
     .ao = "Oclusão de ambiente",
     .aoHelp = "Os cantos e dobras suavemente escuros que o jogo adiciona onde as superfícies se encontram. Desativada, "
         "desenha tudo plano e fica cerca de 1%\n"

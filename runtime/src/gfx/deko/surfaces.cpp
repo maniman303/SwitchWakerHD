@@ -769,8 +769,8 @@ std::atomic<float> g_shadowRequested{[] {
     return f > 0 ? std::clamp(f, 0.5f, 2.0f) : 1.0f;
 }()};
 float g_shadowFrame = g_shadowRequested.load();  // latched at a frame's start with the resolution
-// High shadow distance covers 1.5x the world with the same maps; render them at 1.5x so the texel
-// density (and the far-cascade aliasing) stays what Default has. Latched with g_shadowFrame.
+// High shadow distance makes the near pass 1.5x the game's near span; render the maps at 1.5x so its
+// texel density (and the far-cascade aliasing) stays what Default has. Latched with g_shadowFrame.
 int g_shadowDistanceFrame = render::kShadowDistanceDefault;
 float g_resFrame = g_resRequested.load();
 std::atomic<float> g_resShown{g_resFrame};
@@ -795,10 +795,10 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
-        // the distance factor keeps the texel density close to Default's: High covers 1.5x the world
-        // with 1.5x maps; Very high's near pass covers 3.5x the default near band, so it asks for 3.5x
-        // maps, never drops below 3x (every Shadow maps level stays sharp) and allows 4x -- 3072 to
-        // 4096 square x 3 layers
+        // the distance factor keeps the texel density close to Default's: High's near pass is 1.5x
+        // the game's near span with 1.5x maps; Very high's near pass is 3x the near band, so 3.5x maps
+        // are slightly finer than Default's density, never fewer than 3x (every Shadow maps level stays
+        // sharp) and allow 4x -- 3072 to 4096 square x 3 layers
         const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
         const float k = very ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
         float want = g_shadowFrame * k;
