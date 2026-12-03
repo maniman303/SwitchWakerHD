@@ -28,7 +28,12 @@ second (quarter-resolution) level can be added later if the edges need more blur
 
 The existing function hook `hook_02732D3C` (`tools/recomp/hooks.txt`, implemented in
 `runtime/src/interp_fx.cpp`) is the entry point. It is the original `drawSceneOverlayPass`, so it
-sees exactly the frames where the game wants its frame blur.
+sees exactly the frames where the game wants its frame blur. **It must stay out of
+`tools/recomp/switch_skip_hooks.txt`**: the players' build (`make_sd.py` -> `recomp.py` with
+`WWHD_RECOMP_SWITCH_SKIP=1`) otherwise leaves the hook out of the recompiled code and the mod silently
+never fires - its shaders still load (`embedded shaders: ... radial blur loaded`) and nothing requests them.
+That was the 2026-12-03 report "the blur mod stopped working": `build/gen` had been re-translated from a
+skip list that still carried this address.
 
 While the mod is on and `mDoGph`'s blur flag (`0x101F4825`) is set:
 

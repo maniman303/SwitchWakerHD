@@ -47,7 +47,9 @@
 0260C74C  # resmgr_sync.cpp: ResLoadTask::calc (sead task, calc on every frame): archive loads advance once per 30 Hz s
 02610258  # resmgr_sync.cpp: ResMgr_loadFromPack: the same
 02612E64  # resmgr_sync.cpp: ResMgr_loadArchive: an archive from a loaded pack only when its heap holds it (resmgr_fit.
-02732D3C  # interp_fx.cpp: HD 3D layer overlay pass: the frame blur's per-frame share of a logic step (interp_fx.cpp)
+# 02732D3C is kept on the Switch too: `hook_02732D3C`'s `__SWITCH__` branch is the "Radial screen blur"
+# built-in mod's trigger (it posts the game's frame-blur rate to deko3d); without the hook that mod never
+# fires (its shaders load, nothing requests them). Its interp blend is off on the Switch anyway.
 # 02736C10, 027987BC and 027FB678 are kept on the Switch: they also apply the Picture tab's Shadow
 # distance (Default/High/Very high, docs/shadow-distance-plan.md), not only the 60 fps interpolation
 # blend.

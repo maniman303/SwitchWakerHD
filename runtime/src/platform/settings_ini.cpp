@@ -124,7 +124,7 @@ const MenuVariable* menu_variable(const std::string& name) {
 
 }  // namespace
 
-constexpr ModVariable kModVariables[27] = {
+constexpr ModVariable kModVariables[28] = {
     {"direct-camera", "WWHD_MOD_DIRECT_CAMERA"}, {"mouse-camera", "WWHD_MOD_MOUSE_CAMERA"},
     {"first-person", "WWHD_MOD_FIRST_PERSON"},   {"wall-climb", "WWHD_CLIMB"},
     {"quick-doors", "WWHD_MOD_QUICK_DOORS"},     {"move-speed", "WWHD_MOD_MOVE_SPEED"},
@@ -140,6 +140,7 @@ constexpr ModVariable kModVariables[27] = {
     {"game-progress", "WWHD_MOD_GAME_PROGRESS"}, {"achievements", "WWHD_MOD_ACHIEVEMENTS"},
     {"instant-text", "WWHD_MOD_INSTANT_TEXT"},   {"no-text-pauses", "WWHD_MOD_NO_TEXT_PAUSES"},
     {"fix-game-bugs", "WWHD_MOD_FIX_GAME_BUGS"}, {"classic-wind-waker", "WWHD_MOD_CLASSIC_TACT"},
+    {"radial-screen-blur", "WWHD_MOD_RADIAL_BLUR"},
 };
 
 File parse(const std::string& text) {

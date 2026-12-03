@@ -245,7 +245,7 @@
 02281564  # daNpc_Ls1_matAnm_c::calc: Aryll's eye offset drawn between the steps (interp_fx.cpp)
 023086FC  # daNpc_Zl1_matAnm_c::calc: Zelda's eye offset drawn between the steps (interp_fx.cpp)
 0251AE90  # dChain_packet_c::draw: balance-lift chains between the steps (interp_fx.cpp)
-02732D3C  # HD 3D layer overlay pass: the frame blur's per-frame share of a logic step (interp_fx.cpp)
+02732D3C  # HD 3D layer overlay pass: the frame blur's per-frame share of a logic step, and the "Radial screen blur" mod's trigger on the Switch (interp_fx.cpp; keep it out of switch_skip_hooks.txt)
 025A4204  # dPa_modelEmitterDraw: model particles placed from the blended particles, not blended again (interp.cpp)
 025E535C  # mDoExt_McaMorf::play: from a draw on a pass without logic, held (interp_fx.cpp)
 025E65FC  # mDoExt_McaMorf2::play: from a draw on a pass without logic, held (interp_fx.cpp)
