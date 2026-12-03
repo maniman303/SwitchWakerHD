@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "guest_addr.h"
 #include "../gfx/shadow_distance.h"
+#include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
 #include "../gfx/deko/frame_pacing.h"
 #include "../build_info.h"
@@ -554,6 +555,43 @@ void tab_developer() {
              "anyone on the same network can use it. Leave it off otherwise. See docs/debug-server.md.");
         if (debug_switch::running()) note("Running now on port %d.", debug_switch::port());
         if ((saved == 1) != debug_switch::running()) note("Applies at the next start.");
+    }
+    heading("Shadows (A/B test)");
+    {
+        // (docs/shadow-middle-pass-plan.md, 4 A) the middle/actor cascades' mode 2 crop side; debug server: shadowfit.
+        // Not saved: quantize is in again at the next start. Only while Shadow filtering is on (any level but 0).
+        const int cur = gfxsw::shadow_fit();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Middle and actor shadow crop side");
+        static const char* const names[] = {"Off##shfit", "Hold##shfit", "Quantize##shfit", "Tight##shfit"};
+        static const char* const tips[] = {
+            "The game's own crop side, recomputed from the camera every shadow pass (the A/B's other arm).",
+            "Diagnostic: the first side this session, never grown. When the camera's band grows, casters and\n"
+            "receivers at the map's edges fall outside it - a clip, not a setting to play with.",
+            "Holds the game's own square (the frustum slice's diagonal) for a stretch: a windowed peak on a\n"
+            "ladder. Less boil, but the map still covers the diagonal, not just what the crop needs.",
+            "Holds the slice's footprint instead of its diagonal (the square only has to contain the slice, not\n"
+            "its 3D diagonal), so the middle and actor maps get about a third more texels a unit of area. The\n"
+            "default: the fix, denser than the game's own crop.",
+        };
+        for (int m = 0; m < 4; m++) {
+            if (m) ImGui::SameLine();
+            if (radio_tip(names[m], cur == m, tips[m])) gfxsw::set_shadow_fit(m);
+        }
+        help("Only while Picture > Shadow filtering is on (any level but 0, which is its default): the hold is the\n"
+             "widened lookup's companion, and with the game's own lookup the game's own crop stays. The near pass\n"
+             "(cascade 0) is never touched. Applies from the next shadow pass. Not saved.");
+        if (gfxsw::shadow_fit() != render::kShadowFitOff && !gfxsw::shadow_fit_active())
+            note("Inactive: Picture > Shadow filtering is off.");
+    }
+    {
+        // the near cascade's texel-quantized projection (debug server: shadowquant); not saved
+        bool on;
+        if (check("Texel-quantize the near shadow cascade", gfxsw::shadow_near_quant(), &on))
+            gfxsw::set_shadow_near_quant(on);
+        help("Test: gives cascade 0 the far cascades' quantized, cropped projection, so its edges stop swimming on\n"
+             "foliage. It crops the map to the bounds' diameter and loses about a third of its texels (reads as blur),\n"
+             "so it is off by default. Applies from the next shadow pass. Not saved.");
     }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",

@@ -1511,6 +1511,14 @@ void reset_shader_memoization() {
     R.shaderEpoch++;
 }
 
+// A setting a shader's source depends on changed (dk_shaders.h): drop the draw path's memos so the next draws
+// re-key. The program hashes stay (no guest memory changed): translate() then finds or builds the variant for
+// the new key. One frame of lookups, no recompiling of what is already cached.
+void invalidate_shader_variants() {
+    g_lastVs = g_lastPs = nullptr;
+    R.shaderEpoch++;
+}
+
 Shader::~Shader() { delete dec; }
 
 // the same GLSL as the OpenGL renderer, so the same shader cache keys (docs/deko3d-plan.md, section 1)

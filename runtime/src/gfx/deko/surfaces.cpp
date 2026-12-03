@@ -32,6 +32,7 @@
 #include "gfx/renderer.h"  // render::set_shadow_map_pixels (the trace's texel size)
 #include "gfx/shadow_distance.h"
 #include "dk_draw.h"
+#include "dk_shaders.h"  // invalidate_shader_variants (the shadow mask's baked map width)
 #include "dk_surfaces.h"
 #include "dk_sync.h"
 #include "gx2/gx2.h"
@@ -796,15 +797,22 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
-        // The distance mode's factor keeps the texel density at Default's (High's near pass is 1.5x the
-        // game's with 1.5x maps; Very high's is 3.5x with 3.5x maps), and the
-        // player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x mean the same thing in every
-        // mode. The only limit is memory: 4x (4096 square x 3 layers). (Before, Very high floored the
-        // product at 3x and High capped it at 2x, so 0.5x and 2x were largely ignored.)
+        // The distance mode's factor: High's near pass is 1.5x the game's with 1.5x maps (Default's texel
+        // density); Very high's is 3.5x the game's with 4x maps, i.e. a little denser than Default's near pass
+        // (the user's ask: the near pass is the detailed one and 3.5x maps only kept Default's density). The
+        // player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x mean the same thing in every mode.
+        // The only limit is memory: 4x (4096 square x 3 layers).
         const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
-        const float k = very ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
+        const float k = very ? 4.0f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
         const float want = std::min(g_shadowFrame * k, 4.0f);
-        render::set_shadow_map_pixels(int(1024.0f * want + 0.5f));  // (Shadow filtering's texel step)
+        // (Shadow filtering's texel step.) A new width re-bakes the mask's lookup box, so the draw path's memo
+        // must drop its Shader* or the old source keeps drawing (dk_shaders.h): the map size would show only
+        // after something else re-keyed the mask - a filtering change, a state load.
+        const int pixels = int(1024.0f * want + 0.5f);
+        if (render::shadow_map_pixels() != pixels) {
+            render::set_shadow_map_pixels(pixels);
+            gfxdk::invalidate_shader_variants();
+        }
         return want;
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;

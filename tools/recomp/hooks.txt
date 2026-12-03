@@ -262,6 +262,7 @@
 @027FDF78 # environment uniforms (027FDA54): the fog copy reads the fog its own thread set last (fog_pin.cpp)
 027987BC  # updateShadowSurface: shadow cascade split distances (interpolation and the Shadow distance setting, interp_fx.cpp)
 027FB678  # uploadShadowEnvironment: shadow cascade fade ranges (interpolation and the Shadow distance setting, interp_fx.cpp)
+027C8270  # agl::shadow::configureProjection: the middle/actor shadow crop's side held (docs/shadow-middle-pass-plan.md, interp_fx.cpp)
 024EC1C8  # dAttDraw_c::draw: attention arrow (retired True 60: pass-through)
 025615B8  # dScnKy_env_light_c::settingTevStruct_plightcol_plus: candle flicker held on frames without logic (interp_fx.cpp)
 020198D8  # cM_rndF: the flicker random value inside it

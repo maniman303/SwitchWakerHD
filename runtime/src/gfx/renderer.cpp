@@ -2,6 +2,7 @@
 // registry (renderer_ext.h).
 #include "renderer.h"
 #include "renderer_ext.h"
+#include "shadow_fit.h"
 #include "../screenshot.h"
 #include "../audio_out.h"
 #include "../mods/save_folder_writes.h"
@@ -107,6 +108,25 @@ void set_shadow_near_quant(bool on) {
     if (g_shadowNearQuant.exchange(on) != on)
         LOG("[render] near cascade projection %s (from the next shadow pass)",
             on ? "texel-quantized" : "the game's");
+}
+std::atomic<int> g_shadowFit{[] {
+    const char* e = std::getenv("WWHD_SHADOW_FIT");
+    const int m = shadow_fit_from_name(e);
+    return m >= 0 ? m : int(kShadowFitQuantize);
+}()};
+int shadow_fit() { return g_shadowFit.load(std::memory_order_relaxed); }
+void set_shadow_fit(int mode) {
+    const int m = std::clamp(mode, int(kShadowFitOff), int(kShadowFitTight));
+    if (g_shadowFit.exchange(m) != m)
+        LOG("[render] shadow fit %s (%s; from the next shadow pass; only with Shadow filtering on)", shadow_fit_name(m),
+            m == kShadowFitTight      ? "the slice's footprint held on a ladder (the middle/actor maps denser)"
+             : m == kShadowFitQuantize ? "the game's own crop side held on a ladder"
+             : m == kShadowFitHold     ? "the first side held, never grown (a clip test)"
+                                       : "the game's per-frame side");
+}
+bool shadow_fit_active() {
+    return shadow_fit_enabled(g_shadowFit.load(std::memory_order_relaxed),
+                              g_shadowFiltering.load(std::memory_order_relaxed));
 }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");

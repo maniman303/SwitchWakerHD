@@ -1,6 +1,8 @@
 # Stabilising the middle-pass sun shadows (research)
 
-Status: **research, nothing implemented** (2026-12-03). The near pass is stable after the Picture tab's
+Status: **4 A and 4 B implemented** (2026-12-03); the default is `tight` (the slice's footprint held), on only
+while the Picture tab's Shadow filtering is on (any level but 0, which is its default), pending a console
+test. The near pass is stable after the Picture tab's
 **Shadow filtering** (`docs/shadow-sampling-breakdown.md` 5 B0): the map's grid does not move while walking
 (the measurement in that page's section 3: 0.0 ppm drift on cascade 0), so the widened lookup turns the
 binary coverage flip into a ramp and the thin shadows stop buzzing. The **middle pass still boils in motion**
@@ -187,21 +189,26 @@ lookup-side at the coarse texel size and section 4 D is next.
 ### A. Hold and quantise the mode-2 crop's side (recommended first)
 
 The whole change is one value: for `mode == 2 && mCropEnabled`, replace `mWorkspace.mDiameter` with a held
-value derived from the game's own value, call the original, and restore it (the workspace's diameter is also
+value derived from the frame's own side, call the original, and restore it (the workspace's diameter is also
 used for the *bounds* the cull job clips with; restoring keeps every other reader on the game's number).
+It is a companion of **Shadow filtering** and only runs while that is on (any level but 0, its default):
+with the game's own lookup the game's own crop stays, so a fresh install is exactly the game's picture. When
+the setting goes off the state is reset, so turning it back on starts from the frame's own side.
 
 ```
-need  = the game's mDiameter for this frame          // >= what the slice needs
-peak  = max(need over the last N frames)             // N ~ 45-60 frames (1.5-2 s)
+need  = tight ? min(game's mDiameter, the slice's footprint side) : the game's mDiameter
+peak  = max(need over the last N frames)             // N = 45 logic steps (1.5 s)
 held  = ladder(peak)                                 // ceil to 1/16 octave: at most +4.4 %
-if need > held: held = ladder(need)                  // never smaller than the game's own
+if need > held: held = ladder(need)                  // never smaller than what the slice needs
 ```
 
 Properties, each of which matters:
 
-- **Never smaller than the game's value**, so no caster and no receiver can be clipped or fall outside the
-  map. The only cost is density: at most one ladder step (a few percent) coarser, and only while a peak is
-  being held. Never widen on purpose - the removed split hold's lesson (breakdown 5 A 1).
+- **Never smaller than what the slice needs for the frame**, so no caster and no receiver can be clipped or
+  fall outside the map. With `quantize` that is the game's own side (density unchanged); with `tight` it is
+  the slice's footprint (denser, section B). The only cost is at most one ladder step (a few percent)
+  coarser, and only while a peak is being held. Never widen on purpose - the removed split hold's lesson
+  (breakdown 5 A 1).
 - **The peak, not the instantaneous value**, because the band wobbles (section 2). A plain ladder would
   resize on every step crossing, and a plain hold of the instantaneous value would grow every frame while
   the band climbs; the peak absorbs the wobble and decays after the window.
@@ -213,53 +220,99 @@ Properties, each of which matters:
   mask. Only the map's texel size changes. That is the difference from the removed split hold, which moved
   everything and widened the layout.
 
-Implementation:
+Implementation (**in the tree**, 2026-12-03):
 
-- `tools/recomp/hooks.txt`: add `027C8270` (with a comment: the mode-2 shadow crop's size), and make sure it
-  is **not** in `switch_skip_hooks.txt` - this is a fix on the Switch build too. It is already listed in
-  `hot_functions.txt`. A hooked call a handful of times per frame (two surfaces x three cascades, plus the
-  cull job's own pass) is noise.
-- `runtime/src/gfx/shadow_fit.h` (new): the pure part - a `ShadowFitHold` struct and
-  `shadow_fit_hold(state, need, deltaFrames, ...)` returning the value to write, plus the ladder helper and
-  the setting names (`WWHD_SHADOW_FIT=off|hold|quantize`, `raw shadowfit`). Unit tests in
-  `runtime/tools/shadow_fit_test.cpp` + CMakeLists, as `shadow_distance.h` / `shadow_distance_test.cpp` do
-  (`ctest -R shadow_fit`): never below `need`, ladder membership, hysteresis (no change inside the step),
-  decay after the window, the fast jump, the degenerate/non-finite cases.
-- `runtime/src/interp_fx.cpp`: `hook_027C8270` next to the other shadow hooks, with the state keyed by the
-  `ShadowContext` pointer (six entries) under a lock - the paint and the cull job (`027C93A8`) both drive
-  `configureProjection`, and they must see the same held value (the repo's `g_split_lock` pattern).
-- `runtime/src/gfx/renderer.{h,cpp}`, `gfx/deko/backend.cpp`, `gfx/switch_renderer.h`: the lever, default
-  `quantize` once verified (a fix, not a diagnostic), `off` kept for A/B and for a bug report.
-- Dev tab row (hidden until "Show developer options") and `raw shadowfit off|hold|quantize`; the log
-  `[shadow-fit] cascade 1: side 3499.0 -> 3584.0 (3.42 -> 3.50 units/texel, held 45 frames)` once per change.
-- Docs: a status line in this file, the two cross-links, and the density footnote (section 2) in
-  `shadow-distance-plan.md` section 3.
+- `tools/recomp/hooks.txt`: `027C8270` added (the mode-2 shadow crop's size), not in
+  `switch_skip_hooks.txt` - this is a fix on the Switch build too. It was already in `hot_functions.txt`.
+  A hooked call a handful of times per frame (two surfaces x three cascades, plus the cull job's own pass) is
+  noise.
+- `runtime/src/gfx/shadow_fit.h` (new): the pure part - `ShadowFitState` / `ShadowFitParams` /
+  `shadow_fit_apply(state, need, logicStep, mode, params)`, `shadow_fit_ladder` and
+  `shadow_fit_tight_side(corners, transform, projection, margin)`, the four values
+  (`off` / `hold` / `quantize` / `tight`) and their names. The shipped parameters: **45 logic steps** (1.5 s)
+  window, **16 steps a doubling** (at most +4.4 %), shrink only once the peak's ladder is **2 steps**
+  (8.3 %) below the held side. Tests in `runtime/tools/shadow_fit_test.cpp` + CMakeLists
+  (`ctest -R shadow_fit`): never below the need (over a random walk of the band), ladder membership and
+  monotonicity, the wobble inside a step, growth past the held side at once, the shrink only past the
+  deadband, a big jump, a step going backwards, `windowSteps 0`, the tight side's geometry (a frustum slab,
+  a rotated/scaled projection, the diagonal above the footprint, degenerate inputs), the gate, and the names.
+- `runtime/src/interp_fx.cpp`: `hook_027C8270` next to the other shadow hooks. It acts only when
+  `mode == 2 && mCropEnabled` (cascade 0 is mode 1, so the near pass is never touched), writes the held side
+  into `ShadowContext+0x10C` for the call and **puts the game's own value back after it**, and keeps one
+  state per `ShadowContext` (TV and GamePad, three cascades each) under a lock - the paint and the cull job
+  (`027C93A8`) both drive `configureProjection` and must cull to the same crop. For `tight` it first computes
+  the slice's footprint side from the workspace's eight corners, the light's transform and projection
+  (`shadow_fit_tight_side`, margin 1.06 for the mask's dither and normal offset) and holds that. The game's
+  crop is centred on the *clipped* slice's bounds (the casters' part), so the side is taken from the
+  *unclipped* footprint: a square of 0.53 x that extent around any centre inside the footprint still covers
+  it (the margin argument in the header). `f_027C8270_orig` is declared **weak**: a `build/gen` translated
+  before the hook links (the runtime is inert), and `hook_02736C10` says so once in the log when the fit is on.
+- `runtime/src/gfx/renderer.{h,cpp}`, `gfx/deko/backend.cpp`, `gfx/switch_renderer.h`: the lever,
+  **default `tight`**, plus `shadow_fit_active()` - it only runs while the Picture tab's **Shadow
+  filtering** is on (any level but 0, its default), so the shipped coupling is "filtering on, hold on";
+  `off` is kept for an A/B and for a bug report; `WWHD_SHADOW_FIT=off|hold|quantize|tight` at start.
+- `runtime/src/platform/debug_switch.cpp`: `raw shadowfit [off|hold|quantize|tight]` (live, not saved, and
+  it says `inactive: Shadow filtering is off` when the gate closes), and the log
+  `[shadow-fit] <context> crop side A -> B (game ..., band far ..., +x.x%)` once per change.
+- `runtime/src/platform/overlay_switch.cpp`: the Dev tab's **Shadows (A/B test)** rows - *Middle and actor
+  shadow crop side* (Off / Hold / Quantize / Tight) and *Texel-quantize the near shadow cascade* (the existing
+  `shadowquant` lever) - so the A/B can be flipped in the game menu on the console and in Eden, where the
+  debug server's `raw` commands are not available. English, behind "Show developer options", not saved.
+- `runtime/src/gfx/deko/surfaces.cpp`: **Very high's map factor 3.5 -> 4.0** (the cap), so its near pass is
+  0.83 units/texel against Default's 0.95 (14 % denser; 3.5x maps only kept Default's density). The formula
+  stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
+- `gfx/deko/{shaders_dk.cpp,dk_shaders.h,backend.cpp,surfaces.cpp}`: `invalidate_shader_variants()`. The
+  mask's translated source bakes the filtering level **and the shadow map's width** into its key
+  (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 7), but the draw path holds `Shader*` by
+  programs and register state (the memo, the recent combinations, the combos) - so a new **Shadow maps** size
+  or Shadow distance factor kept drawing the variant built for the old width until something else re-keyed the
+  draws. Found on the console: a bigger map changed the middle pass only after toggling Shadow filtering
+  off/on (which happened to re-key it). Both setters now advance `R.shaderEpoch` when the value really
+  changes (the next draws re-key; the program hashes stay, so it is one frame of lookups). Deko only: the
+  Vulkan build has the same pattern and no such invalidation yet.
+- Docs: this page, the `debug-server.md` row, and the density footnote (section 2) in
+  `shadow-distance-plan.md` section 3. No player-facing row: it ships on, like `WWHD_SHADOW_STABLE`.
+
+What the first console pass must check: the middle pass's boil in motion (the point), that the near pass is
+unchanged (mode 1, so it should be pixel-identical with `off`), the `[shadow-fit]` lines are rare (not one per
+frame), the map's edges (no clipped casters), standing still (the held side cannot change while the band is
+still, so the picture must be identical to `off` up to the first ladder rounding), that **Shadow filtering
+off means the game's own crop** (no `[shadow-fit]` line, the Dev tab says `Inactive`), and that **changing
+Shadow maps (0.5x / 1x / 2x) and Shadow distance now changes the picture at once**, without touching Shadow
+filtering (the variant invalidation above).
+
+Not in yet: section 3 a's once-a-second band log (the side's own `[shadow-fit]` line is the first
+measurement).
 
 Risk that remains: a held size that is *bigger* than needed is always safe for coverage but costs density;
-keep the ladder fine (1/16 octave is ~4%) so the picture does not step visibly. Watch the map's edges for
-evidence that a caster which used to be inside is now outside - there should be none.
+keep the ladder fine (1/16 octave is ~4%) so the picture does not step visibly. The tight side relies on the
+mask never reading more than ~3 % of the crop outside its edge (its dither and normal offset); watch the
+screen's edges for a lit or dark line.
 
-### B. Tighten the square to the slice's light-space footprint (density, same hook)
+### B. Tighten the square to the slice's light-space footprint (**in the tree**, the default)
 
-Mode 2's square is the far plane's diagonal; the slice's actual footprint on the light's axes is smaller, and
-the port's own note says the square loses about a third of the texels. The same hook can compute the tight
-side without touching the crop code:
+Mode 2's square is sized from the slice's *diagonal* (the farthest corner pair), while the crop only has to
+contain the slice's footprint on the light's two axes. The same hook takes the eight corners at `ctx+0xAC`
+(the workspace's `mCorners`, world space), maps each through the light's transform (`ctx+0x134`) and
+projection (`ctx+0x164`) - the composition `aglShadowProjectWorkspace` (`0x027D9FD4`,
+`growProjectedGeometryBounds`) uses - and takes `max(extentX, extentY) * 1.06`, then holds it exactly as A
+does (`WWHD_SHADOW_FIT=tight`, the default; `quantize` keeps the game's diagonal side for an A/B).
 
-1. take the eight corners at `ctx+0xAC` (the workspace's `mCorners`, world space),
-2. map each with the light's transform (`ctx+0x134`) and projection (`ctx+0x164`) - the same composition
-   `aglShadowProjectWorkspace` (`0x027D9FD4`) does - and take the extents of the projected x/y,
-3. `side = max(extentX, extentY) * 1.05` (a margin for the mask's dither and its 20-unit normal offset, which
-   read slightly outside the crop at the screen's edges), then quantise as in A.
-
-The gain is where the port wanted it when it tried mode 2 on cascade 0: the same texels over a smaller square,
-i.e. ~1/3 more texels for the middle pass at no GPU cost. Keep it behind its own value
-(`WWHD_SHADOW_FIT=tight` / A then B) and check the screen edges for a lit or dark line: the crop's edge is
-where the mask's dither can step out of [-1,1].
-
-The crop is still square, so the rectangle-vs-square loss remains (up to 2x area for a wide slice). Making the
-crop a rectangle needs the port to rewrite `mCroppedProjection`'s rows 0/1 *and* the `mSecondProjection`
-composed after it (inside `collectProjectedBounds`), so the draw and the lookup stay consistent; it is doable
-but it is the fragile version of B. Not the first step.
+- **Why the margin:** the mask's two compares are dithered by about 1 % of the map (≈10 texels of a 1024
+  map, more of a smaller one) and the lookup is moved up to 20 units along the surface normal, so receivers at
+  the slice's edge read slightly outside the footprint. 3 % a side covers both.
+- **Why it is safe:** the game centres its square on the bounds of the *clipped* workspace (the part of the
+  slice that has casters), while this side comes from the *unclipped* footprint; a square of this side
+  centred anywhere inside the footprint covers the whole footprint (side/2 = 0.53 × the extent), so the
+  centre the game picks is always inside. Casters that can cast into the view keep their light-space x/y
+  under the light's orthographic projection, so a tighter square cannot cut their shadows off.
+- **The gain:** about a third more texels a unit of area for the middle and actor maps at no GPU cost, and
+  finer texels also mean less shimmer to start with (the port's own note on `shadow_near_quant`: the square
+  "throws away ~a third of the texels").
+- Not done: a *rectangle* crop (the square still loses the footprint's aspect, up to 2x area for a wide
+  slice). That needs the port to rewrite `mCroppedProjection`'s rows 0/1 *and* the `mSecondProjection`
+  composed after it (inside `collectProjectedBounds`), so the draw and the lookup stay consistent; doable,
+  but the fragile version of B.
 
 ### C. Give cascades 1/2 the mode-1 crop plus our own snap (not recommended)
 
@@ -317,20 +370,26 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
 ## 6. Checks and how to ship
 
 - **Eden first** (`docs/eden-automation.md`): Outset's beach and Windfall, a thin tree or grass shadow at the
-  middle distance, walking toward it and past it, with `WWHD_SHADOW_FIT=off` and `=quantize` in one build;
-  the `[shadow-fit]` log lines and a capture per leg. A second axis: Shadow maps 2x (if the boil halves, it
-  is texel size, which A+B address; if it does not move at all, reread section 2).
-- **Console**: the same walk with `raw shadowfit off|quantize` and `raw shadowdistance default|veryhigh`, plus
-  the GamePad's surface (it has its own contexts), the near/middle seam, and the screen's edges (B's margin).
-  Standing still must be pixel-identical between `off` and `quantize` up to the ladder - if it is not, the
-  state is leaking across surfaces or frames.
+  middle distance, walking toward it and past it, with the Dev tab's rows: Picture > Shadow filtering on,
+  then *Middle and actor shadow crop side* `Off` / `Quantize` / `Tight` (with Shadow filtering off the hold is
+  inert by design, so the A/B needs the setting on); the `[shadow-fit]` log lines and a capture per leg. A
+  second axis: *Texel-quantize the near shadow cascade* (the near pass's crop A/B), Shadow maps 2x and
+  `Shadow distance Very high` (its near pass should now be 14 % denser than Default's, 0.83 against 0.95
+  units/texel).
+- **Console**: the same walk from the Dev tab (the debug server's `raw shadowfilter` / `raw shadowfit` /
+  `raw shadowdistance` set the same things there) with the GamePad's surface (it has its own contexts), the
+  near/middle seam, the screen's edges (the tight side's margin), and the middle pass's detail against
+  `Quantize` (the tight side's gain). Standing still must be pixel-identical between `Off` and `Tight` up to
+  the ladder - if it is not, the state is leaking across surfaces or frames. With Shadow filtering off there
+  must be no `[shadow-fit]` line at all and the Dev tab must say `Inactive`.
 - **Perf**: A is a few floats per cascade per frame (no GPU change); B reduces the map's area, so no cost;
   D is the only GPU item. No `perf_test.py` run is needed for A/B alone; a full `compare-to main` is for a
   checkpoint that includes D.
-- **Player defaults**: A/B are fixes, so they ship on with `WWHD_SHADOW_FIT=off` as the escape hatch (the
-  `WWHD_SHADOW_STABLE` precedent); no new menu row unless the ladder's look turns out visible, in which case
-  it becomes a Dev-tab test lever first. The fresh-install defaults stay as they are (this page adds no
-  player-facing setting).
+- **Player defaults**: A/B are fixes, so they ship on (behind the player's own Shadow filtering setting) with
+  `WWHD_SHADOW_FIT=off` as the escape hatch (the `WWHD_SHADOW_STABLE` precedent); no new menu row unless the
+  ladder's look turns out visible, in which case it becomes a Dev-tab test lever first. The fresh-install
+  defaults stay as they are (this page adds no player-facing setting; Shadow filtering defaults to off, so a
+  fresh install runs the game's own crop).
 
 ## 7. Open questions
 

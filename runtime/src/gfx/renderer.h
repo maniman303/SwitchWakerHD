@@ -205,6 +205,22 @@ void set_shadow_distance(int mode);
 // cascade's texels (reads as blur). Live for an A/B; WWHD_SHADOW_NEAR_QUANT=1 at start.
 bool shadow_near_quant();
 void set_shadow_near_quant(bool on);
+// The middle/actor cascades' (mode 2) cropped projection side: the game sizes their square crop from the
+// camera frustum slice's far-plane diagonal every shadow pass, so the map is re-rasterised on a new grid
+// every frame the camera moves - the middle pass's boil in motion (docs/shadow-middle-pass-plan.md).
+// tight (the default) holds the *slice's footprint* side instead of its diagonal (about a third more texels
+// for the middle/actor maps), quantize holds the game's own diagonal side; both a windowed peak on a coarse
+// ladder, never below what the slice needs. hold is the diagnostic that latches the first side and never
+// grows it (a grown band clips); off is the game's own per-frame value for an A/B. The near pass (cascade 0,
+// mode 1) is never touched.
+// It only runs while the Picture tab's Shadow filtering is on (any level but 0, the setting's default): the
+// hold is the companion of the widened lookup, and with the game's own lookup the game's own crop stays, so
+// a fresh install's picture is exactly the game's.
+// gfx/shadow_fit.h; live; WWHD_SHADOW_FIT=off|hold|quantize|tight at start.
+int shadow_fit();
+void set_shadow_fit(int mode);
+// Whether the hold is really running: the mode above is not off and Shadow filtering is not off.
+bool shadow_fit_active();
 // The sun shadow map array's width in texels (1024 times the Shadow maps and distance factors): the
 // cascade projection's texel grid, and what Shadow filtering turns into a texel step (gfx/area_sample.h).
 int shadow_map_pixels();

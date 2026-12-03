@@ -18,6 +18,7 @@
 
 #include "../build_info.h"
 #include "../gfx/shadow_distance.h"
+#include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
 #include "../gfx/deko/frame_pacing.h"
 #include "../game_clock.h"
@@ -414,6 +415,21 @@ debugsrv::Reply shadowfilter(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_filtering(atoi(a[0].c_str()));
     return debugsrv::ok(std::string("shadowfilter ") + std::to_string(gfxsw::shadow_filtering()));
 }
+// "shadowfit [off|hold|quantize|tight]": the middle/actor shadow crop's side (live, not saved; docs/shadow-middle-pass-plan.md).
+// off is the game's per-frame side, hold the clip test (the first side, never grown), quantize the game's own
+// side held, tight the slice's footprint held (the default, denser). It only runs while Shadow filtering is
+// on (any level but 0), and says so.
+debugsrv::Reply shadowfit(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        const int mode = render::shadow_fit_from_name(a[0].c_str());
+        if (mode >= 0) gfxsw::set_shadow_fit(mode);
+    }
+    const bool active = gfxsw::shadow_fit_active();
+    return debugsrv::ok(std::string("shadowfit ") + render::shadow_fit_name(gfxsw::shadow_fit()) +
+                        (active ? " (active)" : gfxsw::shadow_fit() == render::kShadowFitOff
+                                                    ? " (off)"
+                                                    : " (inactive: Shadow filtering is off)"));
+}
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
     return debugsrv::ok("aniso " + std::to_string(gfxsw::aniso_level()));
@@ -544,6 +560,7 @@ void start() {
     debugsrv::add_command("shadowdistance", "shadowdistance [default|high|veryhigh]   (test) the shadow cascades' distance", shadowdistance);
     debugsrv::add_command("shadowquant", "shadowquant [0|1]      (test) texel-quantize the near shadow cascade's projection", shadowquant);
     debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
+    debugsrv::add_command("shadowfit", "shadowfit [off|hold|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

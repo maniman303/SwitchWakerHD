@@ -18,10 +18,10 @@ findings, everything tried and the remaining possibilities are in
 
 | Setting | Choices | What the player gets |
 |---|---|---|
-| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850). High renders the maps 1.5x larger, Very high 3.5x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
+| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850). High renders the maps 1.5x larger, Very high 4x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
 
 It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which **multiplies** the
-mode's own factor (Default 1x, High 1.5x, Very high 3.5x) in every mode; the only limit is memory, 4x.
+mode's own factor (Default 1x, High 1.5x, Very high 4x) in every mode; the only limit is memory, 4x.
 
 ## 2. How the game's sun shadows work
 
@@ -58,7 +58,7 @@ the same middle/actor lengths, shifted out by the extra two and a half spans (th
 |---|---:|---:|---:|---:|---:|
 | Default | 30 | 1000 | 3425 | 14000 | 1024 |
 | High | 30 | 1485 | 3910 | 14485 | 1536 (1.5x) |
-| Very high | 30 | 3425 | 5850 | 16425 | 3584 (3.5x; 3x..4x) |
+| Very high | 30 | 3425 | 5850 | 16425 | 4096 (4x) |
 
 Density with the mode's own map (world units per texel):
 
@@ -66,7 +66,7 @@ Density with the mode's own map (world units per texel):
 |---|---:|---:|---:|
 | Default | 0.95 | 2.4 | 10.3 |
 | High | 0.95 | 1.58 | 6.9 |
-| Very high | 0.95 | 0.68 | 2.95 |
+| Very high | 0.83 | 0.59 | 2.58 |
 
 Pass lengths in world units (the default 30 / 1000 / 3425 / 14000 camera):
 
@@ -78,9 +78,10 @@ Pass lengths in world units (the default 30 / 1000 / 3425 / 14000 camera):
 
 So High's near pass stays Default's 0.95 units/texel (1455/1536), its middle pass keeps the game's
 2425-unit length at 1.58 (Default's middle is 2.4), and its actor pass 10575 at 6.9; the middle/far
-seam is at 3910. Very high's near pass is 3.5x Default's near pass at 3395/3584 = 0.95 units/texel,
-i.e. exactly Default's density (the 3.5x map factor over a 3.5x pass), its middle pass keeps 2425
-at 0.68, and its actor pass 10575 at 2.95; the middle/far seam is at 5850. The fade bands **keep the
+seam is at 3910. Very high's near pass is 3.5x Default's near pass at 3395/4096 = 0.83 units/texel,
+i.e. 14% denser than Default's (the 4x map factor over a 3.5x pass: 3.5x maps would only have kept
+Default's density, the user's ask was the near pass denser), its middle pass keeps 2425 at 0.59, and its
+actor pass 10575 at 2.58; the middle/far seam is at 5850. The fade bands **keep the
 game's own widths** (200 and 970 units at a normal camera) and only move to the new positions: scaling
 them with the pass made the near transition ~1050 units wide, which the first Eden run showed as a
 blurred shadow that no shadow-map size fixed.
@@ -93,10 +94,10 @@ texels are therefore several times these figures in world units, and the square 
 texels against a tight crop (the note on `render::shadow_near_quant()`).
 
 The cost is the maps: three 3072x3072 D16 layers are ~57 MB at Shadow maps Original (4096x4096 x3,
-~100 MB, at Shadow maps High, which Very high allows: the 3.5x factor with a 4x cap, so raising the
-Shadow maps setting actually sharpens it). The near and actor passes draw ~12x Default's shadow
-pixels at 3.5x; the middle pass covers its 2425-unit band. The near cascade culls a ~2900-unit
-radius, i.e. many more world casters than Default's 970, at 0.95 units/texel at 3.5x maps. The
+~100 MB, the most the 4x cap allows; Very high asks 4x, so at Shadow maps Original-1x it is the full
+4096). The near and actor passes draw ~16x Default's shadow pixels at 4x; the middle pass covers its
+2425-unit band. The near cascade culls a ~2900-unit
+radius, i.e. many more world casters than Default's 970, at 0.83 units/texel at 4x maps. The
 `[dk] shadow map` line shows the size actually allocated; if the image pool refuses it, the maps stay at
 the smaller size and only the distance changes.
 
@@ -111,9 +112,9 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   high removed it entirely and put its distance into the near pass, which is the detailed one. A wide
   near pass is exactly a density trade: 5092 units at 3x maps is 1.66 units/texel, against Default's
   near pass at 0.95 over 970 units.
-- **Raising the map scale** gains density without losing range: 4x maps (4096x4096 x 3 layers) would give
-  the current 3x middle band 1.78 units/texel, but that is ~100 MB of depth memory and 4x the pixels of
-  the already-heavy 3x mode.
+- **Raising the map scale** gains density without losing range: 4x maps (4096x4096 x 3 layers) are where
+  Very high sits (its near pass 0.83 units/texel), at ~100 MB of depth memory; beyond that is 8x
+  (8192 square, ~400 MB) and more GPU time than the Switch's shadow passes can pay.
 - **A fourth cascade** would let near, middle and far each keep a band *and* gain density. The engine's
   data is fixed at three: `hdShadowEnvironmentParameters_l::mMatrices[3]`, `mDistances[4]`, and the
   three-slice array (`is_shadow_map()` accepts `slices <= 3`), so that is not a setting.
@@ -135,8 +136,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   fade transform before `uploadShadowEnvironment` and **keeps** the transformed fades in the environment
   object, because the main scene and the materials upload the same object again after the shadow pass.
 - `runtime/src/gfx/deko/surfaces.cpp` — High renders the shadow map array at 1.5x the player's Shadow
-  maps scale; Very high asks 3.5x with a 3x floor and its own 4x cap (High keeps the 2x cap); the mode
-  is latched with the shadow scale and bumps the surface epoch when it changes. The log line is
+  maps scale; Very high asks 4x (the cap), so at Shadow maps 1x its near pass is 14% denser than Default's;
+  the mode is latched with the shadow scale and bumps the surface epoch when it changes. The log line is
   `[dk] shadow map ...: 1.00 -> 1.50 (1536x1536 image)`.
 - `runtime/src/platform/{settings_switch.h,settings_switch.cpp}` — `switchShadowDistance`, applied at
   start; absent/invalid (including an old `"low"`) is Default.
@@ -173,7 +174,7 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   shadows lose casters or change shape.
 - Watch for: casters at the new far edges (the cull job must see the same splits), no band at the old
   middle, and shadow acne on slopes. The maps keep the density, but D16 depth precision over the wider
-  near range and the 3.5x map's memory/GPU cost are the things to look at.
+  near range and the 4x map's memory/GPU cost are the things to look at.
 - **The animated-caster shimmer** was the thin animated shadows in **both** the near and the middle
   cascade (section 7): the cascade grid was only one of two candidates, the other being the mask chain's
   resolution of a one-texel shadow. It is the mask, and the Picture tab's **Shadow filtering** fixes it

@@ -49,6 +49,7 @@
 #include "interp_slots.h"
 #include "interp_trail.h"
 #include "gfx/renderer.h"
+#include "gfx/shadow_fit.h"
 #include "mods/mods.h"
 #include "runtime.h"
 #ifdef WWHD_DECOMP_FAST
@@ -3524,9 +3525,93 @@ bool split_blend(SplitRec& r, const std::vector<float>& cur, std::vector<float>&
 namespace interp_fx {
 bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 }
+
+// The middle and actor cascades' crop side (docs/shadow-middle-pass-plan.md, 4 A). agl::shadow::configureProjection
+// (027C8270) mode 2 sizes their square crop from ShadowContext::mWorkspace.mDiameter, the camera frustum
+// slice's far-plane diagonal, which aglShadowPopulateWorkspace (027D85E8) recomputes every shadow pass from
+// the band the camera gave: while the camera moves the map is re-rasterised on a new grid every frame, and a
+// thin caster's coverage flips (the middle pass's boil in motion). The side is held across frames instead - a
+// windowed peak on a coarse ladder, never below the game's own value for the frame (gfx/shadow_fit.h).
+// Only mode 2 with the crop is touched: cascade 0 (the near pass) uses mode 1, which has no square and whose
+// origin and scale the port measured static, so the near pass is not affected. The game's own value is put
+// back after the call, so every other reader of the workspace keeps it. The state is per ShadowContext (TV
+// and GamePad, three cascades each); the cull job (027C93A8) drives the same contexts, so it shares the held
+// side instead of culling to another crop.
+//
+// The hold is a companion of the Picture tab's Shadow filtering and only runs while that is on (any level
+// but 0, which is the setting's default): with the game's own lookup the game's own crop stays, so a fresh
+// install's picture is exactly the game's. Off resets the state, so switching the filtering back on starts
+// from the frame's own side.
+extern "C" void __attribute__((weak)) f_027C8270_orig(Cpu*);  // weak: a gen translated without the hook links too
+namespace {
+constexpr uint32_t kShadowCtxDiameter = 0x10C;     // ShadowContext::mWorkspace.mDiameter
+constexpr uint32_t kShadowCtxCrop = 0x5A0;         // ShadowContext::mCropEnabled
+constexpr uint32_t kShadowCtxMaxDepth = 0x130;     // ShadowContext::mMaximumDepth (the band's far edge)
+constexpr uint32_t kShadowCtxCorners = 0xAC;       // ShadowContext::mWorkspace.mCorners (8 x float3, world)
+constexpr uint32_t kShadowCtxTransform = 0x134;    // ShadowContext::mTransform (the light's 3x4 affine)
+constexpr uint32_t kShadowCtxProjection = 0x164;   // ShadowContext::mProjection (4x4, with the divide)
+constexpr float kShadowTightMargin = 1.06f;        // 3 % a side: the mask's dither and normal offset
+std::mutex g_fit_lock;
+std::unordered_map<uint32_t, render::ShadowFitState> g_fit_state;  // ShadowContext -> its held side
+
+// The slice's footprint square (shadow_fit.h), or `game` when it cannot be computed.
+float tight_side(uint32_t ctx, float game) {
+    float corners[8][3], transform[12], projection[16];
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 3; j++) corners[i][j] = (float)ldf32(ctx + kShadowCtxCorners + uint32_t(i * 12 + j * 4));
+    for (int i = 0; i < 12; i++) transform[i] = (float)ldf32(ctx + kShadowCtxTransform + uint32_t(i * 4));
+    for (int i = 0; i < 16; i++) projection[i] = (float)ldf32(ctx + kShadowCtxProjection + uint32_t(i * 4));
+    const float tight = render::shadow_fit_tight_side(corners, transform, projection, kShadowTightMargin);
+    return tight > 0.0f && tight < game ? tight : game;  // never wider than the game's own square
+}
+}  // namespace
+extern "C" void hook_027C8270(Cpu* c) {
+    const uint32_t ctx = c->r[3], mode = c->r[5];
+    if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
+        if (f_027C8270_orig) f_027C8270_orig(c);
+        return;
+    }
+    // The effective mode: off unless Shadow filtering is on. Passing off to the state resets it, so the
+    // hold restarts from the frame's own side when the picture setting comes back.
+    const int fit = render::shadow_fit_active() ? render::shadow_fit() : int(render::kShadowFitOff);
+    const float game = (float)ldf32(ctx + kShadowCtxDiameter);  // the game's square side this frame
+    const float need = fit == render::kShadowFitTight ? tight_side(ctx, game) : game;
+    float use = need;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(g_fit_lock);
+        if (g_fit_state.size() > 16) g_fit_state.clear();
+        render::ShadowFitState& state = g_fit_state[ctx];
+        const float before = state.held;
+        use = render::shadow_fit_apply(state, need, interp::logic_steps(), fit);
+        changed = state.held != before;
+    }
+    if (fit == render::kShadowFitOff) {  // the game's own crop: nothing written, the state reset above
+        f_027C8270_orig(c);
+        return;
+    }
+    if (!(use >= need) || !std::isfinite(use)) use = need;  // never below what the slice needs
+    stf32(ctx + kShadowCtxDiameter, use);
+    f_027C8270_orig(c);
+    stf32(ctx + kShadowCtxDiameter, game);
+    if (changed)
+        LOG("[shadow-fit] %08X crop side %.1f -> %.1f (game %.1f, band far %.1f, %+.1f%%)", ctx, double(need),
+            double(use), double(game), double((float)ldf32(ctx + kShadowCtxMaxDepth)),
+            100.0 * (double(use) / double(need) - 1.0));
+}
+
 extern "C" void f_02736C10_orig(Cpu*);
 extern "C" void hook_02736C10(Cpu* c) {
     stabilize_far_cascades();
+    // A build/gen translated before this hook was listed has no 027C8270 original: the fit hold cannot run.
+    // Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt; make_sd.py
+    // translates with it).
+    if (!f_027C8270_orig && render::shadow_fit_active()) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true))
+            LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "
+                "the middle/actor crop side is not held; rebuild with make_sd.py");
+    }
     const bool saved_in = g_in_shadow_pass;
     const int saved_distance = g_shadow_distance;
     g_in_shadow_pass = true;

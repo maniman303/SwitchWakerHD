@@ -1978,8 +1978,16 @@ int shadow_distance() { return render::shadow_distance(); }
 void set_shadow_distance(int mode) { render::set_shadow_distance(mode); }
 bool shadow_near_quant() { return render::shadow_near_quant(); }
 int shadow_filtering() { return render::shadow_filtering(); }
-void set_shadow_filtering(int level) { render::set_shadow_filtering(level); }
+void set_shadow_filtering(int level) {
+    const int was = render::shadow_filtering();
+    render::set_shadow_filtering(level);  // logs the change
+    // the mask's source changes with the level: the draw path's memo holds the old variant otherwise (dk_shaders.h)
+    if (render::shadow_filtering() != was) gfxdk::invalidate_shader_variants();
+}
 void set_shadow_near_quant(bool on) { render::set_shadow_near_quant(on); }
+int shadow_fit() { return render::shadow_fit(); }
+void set_shadow_fit(int mode) { render::set_shadow_fit(mode); }
+bool shadow_fit_active() { return render::shadow_fit_active(); }
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

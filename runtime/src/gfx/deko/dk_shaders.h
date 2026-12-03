@@ -134,6 +134,13 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
 void shader_wanted(Shader* sh);
 // save state loaded / guest programs replaced: forget the memos (R.shaderEpoch++); compiled shaders stay
 void reset_shader_memoization();
+// A renderer setting that a shader's translated source depends on changed (the sun shadow mask's lookup box:
+// the Shadow filtering level, and the shadow map's width baked into its texel step, gfx/area_sample.h). The
+// draw path holds Shader* by programs and register state (memo, recent combinations, combos), not by those
+// settings, so they must be dropped for translate() to key the variant that matches - else a new map width
+// (Shadow maps, Shadow distance) or filtering level keeps drawing the source built for the old one until
+// something else re-keys the draws. Keeps the program hashes: no guest memory changed.
+void invalidate_shader_variants();
 // the shader decompiler's output: the OpenGL mode (g_renderer, decompiler_glue.cpp), set by render::ext
 // (backend.cpp register_deko3d)
 void select_decompiler();

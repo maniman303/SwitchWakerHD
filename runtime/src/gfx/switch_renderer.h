@@ -30,6 +30,11 @@ void set_shadow_near_quant(bool on);
 // shadow filtering (the Picture tab, 0..4; a different mask shader per value)
 int shadow_filtering();
 void set_shadow_filtering(int level);
+// the mode-2 shadow crop's side (the middle/actor cascades; gfx/shadow_fit.h, off/hold/quantize/tight;
+// only while Shadow filtering is on)
+int shadow_fit();
+void set_shadow_fit(int mode);
+bool shadow_fit_active();
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x
