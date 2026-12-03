@@ -35,6 +35,9 @@ void set_shadow_filtering(int level);
 int shadow_fit();
 void set_shadow_fit(int mode);
 bool shadow_fit_active();
+// Low's merged cascade crop: the slice's footprint (held; default) or the game's square (the A/B)
+bool shadow_low_tight();
+void set_shadow_low_tight(bool on);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

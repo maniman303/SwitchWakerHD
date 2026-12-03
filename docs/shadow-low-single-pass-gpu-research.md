@@ -1,6 +1,7 @@
 # Making the single-pass **Low** cheaper without losing its sharpness (research)
 
-Status: **research, no implementation** (2026-12-03). Question: the current **Shadow distance > Low**
+Status: **A implemented** (2026-12-03, `gfx/deko/surfaces.cpp`); B-E are research, no implementation.
+Question: the current **Shadow distance > Low**
 keeps one uniform world pass at 4x maps (section 1); can its **GPU cost** come down while the near
 shadows stay as sharp and the picture stays uniform (no near/middle seam, no pop-in)? This page builds
 the cost model, evaluates the techniques with their maths, and ranks them. It is not a plan for a
@@ -87,23 +88,37 @@ What to measure before choosing (the page's acceptance data):
 
 The order below is the order of the **risk/return** this page recommends, not the order of ambition.
 
-### A. Do not clear the layer nobody samples
+- **A. Do not clear the layer nobody samples** — **implemented** (2026-12-03).
 
 Today cascade 0's layer is still bound and cleared (`configureCascadeMapLayer`/the depth target's
 clear), then its draws are skipped; at 4096 that is one third of the clear bandwidth (~33 MB a frame)
 for a layer only pixels closer than the 30-unit near split could select - and the near fade is already
 zero there.
 
-- **Change**: skip the layer's clear (and its viewport/scissor setup) for cascade 0 in Low. The renderer
-  already knows the mode; the `hook_02737D54` pass-through/`note` can record the layer or the cascade
-  map's layer index can be skipped in `renderLayers`' loop.
+- **Implemented**: `gfx/deko/surfaces.cpp` `clear_depth_stencil` drops slice 0 from the clear when the
+  surface is a shadow map (`is_shadow_map`), the clear starts at slice 0 and the frame's shadow distance
+  is **Low** (`g_shadowDistanceFrame`). Other distances are untouched. The layer is **cleared once**
+  after a mode or scale change (so it is not garbage: the clear value 1.0 reads as lit, which is also
+  what the near fade gives there), and then skipped every frame. The state is per shadow map
+  (`s->addr`), so the TV/GamePad surfaces are independent. One log line:
+  `[shadow-layer] Low: cascade 0's map layer is not cleared (NxN, unread)`, plus the first three
+  `[shadow-layer] shadow map clear: first X, Y slices, distance Z` lines of a run to show what the
+  game's clear commands cover (one layer per cascade, or the whole array).
+- **Measured in Eden** (2026-12-03 20:37 log): the game clears one layer per cascade (`first 0/1/2, 1
+  slice each`, distance 3), the skip logs on the frame after the fresh clear, and the shadow map is
+  4096x4096 at Low. No errors, 30 fps. The per-frame clear CPU time in the log is ~0.9 ms/s (the clear
+  is a fast clear), so A's win is the bandwidth of one 4096^2 D16 slice (~33 MB/frame), not a large
+  frame-time change by itself. That measurement is the context for B's expected gain below.
 - **Saving**: one third of the clear bytes; a little state. No raster (already skipped).
-- **Sharpness / pop-in**: none. **Risk**: low, but the layer is not *never* read: a pixel closer than
-  the near split selects it, and the near fade zeroes the shadow there. Either keep a one-time clear at
-  allocation (the layer's garbage is then 1.0 = lit, which is what the fade gives anyway) or confirm the
-  mask's result is multiplied by the fade before it reaches the materials. Verify with a close-up view of
-  the ground at the camera's feet.
-- **Measure**: the frame time with and without; the clear is a fast clear, so the gain may be small.
+- **Sharpness / pop-in**: none. The layer is not *never* read: a pixel closer than the near split
+  selects it, and the near fade zeroes the shadow there; the one-time clear leaves it at 1.0 (lit) so
+  even a stale sample is invisible.
+- **Test in Eden**: Shadow distance **Low** -> the `[shadow-layer]` line appears once; the picture and
+  the shadow edges must be identical to the previous Low (this is a clear-only change); a close-up of
+  the ground at the camera's feet (the <30-unit pixels) must show no new dark patch. Switch to
+  Default/High/Very high and back: the line appears again once (the fresh clear) and the picture is
+  unaffected. Frame time: the win is the 4096^2 slice's clear; measure Low vs the previous build in
+  the same view.
 
 ### B. Give the actor layer its own, smaller map
 
@@ -133,7 +148,7 @@ box is baked from `shadow_map_pixels()`; the actor layer's size differs, so the 
   (B1 inverted). The world's 4096 is the sharpness; the other two layers at 2048 are cheap. Same
   mechanics, perhaps simpler because the actor stays in the array at 2048 and the world is one layer.
 
-### C. Crop the merged pass to its footprint, and hold it
+### C. Crop the merged pass to its footprint, and hold it — **implemented** (2026-12-03)
 
 Mode 2 crops to the slice's **far-plane diagonal** (`2.36 b`), not to the slice's footprint on the
 light's two axes. The port already computes `shadow_fit_tight_side` (the square that contains the
@@ -142,18 +157,35 @@ about **a third more texels** for the tight side (≈0.87 of the diagonal linear
 texels per world unit** at the same `N` (or the same density at a smaller `N`). For the merged Low
 cascade:
 
-- **Change**: use the tight side for cascade 1 in Low (unconditionally; the player chose Low), held by
-  the existing windowed-peak/ladder `shadow_fit_apply`, exactly as the middle hold does for cascades
-  1/2 when Shadow filtering is on. Use the same machinery; the Low mode simply makes it always on.
-- **Saving**: the same near density at `N' = N * (tight / diagonal)`, i.e. the clear/raster scale with
-  `(N'/N)^2`. At the measured ≈0.87 ratio that is **~0.75x** the map's cost, or the same `N` with ~1.3x
-  the near density (more if the sun's angle makes the footprint narrower than the middle's slice).
-- **Sharpness**: no loss; with the same N the near texels get *smaller*.
+- **Implemented**: `hook_027C8270` (`configureProjection`, mode 2) crops **cascade 1** (the merged world
+  pass, identified by its ShadowContext, recorded per pass in `hook_027987BC` from the surface's
+  `mpViews + 0x5B4`) to `shadow_fit_tight_side`, unconditionally (the player chose Low; it is not gated
+  on Shadow filtering), held by the existing windowed-peak/ladder `shadow_fit_apply` and its
+  `g_fit_state`. The actor cascade (2) and the other distances keep the old rule (the hold only with
+  Shadow filtering). The game's diameter is restored after the call. A Dev checkbox and
+  `raw shadowlowtight [0|1]` (default 1) are the A/B.
+- **Map factor**: Low's mode factor is now **3.5x** (was 4x, the cap). At **Shadow maps 1x** that is
+  **3584** instead of 4096: the ~23 % smaller map covers the tight footprint, so the near density is the
+  old 4x's when the tight ratio is ≤ 0.875 (the measured middle figure) and finer otherwise. At **Shadow
+  maps 2x** the 4x cap still gives 4096 (the old map, now over the tighter crop: sharper, no saving). The
+  A/B is therefore `1x` (new, 3584) against `2x` (old, 4096) at the same **Shadow maps** picture.
+- **Saving**: the map area is `(3584/4096)^2 = 0.77x` at maps 1x; the clear/raster scale with it.
+- **Sharpness**: no loss; with the same N the near texels get *smaller*. The crop is the slice's
+  footprint, so no caster/receiver is lost (the `tight_side` margin 1.06 is the middle's answer).
 - **Pop-in**: the hold is the port's tested shimmer fix; the size moves rarely (windowed peak + ladder),
   and the origin is mode 2's whole-texel snapping. **Risk**: low-medium; the merged crop is large, so
-  the hold's peak must be exercised (it is the same code path).
-- **Verify**: the crop must never clip a caster at the screen's edges (the `tight_side` margin 1.06 is
-  the middle's answer); A/B against a merged map with the game's square.
+  the hold's peak must be exercised.
+- **Log**: one `[shadow-low] merged cascade (cascade 1) crop: tight side X of the game's square Y
+  (r x), held; the map now covers the slice's footprint` line; a change prints the existing
+  `[shadow-fit]` line.
+- **Verified in Eden** (2026-12-03 21:00): the test camera's tight side was **1463.9** against the
+  game's **1925.9** (**0.76x**), held at 1512.3 (one ladder step, +3.3 %); the map was 3584 at Shadow
+  maps 1x (0.42 u/texel against the old 4x's 0.47, i.e. ~10 % finer, not a loss), 4096 at 2x, 1792 at
+  0.5x; the `[shadow-layer]` skip followed each rescale; 30 fps, no errors. The `shadowlowtight`
+  A/B (the Dev checkbox) showed the game's square in the `[shadow-fit]` lines (need == game) when off.
+- **Verify in Eden** (repeat on the console): `1x` vs `2x` maps at the same view; the `[shadow-low]`
+  ratio; pan slowly to check the ladder (no per-frame resize); the near/middle/far shadows' edges and
+  the screen's edges (no clipped casters); Default/High/Very high unchanged.
 
 A refinement, researched but not first: the footprint is not square and not axis-aligned to the light;
 a **rectangular** crop (a rectangular map, `Nx x Ny` with square texels) or a **rotated** square could
@@ -265,24 +297,21 @@ a matrix-only experiment; if it does not, the mask needs a divide and the experi
 
 | Technique | Clear | World raster | Near sharpness | Pop-in | Risk | Effort |
 |---|---|---|---|---|---|---|
-| A unused layer | -33% | - | same | none | low | small |
+| A unused layer | -33% | - | same | none | low | small - **implemented** |
 | B actor map | -65% (3x4096 -> 4096 + 1024) | actor 16x less | same | none | medium | medium |
-| C tight crop | -25% at the same N, or N'~0.87N | same near density; less far if N drops | same or better | none (hold) | low-medium | small |
+| C tight crop | -23% at maps 1x (3.5x vs 4x) | same near density, less far if N drops | same or better | none (hold) | low-medium | small - **implemented** |
 | D distance warp | 4-9x potential | 4-9x potential | same near, softer far | needs a held warp | high | large |
 | E static cache | large | the largest | fixed by the cache's density | needs a world anchor | high | large |
 
 A, B and C are independent and compose. The order the page recommends:
 
-1. **A + B + C** are the low-risk, no-look-change combination and should be measured first:
-   - skip the unused layer's clear (A);
-   - split the actor layer onto its own smaller map (B), or, if a second sampler is too much for the
-     first step, at least stop scaling the actor layer with the world;
-   - tight crop + hold for the merged cascade (C), which buys the near density back at a smaller N.
-   The expected combined clear saving is roughly **60-70%** of today's map bytes and a large part of
-   the actor raster, with the near sharpness unchanged or better (C) and no seam.
+1. **A + B + C**: **A and C are implemented** (A: the unused layer's clear; C: the merged cascade's
+   tight crop + hold + the 3.5x map factor). **B is deferred**: see section 2 B and the log's clear
+   measurement (the actor layer's clear is a fast clear; B needs a second mask texture, the first change
+   that can break the picture). The remaining low-risk work is none; D is the next large step.
 2. **D (the distance warp)** is the only path to a *large* N reduction while keeping near sharpness.
    Prototype it behind a dev flag after the mask-divide question is answered; if it works, it also makes
-   A/B/C's savings smaller in absolute terms (a smaller N), but they compose.
+   A/C's savings smaller in absolute terms (a smaller N), but they compose.
 3. **E (static cache)** is the longest-term, largest raster idea; research after D, because it needs a
    second depth input in the mask and a world-anchored crop.
 4. Do **not**:
@@ -309,8 +338,10 @@ For every experiment, keep the **near sharpness** fixed and compare the frame ti
 
 ## 6. Open questions
 
-1. **Is cascade 0's layer really cleared?** The hook comment says so; verify in
-   `configureCascadeMapLayer`/the port's depth-target binding before counting A's saving.
+1. ~~Is cascade 0's layer really cleared?~~ **Answered**: yes, the game's clear command covers it (one
+   layer per cascade or the whole array; the `[shadow-layer] shadow map clear: first X, Y slices` lines
+   of a run show which). A is implemented in `clear_depth_stencil`; this question is kept for the
+   record.
 2. **Can the actor layer be a separate texture on the deko mask without a guest-visible change?** The
    mask is port-rewritten; the guest binds one array to the shadow layer's texture unit. The port would
    bind both textures in the mask's draw (the full-screen pass is the port's own draw path).

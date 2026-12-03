@@ -430,6 +430,13 @@ debugsrv::Reply shadowfit(const debugsrv::Args& a) {
                                                     ? " (off)"
                                                     : " (inactive: Shadow filtering is off)"));
 }
+// "shadowlowtight [0|1]": Low's merged cascade (cascade 1) crop: the slice's footprint (held, the default)
+// or the game's square (the A/B). Live, not saved; docs/shadow-low-single-pass-gpu-research.md 2 C.
+debugsrv::Reply shadowlowtight(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_low_tight(atoi(a[0].c_str()) != 0);
+    return debugsrv::ok(std::string("shadowlowtight ") +
+                        (gfxsw::shadow_low_tight() ? "1 (the slice's footprint, held)" : "0 (the game's square)"));
+}
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
     return debugsrv::ok("aniso " + std::to_string(gfxsw::aniso_level()));
@@ -561,6 +568,7 @@ void start() {
     debugsrv::add_command("shadowquant", "shadowquant [0|1]      (test) texel-quantize the near shadow cascade's projection", shadowquant);
     debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
     debugsrv::add_command("shadowfit", "shadowfit [off|hold|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
+    debugsrv::add_command("shadowlowtight", "shadowlowtight [0|1]    Low's merged cascade crop: tight footprint (1) or the game's square", shadowlowtight);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

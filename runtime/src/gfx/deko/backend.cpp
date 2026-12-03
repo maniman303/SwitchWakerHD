@@ -1988,6 +1988,8 @@ void set_shadow_near_quant(bool on) { render::set_shadow_near_quant(on); }
 int shadow_fit() { return render::shadow_fit(); }
 void set_shadow_fit(int mode) { render::set_shadow_fit(mode); }
 bool shadow_fit_active() { return render::shadow_fit_active(); }
+bool shadow_low_tight() { return render::shadow_low_tight(); }
+void set_shadow_low_tight(bool on) { render::set_shadow_low_tight(on); }
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

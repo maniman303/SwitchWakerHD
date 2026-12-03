@@ -128,6 +128,16 @@ bool shadow_fit_active() {
     return shadow_fit_enabled(g_shadowFit.load(std::memory_order_relaxed),
                               g_shadowFiltering.load(std::memory_order_relaxed));
 }
+// Low's merged cascade crop (renderer.h, research 2 C): the slice's footprint, held, unconditionally.
+std::atomic<bool> g_shadowLowTight{[] {
+    const char* e = std::getenv("WWHD_SHADOW_LOW_TIGHT");
+    return !(e && *e && std::strcmp(e, "0") == 0);
+}()};
+bool shadow_low_tight() { return g_shadowLowTight.load(std::memory_order_relaxed); }
+void set_shadow_low_tight(bool on) {
+    if (g_shadowLowTight.exchange(on) != on)
+        LOG("[render] Low's merged cascade crop %s", on ? "the slice's footprint (held)" : "the game's square (the A/B)");
+}
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

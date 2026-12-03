@@ -221,6 +221,14 @@ int shadow_fit();
 void set_shadow_fit(int mode);
 // Whether the hold is really running: the mode above is not off and Shadow filtering is not off.
 bool shadow_fit_active();
+// Low's merged world cascade (cascade 1): crop it to the slice's tight footprint (the port's
+// shadow_fit_tight_side) and hold it, unconditionally (the player chose Low; this is not Shadow
+// filtering's companion). The tight side spends the 4x map on the slice's footprint instead of its
+// far-plane square, so the near field is finer at the same map (or the same density at a smaller one).
+// Off: the game's square (the A/B). WWHD_SHADOW_LOW_TIGHT=0 at start; live `raw shadowlowtight [0|1]`;
+// not saved. docs/shadow-low-single-pass-gpu-research.md 2 C.
+bool shadow_low_tight();
+void set_shadow_low_tight(bool on);
 // The sun shadow map array's width in texels (1024 times the Shadow maps and distance factors): the
 // cascade projection's texel grid, and what Shadow filtering turns into a texel step (gfx/area_sample.h).
 int shadow_map_pixels();

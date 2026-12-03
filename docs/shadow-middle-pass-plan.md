@@ -390,9 +390,11 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   `Quantize` (the tight side's gain). Standing still must be pixel-identical between `Off` and `Tight` up to
   the ladder - if it is not, the state is leaking across surfaces or frames. With Shadow filtering off there
   must be no `[shadow-fit]` line at all and the Dev tab must say `Inactive`.
-- **Low** (`docs/shadow-distance-plan.md` 5): Picture > Shadow distance > **Low** - one world pass, its map
-  at **4x** Default's (4096 at Shadow maps 1x, `[dk] shadow map ... 4096x4096`), since it has no near pass to
-  spend the map budget on; the near shadows get about four times Default's middle-pass detail, and the shadow
+- **Low** (`docs/shadow-distance-plan.md` 5): Picture > Shadow distance > **Low** - one world pass, its
+  merged cascade cropped to the slice's **tight footprint** (held; docs/shadow-low-single-pass-gpu-research.md
+  2 C), its map at **3.5x** Default's (3584 at Shadow maps 1x, `[dk] shadow map ... 3584x3584`), since
+  it has no near pass to spend the map budget on; the near shadows get about four times Default's
+  middle-pass detail, and the shadow
   *draws* drop (about a third: the `[hitch]` draws and
   the profiler's draw count, cascade 0's whole pass skipped). The near field's self-shadow is gone for a
   second reason besides density: its objects are in cascade 1, whose world-space **caster depth bias** is

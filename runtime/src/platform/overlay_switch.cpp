@@ -586,6 +586,18 @@ void tab_developer() {
             note("Inactive: Picture > Shadow filtering is off.");
     }
     {
+        // Low's merged cascade (cascade 1) crop (docs/shadow-low-single-pass-gpu-research.md 2 C);
+        // debug server: shadowlowtight; not saved
+        bool on;
+        if (check("Low: merged cascade tight crop (held)", gfxsw::shadow_low_tight(), &on))
+            gfxsw::set_shadow_low_tight(on);
+        help("Shadow distance Low only: crop the one world pass (cascade 1) to the camera frustum slice's\n"
+             "footprint instead of the game's far-plane square, held on the same windowed peak/ladder. The same\n"
+             "map then spends its texels on what the pass actually covers (the near field gets finer) and the\n"
+             "camera turning does not re-crop it. Off is the A/B (the game's square). Applies from the next\n"
+             "shadow pass. Not saved.");
+    }
+    {
         // the near cascade's texel-quantized projection (debug server: shadowquant); not saved
         bool on;
         if (check("Texel-quantize the near shadow cascade", gfxsw::shadow_near_quant(), &on))

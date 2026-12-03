@@ -3553,6 +3553,14 @@ constexpr uint32_t kShadowCtxProjection = 0x164;   // ShadowContext::mProjection
 constexpr float kShadowTightMargin = 1.06f;        // 3 % a side: the mask's dither and normal offset
 std::mutex g_fit_lock;
 std::unordered_map<uint32_t, render::ShadowFitState> g_fit_state;  // ShadowContext -> its held side
+// Low's merged world cascade (cascade 1) takes the tight side unconditionally
+// (docs/shadow-low-single-pass-gpu-research.md 2 C): the crop is the slice's footprint, held by the same
+// windowed peak/ladder, so the 4x map spends its texels on the footprint instead of the far-plane square.
+// The view addresses are recorded in hook_027987BC (the surface's mpViews + one stride); the cull job
+// calls configureProjection on its own thread with the same contexts, so the set is shared under a lock.
+std::mutex g_low_lock;
+std::unordered_map<uint32_t, uint8_t> g_low_middle_views;  // cascade 1's ShadowContext for the current surfaces
+
 
 // The slice's footprint square (shadow_fit.h), or `game` when it cannot be computed.
 float tight_side(uint32_t ctx, float game) {
@@ -3571,9 +3579,17 @@ extern "C" void hook_027C8270(Cpu* c) {
         if (f_027C8270_orig) f_027C8270_orig(c);
         return;
     }
-    // The effective mode: off unless Shadow filtering is on. Passing off to the state resets it, so the
-    // hold restarts from the frame's own side when the picture setting comes back.
-    const int fit = render::shadow_fit_active() ? render::shadow_fit() : int(render::kShadowFitOff);
+    // The effective mode: Low's merged cascade (cascade 1) is the slice's footprint, unconditionally (the
+    // player chose Low; this is the crop that spends the 4x map on the slice, not on the far-plane square).
+    // The actor cascade and the other distances keep the existing rule: the hold only with Shadow filtering.
+    bool low_middle = false;
+    const int dist = g_in_shadow_pass ? g_shadow_distance : render::shadow_distance();
+    if (render::shadow_low_tight() && dist == render::kShadowDistanceLow) {
+        std::lock_guard<std::mutex> lock(g_low_lock);
+        low_middle = g_low_middle_views.find(ctx) != g_low_middle_views.end();
+    }
+    const int fit = low_middle ? int(render::kShadowFitTight)
+                               : render::shadow_fit_active() ? render::shadow_fit() : int(render::kShadowFitOff);
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);  // the game's square side this frame
     const float need = fit == render::kShadowFitTight ? tight_side(ctx, game) : game;
     float use = need;
@@ -3591,6 +3607,13 @@ extern "C" void hook_027C8270(Cpu* c) {
         return;
     }
     if (!(use >= need) || !std::isfinite(use)) use = need;  // never below what the slice needs
+    if (low_middle) {
+        static std::atomic<bool> lowLogged{false};
+        if (!lowLogged.exchange(true))
+            LOG("[shadow-low] merged cascade (cascade 1) crop: tight side %.1f of the game's square %.1f "
+                "(%.2fx), held; the map now covers the slice's footprint",
+                double(need), double(game), double(game > 0.0f ? need / game : 0.0f));
+    }
     stf32(ctx + kShadowCtxDiameter, use);
     f_027C8270_orig(c);
     stf32(ctx + kShadowCtxDiameter, game);
@@ -3671,6 +3694,17 @@ extern "C" void hook_027987BC(Cpu* c) {
     if (near_quant) {
         const uint32_t views = ld32(s + 0x2C0);
         if (views >= 0x10000000 && views < 0x50000000) st32(views + 0x7C, 2);
+    }
+    // Low: remember cascade 1's ShadowContext (the surface's mpViews + one stride). hook_027C8270 crops
+    // that one to the slice's footprint and holds it (docs/shadow-low-single-pass-gpu-research.md 2 C);
+    // the cull job reaches the same contexts on its own thread, hence the shared set.
+    if (g_shadow_distance == render::kShadowDistanceLow && s >= 0x10000000 && s < 0x50000000) {
+        const uint32_t views = ld32(s + 0x2C0);
+        if (views >= 0x10000000 && views < 0x50000000 - 0x5B4) {
+            std::lock_guard<std::mutex> lock(g_low_lock);
+            if (g_low_middle_views.size() > 16) g_low_middle_views.clear();
+            g_low_middle_views[views + 0x5B4] = 1;
+        }
     }
     if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { f_027987BC_orig(c); return; }
     const uint32_t n = ld32(s + 0x254), d = ld32(s + 0x264);
