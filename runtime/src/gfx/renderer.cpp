@@ -82,6 +82,20 @@ std::atomic<bool> g_shadowNearQuant{[] {
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
+// shadow filtering (see renderer.h): off unless the Picture tab's setting says otherwise
+static std::atomic<int> g_shadowFiltering{0};
+int shadow_filtering() { return g_shadowFiltering.load(std::memory_order_relaxed); }
+void set_shadow_filtering(int level) {
+    const int v = std::clamp(level, 0, kShadowFilteringMax);
+    if (g_shadowFiltering.exchange(v) != v)
+        LOG("[render] shadow filtering %d (%s; the mask's next translation)", v,
+            v == 0 ? "off, the game's own lookup" : v == 1 ? "a 4-texel box, 4 compares" :
+            v == 2 ? "a 6-texel box, 9 compares" : v == 3 ? "an 8-texel box, 16 compares" : "a 10-texel box, 25 compares");
+}
+// the shadow map array's width (set by the deko backend when it sizes the array; see renderer.h)
+static std::atomic<int> g_shadowMapPixels{1024};
+int shadow_map_pixels() { return g_shadowMapPixels.load(std::memory_order_relaxed); }
+void set_shadow_map_pixels(int pixels) { g_shadowMapPixels.store(pixels > 0 ? pixels : 1024, std::memory_order_relaxed); }
 int shadow_distance() { return g_shadowDistance.load(std::memory_order_relaxed); }
 void set_shadow_distance(int mode) {
     const int m = std::clamp(mode, int(kShadowDistanceDefault), int(kShadowDistanceVeryHigh));

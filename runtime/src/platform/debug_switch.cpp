@@ -409,6 +409,11 @@ debugsrv::Reply shadowquant(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_near_quant(atoi(a[0].c_str()) != 0);
     return debugsrv::ok(std::string("shadowquant ") + (gfxsw::shadow_near_quant() ? "1" : "0"));
 }
+// "shadowfilter [0-4]": the Picture tab's Shadow filtering (live; a new level compiles its mask once)
+debugsrv::Reply shadowfilter(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_filtering(atoi(a[0].c_str()));
+    return debugsrv::ok(std::string("shadowfilter ") + std::to_string(gfxsw::shadow_filtering()));
+}
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
     return debugsrv::ok("aniso " + std::to_string(gfxsw::aniso_level()));
@@ -538,6 +543,7 @@ void start() {
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
     debugsrv::add_command("shadowdistance", "shadowdistance [default|high|veryhigh]   (test) the shadow cascades' distance", shadowdistance);
     debugsrv::add_command("shadowquant", "shadowquant [0|1]      (test) texel-quantize the near shadow cascade's projection", shadowquant);
+    debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

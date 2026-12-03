@@ -1,19 +1,24 @@
 # Shadow distance: the Picture tab setting and how the HD cascades work
 
 Status: **implemented** (2026-12-02); the pass lengths were revised the same day to the near-pass-only
-layouts (High 1.5x, Very high 3x near pass; the other passes keep the game's lengths). The Picture tab
+layouts (High 1.5x, Very high 3.5x near pass; the other passes keep the game's lengths and are shifted\nout by what the near pass gained). The Picture tab
 has one shadow setting, **Shadow distance**, saved as `switchShadowDistance`. A separate **Shadow
 passes** option was added the same day, tried and **removed again** (section 6). Section 7 records the
-animated-caster shimmer: **unresolved**, documented with measurements, nothing for it in the tree. The
-measured split there is the useful part: cascade 0's projection is provably static while walking,
-cascades 1/2 are resized every frame. The findings, everything tried and the remaining possibilities
-are in [docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
+animated-caster shimmer: **unresolved**, documented with measurements. The measured split is the useful
+part: cascade 0's projection is provably static while walking, while cascades 1/2 are resized every
+frame. A **split hold** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) was tried and is
+**removed**: it stopped the resizing but spread the fixed map over a larger slice than the game's own
+camera-following layout, and on the console the shadows got visibly worse with it. What fixes the boil is
+the mask's filtered lookup, the Picture tab's **Shadow filtering** setting (0 off, the default; 1-4 a
+4-to-10-texel box, higher = smoother and slower), see section 7 / `shadow-sampling-breakdown.md` 5 B0. The
+findings, everything tried and the remaining possibilities are in
+[docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
 ## 1. The setting
 
 | Setting | Choices | What the player gets |
 |---|---|---|
-| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two spans; the middle/far seam at 5365). High renders the maps 1.5x larger, Very high 3.5x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
+| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850). High renders the maps 1.5x larger, Very high 3.5x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
 
 It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which **multiplies** the
 mode's own factor (Default 1x, High 1.5x, Very high 3.5x) in every mode; the only limit is memory, 4x.
@@ -46,14 +51,14 @@ that run.
 High makes the near pass 1.5x the game's near pass (near fixed, so the near/middle seam is at 1485) and
 keeps the game's **middle and actor pass lengths** (2425 and 10575 units at the normal layout); they are
 shifted out by the extra half span, so the middle/far seam moves in to 3910. Very high makes the near
-pass 3x the game's near pass (the near/middle seam at 2940) and keeps the same middle/actor lengths,
-shifted out by the extra two spans (the middle/far seam at 5365):
+pass 3.5x the game's near pass - 3x plus a further 0.5x of it - (the near/middle seam at 3425) and keeps
+the same middle/actor lengths, shifted out by the extra two and a half spans (the middle/far seam at 5850):
 
 | Mode | near | middle | far | depth | (map) |
 |---|---:|---:|---:|---:|---:|
 | Default | 30 | 1000 | 3425 | 14000 | 1024 |
 | High | 30 | 1485 | 3910 | 14485 | 1536 (1.5x) |
-| Very high | 30 | 2940 | 5365 | 15940 | 3584 (3.5x; 3x..4x) |
+| Very high | 30 | 3425 | 5850 | 16425 | 3584 (3.5x; 3x..4x) |
 
 Density with the mode's own map (world units per texel):
 
@@ -61,7 +66,7 @@ Density with the mode's own map (world units per texel):
 |---|---:|---:|---:|
 | Default | 0.95 | 2.4 | 10.3 |
 | High | 0.95 | 1.58 | 6.9 |
-| Very high | 0.81 | 0.68 | 2.95 |
+| Very high | 0.95 | 0.68 | 2.95 |
 
 Pass lengths in world units (the default 30 / 1000 / 3425 / 14000 camera):
 
@@ -69,13 +74,13 @@ Pass lengths in world units (the default 30 / 1000 / 3425 / 14000 camera):
 |---|---:|---:|---:|---:|
 | Default | 970 | 2425 | 10575 | 3425 |
 | High | 1455 | 2425 | 10575 | 3910 |
-| Very high | 2910 | 2425 | 10575 | 5365 |
+| Very high | 3395 | 2425 | 10575 | 5850 |
 
 So High's near pass stays Default's 0.95 units/texel (1455/1536), its middle pass keeps the game's
 2425-unit length at 1.58 (Default's middle is 2.4), and its actor pass 10575 at 6.9; the middle/far
-seam is at 3910. Very high's near pass is 3x Default's near pass at 2910/3584 = 0.81 units/texel
-(slightly finer than Default's 0.95: the 3.5x map factor over a 3x pass), its middle pass keeps 2425
-at 0.68, and its actor pass 10575 at 2.95; the middle/far seam is at 5365. The fade bands **keep the
+seam is at 3910. Very high's near pass is 3.5x Default's near pass at 3395/3584 = 0.95 units/texel,
+i.e. exactly Default's density (the 3.5x map factor over a 3.5x pass), its middle pass keeps 2425
+at 0.68, and its actor pass 10575 at 2.95; the middle/far seam is at 5850. The fade bands **keep the
 game's own widths** (200 and 970 units at a normal camera) and only move to the new positions: scaling
 them with the pass made the near transition ~1050 units wide, which the first Eden run showed as a
 blurred shadow that no shadow-map size fixed.
@@ -84,7 +89,7 @@ The cost is the maps: three 3072x3072 D16 layers are ~57 MB at Shadow maps Origi
 ~100 MB, at Shadow maps High, which Very high allows: the 3.5x factor with a 4x cap, so raising the
 Shadow maps setting actually sharpens it). The near and actor passes draw ~12x Default's shadow
 pixels at 3.5x; the middle pass covers its 2425-unit band. The near cascade culls a ~2900-unit
-radius, i.e. many more world casters than Default's 970, at 0.81 units/texel at 3.5x maps. The
+radius, i.e. many more world casters than Default's 970, at 0.95 units/texel at 3.5x maps. The
 `[dk] shadow map` line shows the size actually allocated; if the image pool refuses it, the maps stay at
 the smaller size and only the distance changes.
 
@@ -150,7 +155,7 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - Debug server: `raw shadowdistance default|high|veryhigh` (live, not saved).
 - `settings.ini`: `switchShadowDistance=default|high|veryhigh` (absent/invalid = Default).
 - Expected at a normal camera: Default `middle 1000`, `far 3425`, `depth 14000`; High `1485 / 3910 /
-  14485`; Very high `2940 / 5365 / 15940`. The split follows the game's own `middle` (which moves a
+  14485`; Very high `3425 / 5850 / 16425`. The split follows the game's own `middle` (which moves a
   little with the camera's boom/height); the transform keeps the near-pass factor and the game's
   middle/actor lengths. The log prints one `[shadow-distance] <mode> split: ...` and one `... fade: ...`
   line per mode change, and `[dk] shadow map` shows the array's size.
@@ -162,12 +167,12 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - Watch for: casters at the new far edges (the cull job must see the same splits), no band at the old
   middle, and shadow acne on slopes. The maps keep the density, but D16 depth precision over the wider
   near range and the 3.5x map's memory/GPU cost are the things to look at.
-- **The animated-caster shimmer** is still open: it is on the thin animated shadows in **both** the
-  near and the middle cascade (section 7), so the cascade grid is only one of two candidates, the
-  other being the 960x540/480x270 mask chain's resolution of a one-texel shadow. The log's
-  `[shadow-grid]` lines (`docs/shadow-sampling-breakdown.md` 4) measure whether the lookup grids still
-  move; the Dev tab's two Shadows (test) rows are the grid-side test. The grazing-footprint filter is
-  removed.
+- **The animated-caster shimmer** was the thin animated shadows in **both** the near and the middle
+  cascade (section 7): the cascade grid was only one of two candidates, the other being the mask chain's
+  resolution of a one-texel shadow. It is the mask, and the Picture tab's **Shadow filtering** fixes it
+  (the split hold that tried the grid side is removed - it made the picture worse). The measurement
+  hook and its `[shadow-grid]` lines are removed too; `docs/shadow-sampling-breakdown.md` 6 keeps the
+  recipe.
 
 
 ## 6. History: the removed Passes setting

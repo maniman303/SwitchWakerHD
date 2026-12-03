@@ -2,9 +2,10 @@
 
 Status: **unresolved**, documented with measurements (2026-12-03). Thin shadows (trees, grass) boil while
 the camera's distance to them changes: stable standing still, worst somewhere in the middle distance, gone
-again up close, and inside one cascade rather than at a seam. Nothing for it is in the tree; this file
-records what was measured, what was tried, and the possibilities that remain, so the next attempt starts
-from data instead of guesses.
+again up close, and inside one cascade rather than at a seam. The tree has a **filtered lookup** in the
+mask (section 5, B0) as the Picture tab's Shadow filtering setting; the split hold that was tried before
+it (section 5, A1) is **removed - it made the boil worse**. This file records what was measured, what was
+tried and what remains.
 
 ## 1. The pipeline in one page
 
@@ -21,7 +22,7 @@ from data instead of guesses.
   hash of the **screen** uv with the radius `0.01 * uf[19].x` - the game's soft penumbra. The mask is then
   Gaussian-blurred in place, shrunk to 240x135, blurred again and enlarged to **480x270**; lit materials
   read that level.
-- **Texel scale**: the world is ~100 units per metre. At Very high the near pass is 2940 units over
+- **Texel scale**: the world is ~100 units per metre. At Very high the near pass is 3395 units over
   3584-4096 texels; at 10 m a screen pixel covers about one unit.
 - **Two contexts**: the layer keeps one shadow context per surface (TV and GamePad), each with its own
   matrices.
@@ -39,9 +40,9 @@ from data instead of guesses.
 
 ## 3. What was measured
 
-A hook on `agl::shadow::configureProjection` (`0x027C8270`) logged each cascade's projection per second
-while walking: the origin in map texels and the clip-per-world-unit scale. Two details make it work, and
-both cost an evening to find:
+A (since removed - see section 6) hook on `agl::shadow::configureProjection` (`0x027C8270`) logged each
+cascade's projection per second while walking: the origin in map texels and the clip-per-world-unit scale.
+Two details made it work, and both cost an evening to find:
 
 - **Read the arguments before the call.** The decompiled function clobbers `r3`-`r12`; an earlier version
   read them after and wrote a snap into a random object (and logged a "mode" that was a pointer).
@@ -75,15 +76,68 @@ re-rasterized at a changing size as soon as the camera moves. That is the measur
 
 ## 5. The possibilities that remain
 
+### B0. The widened lookup (in the tree, `gfx/area_sample.h`)
+
+The mask's lookup is a screen-space resample of the map, and the game's shape for it is a **binary** one:
+two compares (weights 0.8 / 0.2, uv dithered by a static screen-space hash), each a 2x2 hardware
+bilinear step. A thin caster - a leaf, a blade of grass - is one or two texels wide in the map, so as the
+receiver's sub-texel position changes (walking, turning, the camera's own smoothing) its coverage flips
+between full and empty instead of moving a fraction. Two jumps per texel of travel: that is the boil, and
+it is on every cascade at once because the mask, not the cascade, is what resamples.
+
+`rewrite_shadow_area` (deko GLSL, `kTransVersion` 6) widens both compares to a box of taps two texels
+apart, which with the map's 2x2 bilinear compare is gap-free. Nothing else about the lookup changes - the
+uv, the dither, the layer, the compare depth (the game's own 20-unit normal offset, 300x larger than two
+texels of surface slope) and the 0.8 / 0.2 blend are the game's, so the shadow's shape and shading are the
+game's and only its edge is softer.
+
+It is the Picture tab's **Shadow filtering** setting (`switchShadowFiltering`, default **0 = off**), and
+its levels are the performance/quality knob - the value is the compares per axis, and the box they cover:
+
+| Value | Taps | Box | Compares a pixel | |
+|---|---|---|---|---|
+| 0 | - | - | 2 | the game's own lookup (fastest, the default) |
+| 1 | 2x2 | 4 texels | 4 | the cheapest filtering |
+| 2 | 3x3 | 6 texels | 9 | the balance the port was tested with |
+| 3 | 4x4 | 8 texels | 16 | softer, more GPU time |
+| 4 | 5x5 | 10 texels | 25 | the softest, the most GPU time |
+
+The cost is paid in every frame that draws sun shadows and rises with the square of the level; the shadow
+edge gets softer with it, which is the point (a wider box is what turns a binary coverage flip into a
+ramp). `raw shadowfilter 0-4` switches it live; the mask is a shader variant per value, so the first use of
+a level compiles it once and the log says
+`sun shadow lookup filtered over 6x6 texels (9 compares)`.
+
+The texel is **baked in at translation time** from `render::shadow_map_pixels()` (the array's width, which
+follows the Shadow maps and distance factors), because `textureSize` is not something the console's
+translation is known to give and a literal cannot be wrong; the shader key includes that width and the
+level. All four levels (2x2 to 5x5) were compiled offline with the port's own `dksh_cache` (glsl_to_deko +
+uam) before shipping.
+
+**Two earlier kernels, both wrong (do not repeat them).** The first was a 5-tap cross at half the pixel's
+footprint, the second a 3x3 over a whole footprint; each scaled its taps by `dFdx`/`dFdy` of the shadow uv
+and corrected every tap's depth along the receiver plane. Neither changed the picture, and the geometry
+says why: where the map is **magnified** (the near cascade, close up) the footprint is *smaller than a
+texel*, so every tap landed inside one texel and the filter was the game's own lookup; where it is
+**minified** (middle/far) the footprint is many texels, so taps one footprint apart sampled the grid
+sparsely - undersampling, which aliases at least as much as the point sample it replaced. A fixed box in
+texels is the only shape that smooths both ends. (The footprint-scaled versions also dropped the game's
+20-unit normal offset in favour of a slope bias, which risked acne on top; the box keeps the game's.)
 ### A. The middle and far cascades (map side, measured)
 
 Their fit is resized every frame (section 3), so every texel is re-sampled as the camera moves; where a
 texel is about a screen pixel that reads as boiling, and it would look the same for any thin caster.
 Candidates, cheapest first:
 
-1. **Hold the split for the distance modes** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000
-   before the transform). It fixes the frustum slice, hence the fit's size, and can be *proved* with the
-   same trace: the mode-2 drift must fall to 0.0 ppm.
+1. **Hold the split** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) - **tried, measured,
+   removed** (2026-12-03). It did what it promised on paper (the mode-2 scale drift fell from ~1.9e6 ppm
+   to 0.0 in most windows), but on the console it **made the shadows visibly worse**: turning it off
+   improved their quality and reduced the boil, and with B0's widened lookup the picture is good. The
+   reason is the layout itself - holding `middle` at 1000 and `far` at 3425 (and then scaling by the
+   distance mode) spreads the fixed map over a much larger slice than the game's own camera-following
+   layout, so every texel covers more world: coarser shadows, more shimmer, not less. **Do not re-add it
+   as a stabilisation**: a *bigger* cascade is the opposite of what thin shadows need. If the fit's size
+   is ever quantised (item 2), quantise it around the game's own layout, never widen it.
 2. **Quantise the fit's size** instead (round the cropped radius up to a coarse step), so the scale changes
    in rare steps rather than every frame; keeps HD's camera-following splits.
 3. **Fixed cascade regions** (BlueWake's own approach: 1,250 / 5,000 / 20,000 units with a fixed spread,
@@ -129,6 +183,22 @@ order the evidence points:
   consecutive frames diffed on the CPU separate a map-side change from a mask-side one.
 - `docs/HD_SUN_SHADOW_MAP.md` and `docs/status/WWHD_SKY_AND_LIGHT_2026-10-30.md` in BlueWake record HD's
   bias, the terrain mix and their own fixes.
+
+### The log lines that carry the evidence
+
+- `[shadow-distance] <mode> split: near ..., middle A -> B, far ..., depth ...` - once per mode change; a
+  **distance** mode only. `A` is the game's own `middle` (it drifts with the camera's boom, e.g.
+  420..1500) and `B` the layout the cascades actually use (3425 on Very high).
+- `[shadow-distance] <mode> fade: near ..., far ...` - the fade ranges that go with the splits, once per
+  mode change.
+- `[render] shadow filtering N (...)` - the Picture tab's Shadow filtering changing, one line per change.
+
+The measurements in section 3 came from a temporary hook on `configureProjection` that logged, per context
+and cascade, the projection origin in texels and its scale with the drift over 30 passes (`0.0 ppm` = the
+fit kept its size, so the map was not re-sampled; ~1.9e6 ppm on cascades 1/2 while walking before the split
+hold). That hook, its `[shadow-grid]` lines and their `[dev] WWHD_SHADOW_GRID` switch are **removed** with
+the rest of this investigation's diagnostics (2026-12-03) - the recipe above is what it took to reproduce
+them, and the numbers are in section 3.
 
 ## 7. What BlueWake's HD-look port knows (`D:\Programowanie\Switch\bluewake`)
 

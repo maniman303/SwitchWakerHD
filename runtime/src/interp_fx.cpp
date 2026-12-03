@@ -3568,11 +3568,9 @@ extern "C" void hook_027987BC(Cpu* c) {
             g_shadow_split_valid = true;
             g_shadow_split_count = int(n);
             static thread_local int logged = -1;
-            static thread_local uint64_t calls = 0;
-            if (mode_key != logged || (++calls % 120) == 0) {
+            if (mode_key != logged) {
                 LOG("[shadow-distance] %s split: near %.1f, middle %.1f -> %.1f, far %.1f -> %.1f, depth %.1f -> %.1f",
-                    render::shadow_distance_name(g_shadow_distance),
-                    g_shadow_original_splits[0], g_shadow_original_splits[1], cur[1],
+                    render::shadow_distance_name(g_shadow_distance), g_shadow_original_splits[0], g_shadow_original_splits[1], cur[1],
                     g_shadow_original_splits[2], cur[2], g_shadow_original_splits[3], cur[3]);
                 logged = mode_key;
             }
@@ -3646,3 +3644,4 @@ extern "C" void hook_027FB678(Cpu* c) {
     // Default and a pass whose split transform did not run keep the existing restore.
     if (!changed) for (int i = 0; i < 4; i++) st32(e + 0x1D4 + 4 * i, exact[i]);
 }
+

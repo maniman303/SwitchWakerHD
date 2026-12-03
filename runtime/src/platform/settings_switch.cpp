@@ -310,6 +310,7 @@ void apply_at_start() {
             const int mode = render::shadow_distance_from_name(v.c_str());
             gfxsw::set_shadow_distance(mode >= 0 ? mode : render::kShadowDistanceDefault);
         }
+        if (hostui::get(kKeyShadowFiltering, v) && !v.empty()) gfxsw::set_shadow_filtering(atoi(v.c_str()));
         if (hostui::get(kKeyAmbientOcclusion, v) && !v.empty()) gfxsw::set_skip_ao(v == "0");
         if (hostui::get(kKeyFxaa, v) && !v.empty()) gfxsw::set_fxaa(v == "1");
         if (hostui::get(kKeyFsr, v) && !v.empty()) gfxsw::set_fsr(v == "1");

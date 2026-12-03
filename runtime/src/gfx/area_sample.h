@@ -98,8 +98,10 @@
 // object's edge still takes the light or shadow of the background behind it, close to the game's blur, but
 // the background takes nothing from the object. Off, or wherever else these programs run, the scale stays
 // positive and the original sums are used.
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 #include <cstdint>
 #include <cstring>
@@ -698,6 +700,77 @@ inline int rewrite_gather_rays(std::string& src, bool msl, bool twin = false) {
     return 2;
 }
 
+// The sun shadow mask's lookup, widened (docs/shadow-sampling-breakdown.md, 5 B0): a thin caster (a leaf,
+// a blade of grass) is one or two texels wide in the shadow map, so every time the frame's sub-texel
+// position changes - walking, turning, the camera's own smoothing - its coverage flips between full and
+// empty instead of moving a fraction. That binary flip is the boil, and it is on every cascade at once
+// because the mask itself is a screen-space resample of the map.
+//
+// The game's lookup is two compares (0.8 / 0.2) whose uv is dithered by a static screen-space hash. Each
+// compare is a 2x2 hardware bilinear step, so the value is a step function of the receiver's sub-texel
+// position: it changes in two jumps per texel of travel instead of moving continuously. Widening each
+// compare to a box of taps two texels apart (with the 2x2 bilinear that is gap-free) turns those two jumps
+// into a ramp, so a leaf crossing a fraction of a texel in a frame changes the result by a fraction, not by
+// all of it. Nothing else about the lookup changes: the uv, the dither, the layer, the compare depth - the
+// game's own 20-unit normal offset, which is 300x larger than two texels of surface slope - and the
+// 0.8 / 0.2 blend all stay exactly as the game wrote them, so the shadow's shape and shading are the
+// game's and only its edge is softer.
+//
+// This replaces the earlier footprint-scaled kernels (a 5-tap cross at half a footprint, then a 3x3 over a
+// whole one), which cannot work: a magnified map (the near cascade) has a footprint smaller than a texel,
+// so those taps all landed inside one texel and the filter was the game's own lookup; and a minified map
+// has a footprint of many texels, so taps one footprint apart sampled the grid sparsely and aliased more.
+// A fixed box in texels is the only shape that smooths both.
+//
+// The mask is identified by Fix::GatherRays (only it has that) together with the sampler2DArrayShadow
+// declaration, the R127i.z/w uv pair and the 20.0 normal offset in its source; anything else is left
+// alone. GLSL paths only (Metal keeps the game's look).
+//
+// taps: the Shadow filtering setting, 2..5 - a taps x taps grid of compares two texels apart, which with
+// the map's 2x2 hardware compare covers 4, 6, 8 or 10 texels without gaps (the level table is in
+// renderer.h). It is never called for off: that is the game's own source, untouched.
+inline int rewrite_shadow_area(std::string& src, float texel, int taps) {
+    taps = std::clamp(taps, 2, 5);
+    const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
+    const size_t at = src.find(decl);
+    if (at == std::string::npos) return 0;
+    size_t end = at + decl.size();
+    while (end < src.size() && src[end] >= '0' && src[end] <= '9') end++;
+    if (end == at + decl.size()) return 0;
+    const std::string unit = src.substr(at + decl.size(), end - at - decl.size());
+    if (src.find("intBitsToFloat(R127i.z)") == std::string::npos ||
+        src.find("intBitsToFloat(R127i.w)") == std::string::npos)
+        return 0;
+    const size_t entry = src.find("void main(");
+    if (entry == std::string::npos) return 0;
+    const std::string from = "texture(textureUnitPS" + unit + ", vec4(";
+    std::vector<size_t> hits;
+    for (size_t p = src.find(from); p != std::string::npos; p = src.find(from, p + 1)) hits.push_back(p);
+    if (hits.empty()) return 0;
+    if (src.find("floatBitsToInt(20.0 * intBitsToFloat(") == std::string::npos) return 0;  // not the mask's tap shape
+    // back to front: the replacement is longer than the original, so an earlier index would shift the
+    // later ones (that produced a broken shader once already)
+    const std::string wide = "wwhdShadowWide(textureUnitPS" + unit + ", vec4(";
+    for (size_t i = hits.size(); i-- > 0;) src.replace(hits[i], from.size(), wide);
+    // the map's texel, baked in: the renderer knows the array's width (render::shadow_map_pixels), and
+    // textureSize is not something the console's translation is known to give - a literal cannot be wrong
+    char literal[32], body[1024];
+    std::snprintf(literal, sizeof literal, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
+    std::snprintf(body, sizeof body,
+        "// the sun shadow lookup filtered over %d x %d texels (runtime/src/gfx/area_sample.h)\n"
+        "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p) {\n"
+        "    const vec2 ts = vec2(%s, %s);\n"
+        "    float s = 0.0;\n"
+        "    for (int j = 0; j < %d; j++)\n"
+        "        for (int i = 0; i < %d; i++)\n"
+        "            s += texture(t, vec4(p.xy + (vec2(float(i), float(j)) - %g) * 2.0 * ts, p.zw));\n"
+        "    return s * (1.0 / %d.0);\n"
+        "}\n",
+        taps, taps, literal, literal, taps, taps, (taps - 1) * 0.5, taps * taps);
+    const std::string kGlsl = body;
+    src.insert(entry, kGlsl);
+    return int(hits.size());
+}
 // Where the renderer writes the hybrid shadow blur weight for a rewritten pixel shader (rewrite_edge_blur):
 // the padding the decompiler declares just before uf_tex0Scale. -1: the shader has none.
 inline int rims_offset(const std::string& glsl, int tex0ScaleOffset) {

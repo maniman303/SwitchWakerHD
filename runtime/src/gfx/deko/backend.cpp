@@ -1977,6 +1977,8 @@ void set_shadow_scale(float s) { gfxdk::set_shadow_scale(s); }
 int shadow_distance() { return render::shadow_distance(); }
 void set_shadow_distance(int mode) { render::set_shadow_distance(mode); }
 bool shadow_near_quant() { return render::shadow_near_quant(); }
+int shadow_filtering() { return render::shadow_filtering(); }
+void set_shadow_filtering(int level) { render::set_shadow_filtering(level); }
 void set_shadow_near_quant(bool on) { render::set_shadow_near_quant(on); }
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }

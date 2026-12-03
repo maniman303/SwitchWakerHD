@@ -324,6 +324,25 @@ void tab_picture() {
         }
     }
     {
+        // shadow filtering: how many compares the sun shadow mask makes per pixel, two texels apart on each
+        // axis (0 = the game's own lookup); saved as switchShadowFiltering
+        const int cur = gfxsw::shadow_filtering();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(tx.shadowFilteringLabel);
+        struct Q { int level; const char* label; const char* id; };
+        const Q quals[] = {{0, tx.shadowFilteringOff, "shadowf0"}, {1, tx.shadowFilteringLow, "shadowf1"},
+                           {2, tx.shadowFilteringMedium, "shadowf2"}, {3, tx.shadowFilteringHigh, "shadowf3"},
+                           {4, tx.shadowFilteringVeryHigh, "shadowf4"}};
+        for (const Q& q : quals) {
+            ImGui::SameLine();
+            if (radio(lbl(q.label, q.id).c_str(), cur == q.level)) {
+                gfxsw::set_shadow_filtering(q.level);
+                hostui::post([l = q.level] { hostui::set(kKeyShadowFiltering, std::to_string(l)); });
+            }
+        }
+        help(tx.shadowFilteringHelp);
+    }
+    {
         // ambient occlusion on (the game's own look, the default) or off; saved as switchAmbientOcclusion
         bool on;
         if (check(lbl(tx.ao, "ao").c_str(), !gfxsw::skip_ao(), &on)) {

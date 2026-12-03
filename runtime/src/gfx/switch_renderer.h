@@ -27,6 +27,9 @@ void set_shadow_distance(int mode);
 // the near shadow cascade's texel-quantized projection (a test lever, off by default)
 bool shadow_near_quant();
 void set_shadow_near_quant(bool on);
+// shadow filtering (the Picture tab, 0..4; a different mask shader per value)
+int shadow_filtering();
+void set_shadow_filtering(int level);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

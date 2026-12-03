@@ -43,6 +43,7 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "gfx/area_sample.h"
+#include "gfx/renderer.h"  // render::shadow_filtering, render::shadow_map_pixels (the sun shadow mask)
 #include "gx2/gx2.h"
 #include "gx2/gx2_cmd.h"
 #include "platform/host.h"
@@ -100,8 +101,13 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 3;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 7;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                        // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
+                                       // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
+                                       //      undersampler far - both failed, gfx/area_sample.h)
+                                       // 6: the same lookup as a fixed 6x6 texel box (gfx/area_sample.h)
+                                       // 7: that box per Shadow filtering level (2x2 .. 5x5 taps); a key changed
+                                       //    meaning, so the old records must not answer for it
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1334,9 +1340,16 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     const uint32_t unfetched = vertex ? LatteDecompiler_UnfetchedVertexInputs(regs, fetch) : 0;
     (void)coreHash;  // (this fork, #37) the draw path's broad hash: variant_core keys the variant
     auto keyFor = [&](uint32_t units, uint32_t exports) {
-        return (variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
-               (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
-               uint64_t(unfetched) * 0x9E3779B97F4A7C15ull;
+        // the sun shadow mask's source depends on its Shadow filtering level (gfx/area_sample.h): one
+        // variant per level, and per map width since the filter's texel is baked into it, so the Picture
+        // tab's setting switches between compiled masks while the game runs
+        const uint64_t shadowFilter = !vertex && size == 2112 && render::shadow_filtering() > 0
+            ? 0x51ED270B4A1C8F35ull ^ uint64_t(render::shadow_map_pixels()) ^ (uint64_t(render::shadow_filtering()) << 40)
+            : 0;
+        return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
+                (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
+                uint64_t(unfetched) * 0x9E3779B97F4A7C15ull) ^
+               shadowFilter;
     };
     auto known = textureUnits.find(base);
     auto knownExports = vertex ? exportMasks.find(base) : exportMasks.end();
@@ -1417,6 +1430,12 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // not per session).
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
+        // the sun shadow mask: its lookup filtered over a box of shadow-map texels (area_sample.h, the
+        // thin-caster boil), as wide as the Picture tab's Shadow filtering level; its own identity,
+        // Fix::GatherRays, is unique to it
+        const int filtering = render::shadow_filtering();
+        if (areaFix.fix == gfx::area_sample::Fix::GatherRays && filtering > 0)
+            gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), filtering + 1);
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d sample(s) on the console's grid (upscaled targets)",

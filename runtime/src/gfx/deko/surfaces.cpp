@@ -29,6 +29,7 @@
 #include "Cafe/HW/Latte/LatteAddrLib/LatteAddrLib.h"
 #include "dk_capture.h"
 #include "gfx/render_mips.h"
+#include "gfx/renderer.h"  // render::set_shadow_map_pixels (the trace's texel size)
 #include "gfx/shadow_distance.h"
 #include "dk_draw.h"
 #include "dk_surfaces.h"
@@ -795,14 +796,16 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
-        // The distance mode's factor keeps the texel density close to Default's (High's near pass is
-        // 1.5x the game's with 1.5x maps; Very high's is 3x, so 3.5x maps are slightly finer), and the
+        // The distance mode's factor keeps the texel density at Default's (High's near pass is 1.5x the
+        // game's with 1.5x maps; Very high's is 3.5x with 3.5x maps), and the
         // player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x mean the same thing in every
         // mode. The only limit is memory: 4x (4096 square x 3 layers). (Before, Very high floored the
         // product at 3x and High capped it at 2x, so 0.5x and 2x were largely ignored.)
         const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
         const float k = very ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
-        return std::min(g_shadowFrame * k, 4.0f);
+        const float want = std::min(g_shadowFrame * k, 4.0f);
+        render::set_shadow_map_pixels(int(1024.0f * want + 0.5f));  // (Shadow filtering's texel step)
+        return want;
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
     if (g_resFrame == 1.0f) return 1.0f;

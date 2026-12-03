@@ -73,10 +73,14 @@ baseline built before that option: for a like-for-like comparison leave `switchS
 
 Picture tab > Shadow distance also changes the shadow pass: High makes the near pass 1.5x the game's near
 pass and keeps the middle and actor pass lengths (1.5x the map size), and Very high makes the near pass
-3x the near pass and keeps the other lengths (3.5x maps with a 3x floor and a 4x cap; the heaviest
+3.5x the near pass and keeps the other lengths (3.5x maps with a 3x floor and a 4x cap; the heaviest
 setting). Leave
 `switchShadowDistance` out of the comparison's settings.ini, or use `raw shadowdistance default` in a toggle;
 the perf recorder logs it as part of the boot conditions.
+
+Picture tab > Shadow filtering adds compares to the sun shadow mask (4, 9, 16 or 25 a pixel instead of the
+game's 2). It is **off by default**, so a fresh settings.ini needs nothing; if the card has
+`switchShadowFiltering` set, leave it out of the comparison (or `raw shadowfilter 0`).
 
 ## Rules for agents
 
