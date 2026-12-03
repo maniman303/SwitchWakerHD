@@ -139,7 +139,11 @@ Candidates, cheapest first:
    as a stabilisation**: a *bigger* cascade is the opposite of what thin shadows need. If the fit's size
    is ever quantised (item 2), quantise it around the game's own layout, never widen it.
 2. **Quantise the fit's size** instead (round the cropped radius up to a coarse step), so the scale changes
-   in rare steps rather than every frame; keeps HD's camera-following splits.
+   in rare steps rather than every frame; keeps HD's camera-following splits. **Worked out in
+   [docs/shadow-middle-pass-plan.md](shadow-middle-pass-plan.md)**: the mode-2 crop's side is
+   `mWorkspace.mDiameter`, the camera frustum slice's largest corner-to-corner distance (the far plane's
+   diagonal), recomputed every shadow pass from the camera's band; the plan holds and quantises it per
+   context with a peak-hold, never below the game's own value.
 3. **Fixed cascade regions** (BlueWake's own approach: 1,250 / 5,000 / 20,000 units with a fixed spread,
    moved by whole texels). The most radical and the most stable; loses HD's adaptive fit.
 4. **Whole-texel stepping of the crop origin** is already the game's behaviour (mode 2), so the remaining

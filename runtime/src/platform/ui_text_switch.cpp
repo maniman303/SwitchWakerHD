@@ -545,22 +545,16 @@ const MenuTexts kMenuEnglish = {
     .shadowDistanceDefault = "Default",
     .shadowDistanceHigh = "High",
     .shadowDistanceVeryHigh = "Very high",
-    .shadowDistanceDefaultTip = "The game's own cascade distances. Default.",
-    .shadowDistanceHighTip = "The near pass is 1.5x the game's near span; the middle and actor passes keep their lengths (shifted out by the extra half span). The maps are 1.5x larger. More shadow draws and GPU time.",
-    .shadowDistanceVeryHighTip = "The near pass is 3.5x the game's near span (3x plus a further 0.5x of it); the middle and actor passes keep their lengths (shifted out by the extra two and a half spans). The maps render at 3.5x to 4x, at every Shadow maps level. The heaviest setting.",
+    .shadowDistanceDefaultTip = "The game's own shadow distance (default).",
+    .shadowDistanceHighTip = "Shadows keep their detail 1.5x farther from the camera, at a small cost in frame rate.",
+    .shadowDistanceVeryHighTip = "Shadows keep their detail 3.5x farther from the camera, at the highest cost in frame rate.",
     .shadowFilteringLabel = "Shadow filtering",
     .shadowFilteringOff = "Off (default)",
     .shadowFilteringLow = "Low",
     .shadowFilteringMedium = "Medium",
     .shadowFilteringHigh = "High",
     .shadowFilteringVeryHigh = "Very high",
-    .shadowFilteringHelp = "Widens the sun shadow lookup so thin shadows stop flickering as you walk past them (leaves,\n"
-        "grass, fences, poles): each pixel reads a small box of the shadow map instead of a single point, so a leaf\n"
-        "crossing a texel fades over several texels instead of switching on and off. Off is the game's own lookup\n"
-        "and the fastest. Low reads a 4-texel box (4 compares a pixel), Medium 6 texels (9 compares, the balance\n"
-        "the port was tested with), High 8 texels (16 compares), Very high 10 texels (25 compares). The cost is GPU\n"
-        "time in every frame that draws sun shadows, and shadows get slightly softer as the box widens.\n"
-        "Default: off.",
+    .shadowFilteringHelp = "Smooths the edge of the sun's shadows so thin shadows (leaves, grass, fences) stop flickering as you walk past them. Higher values are smoother but cost GPU time; off is the game's own look.",
     .ao = "Ambient occlusion",
     .aoHelp = "The soft dark corners and creases the game adds where surfaces meet. Off draws them flat and is "
         "about 1%\n"
@@ -730,23 +724,16 @@ const MenuTexts kMenuSpanish = {
     .shadowDistanceDefault = "Normal",
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Muy alta",
-    .shadowDistanceDefaultTip = "Las distancias de cascada del juego. Por defecto.",
-    .shadowDistanceHighTip = "El pase cercano es 1.5x el tramo cercano del juego; el medio y el de actores mantienen sus longitudes (desplazados por el medio tramo extra). Los mapas son 1.5x mas grandes. Mas dibujos de sombra y GPU.",
-    .shadowDistanceVeryHighTip = "El pase cercano es 3.5x el tramo cercano del juego (3x mas otro 0.5x); el medio y el de actores mantienen sus longitudes (desplazados por los dos tramos y medio extra). Los mapas se dibujan 3.5x a 4x en todos los niveles de Mapas. La opcion mas pesada.",
+    .shadowDistanceDefaultTip = "La distancia de sombras del juego (por defecto).",
+    .shadowDistanceHighTip = "Las sombras conservan su detalle 1.5x mas lejos de la camara, con un coste pequeno en fps.",
+    .shadowDistanceVeryHighTip = "Las sombras conservan su detalle 3.5x mas lejos de la camara, con el mayor coste en fps.",
     .shadowFilteringLabel = "Filtrado de sombras",
     .shadowFilteringOff = "Desactivado (por defecto)",
     .shadowFilteringLow = "Bajo",
     .shadowFilteringMedium = "Medio",
     .shadowFilteringHigh = "Alto",
     .shadowFilteringVeryHigh = "Muy alto",
-    .shadowFilteringHelp = "Ensancha la lectura de la sombra del sol para que las sombras finas dejen de parpadear al pasar\n"
-        "cerca (hojas, hierba, vallas, postes): cada pixel lee una pequena caja del mapa de sombras en lugar de un\n"
-        "solo punto, asi que una hoja que cruza un texel se desvanece a lo largo de varios texels en vez de\n"
-        "encenderse y apagarse. Desactivado es la lectura del propio juego y la mas rapida. Bajo lee una caja de 4\n"
-        "texels (4 lecturas por pixel), Medio 6 texels (9 lecturas, el equilibrio con el que se probo el port),\n"
-        "Alto 8 texels (16 lecturas), Muy alto 10 texels (25 lecturas). Cuesta tiempo de GPU en cada fotograma que\n"
-        "dibuja sombras del sol, y las sombras se ven algo mas suaves cuanto mas se ensancha la caja.\n"
-        "Por defecto: desactivado.",
+    .shadowFilteringHelp = "Suaviza el borde de las sombras del sol para que las sombras finas (hojas, hierba, vallas) dejen de parpadear al pasar. Mas valor es mas suave pero cuesta GPU; desactivado es el aspecto del juego.",
     .ao = "Oclusión ambiental",
     .aoHelp = "Las esquinas y pliegues suavemente oscuros que el juego añade donde se juntan superficies. "
         "Desactivada, se dibujan\n"
@@ -925,23 +912,16 @@ const MenuTexts kMenuFrench = {
     .shadowDistanceDefault = "Normale",
     .shadowDistanceHigh = "Haute",
     .shadowDistanceVeryHigh = "Tres haute",
-    .shadowDistanceDefaultTip = "Les distances de cascade du jeu. Par defaut.",
-    .shadowDistanceHighTip = "La passe proche fait 1.5x la portee proche du jeu ; les passes moyenne et des acteurs gardent leurs longueurs (decalees du demi-troncon en plus). Les cartes sont 1.5x plus grandes. Plus de dessins et de GPU.",
-    .shadowDistanceVeryHighTip = "La passe proche fait 3.5x la portee proche du jeu (3x plus 0.5x en plus) ; les passes moyenne et des acteurs gardent leurs longueurs (decalees des deux troncons et demi en plus). Les cartes sont rendues de 3.5x a 4x, a tous les niveaux de Cartes. L'option la plus lourde.",
+    .shadowDistanceDefaultTip = "La distance des ombres du jeu (par defaut).",
+    .shadowDistanceHighTip = "Les ombres gardent leur detail 1.5x plus loin de la camera, pour un cout modeste en images par seconde.",
+    .shadowDistanceVeryHighTip = "Les ombres gardent leur detail 3.5x plus loin de la camera, pour le cout le plus eleve en images par seconde.",
     .shadowFilteringLabel = "Filtrage des ombres",
     .shadowFilteringOff = "Desactive (par defaut)",
     .shadowFilteringLow = "Faible",
     .shadowFilteringMedium = "Moyen",
     .shadowFilteringHigh = "Eleve",
     .shadowFilteringVeryHigh = "Tres eleve",
-    .shadowFilteringHelp = "Elargit la lecture de l'ombre du soleil pour que les ombres fines cessent de scintiller quand on\n"
-        "passe devant (feuilles, herbe, clotures, poteaux) : chaque pixel lit une petite boite de la carte d'ombres\n"
-        "au lieu d'un seul point, si bien qu'une feuille traversant un texel s'estompe sur plusieurs texels au lieu\n"
-        "de s'allumer et s'eteindre. Desactive est la lecture du jeu et la plus rapide. Faible lit une boite de 4\n"
-        "texels (4 lectures par pixel), Moyen 6 texels (9 lectures, le compromis teste), Eleve 8 texels (16\n"
-        "lectures), Tres eleve 10 texels (25 lectures). Cela coute du temps GPU a chaque image qui dessine les\n"
-        "ombres du soleil, et les ombres deviennent un peu plus douces a mesure que la boite s'elargit.\n"
-        "Par defaut : desactive.",
+    .shadowFilteringHelp = "Adoucit le bord des ombres du soleil pour que les ombres fines (feuilles, herbe, clotures) ne scintillent plus quand on passe devant. Plus la valeur est haute, plus c'est doux et plus cela coute de GPU ; desactive donne l'aspect du jeu.",
     .ao = "Occlusion ambiante",
     .aoHelp = "Les coins et plis légèrement sombres que le jeu ajoute là où les surfaces se rejoignent. Désactivée, "
         "ils sont\n"
@@ -1123,22 +1103,16 @@ const MenuTexts kMenuGerman = {
     .shadowDistanceDefault = "Standard",
     .shadowDistanceHigh = "Hoch",
     .shadowDistanceVeryHigh = "Sehr hoch",
-    .shadowDistanceDefaultTip = "Die Kaskadenabstande des Spiels. Standard.",
-    .shadowDistanceHighTip = "Der nahe Durchgang ist 1.5x die Nahe des Spiels; der mittlere und der Akteur-Durchgang behalten ihre Langen (um die zusatzliche halbe Spanne verschoben). Die Karten sind 1.5x grosser. Mehr Draws und GPU-Zeit.",
-    .shadowDistanceVeryHighTip = "Der nahe Durchgang ist 3.5x die Nahe des Spiels (3x plus weitere 0.5x); der mittlere und der Akteur-Durchgang behalten ihre Langen (um die zweieinhalb zusatzlichen Spannen verschoben). Die Karten werden auf jeder Kartenstufe mit 3.5x bis 4x gerendert. Die schwerste Option.",
+    .shadowDistanceDefaultTip = "Die Schattenweite des Spiels (Standard).",
+    .shadowDistanceHighTip = "Schatten behalten ihre Details 1.5x weiter von der Kamera entfernt, mit geringen Kosten bei den Bildraten.",
+    .shadowDistanceVeryHighTip = "Schatten behalten ihre Details 3.5x weiter von der Kamera entfernt, mit den höchsten Kosten bei den Bildraten.",
     .shadowFilteringLabel = "Schattenfilterung",
     .shadowFilteringOff = "Aus (Standard)",
     .shadowFilteringLow = "Niedrig",
     .shadowFilteringMedium = "Mittel",
     .shadowFilteringHigh = "Hoch",
     .shadowFilteringVeryHigh = "Sehr hoch",
-    .shadowFilteringHelp = "Verbreitert die Abfrage des Sonnenschattens, damit dünne Schatten beim Vorbeigehen nicht mehr\n"
-        "flimmern (Blätter, Gras, Zäune, Pfosten): Jedes Pixel liest ein kleines Feld der Schattenkarte statt eines\n"
-        "einzelnen Punkts, sodass ein Blatt, das einen Texel kreuzt, über mehrere Texel ausblendet, statt an- und\n"
-        "auszuschalten. Aus ist die Abfrage des Spiels und die schnellste. Niedrig liest ein 4-Texel-Feld (4\n"
-        "Abfragen je Pixel), Mittel 6 Texel (9 Abfragen, der getestete Kompromiss), Hoch 8 Texel (16 Abfragen),\n"
-        "Sehr hoch 10 Texel (25 Abfragen). Das kostet GPU-Zeit in jedem Bild mit Sonnenschatten, und die Schatten\n"
-        "werden etwas weicher, je breiter das Feld ist. Standard: aus.",
+    .shadowFilteringHelp = "Glattet den Rand des Sonnenschattens, damit dünne Schatten (Blätter, Gras, Zäune) beim Vorbeigehen nicht mehr flimmern. Höhere Werte sind weicher, kosten aber GPU-Zeit; aus ist der Look des Spiels.",
     .ao = "Umgebungsverdeckung",
     .aoHelp = "Die weichen dunklen Ecken und Falten, die das Spiel dort hinzufügt, wo Flächen aufeinandertreffen. "
         "Aus: flach\n"
@@ -1319,22 +1293,16 @@ const MenuTexts kMenuItalian = {
     .shadowDistanceDefault = "Normale",
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Molto alta",
-    .shadowDistanceDefaultTip = "Le distanze delle cascate del gioco. Predefinito.",
-    .shadowDistanceHighTip = "Il passaggio vicino e 1.5x la portata vicina del gioco; quello medio e quello degli attori mantengono le loro lunghezze (spostati della mezza portata in piu). Le mappe sono 1.5x piu grandi. Piu draw e GPU.",
-    .shadowDistanceVeryHighTip = "Il passaggio vicino e 3.5x la portata vicina del gioco (3x piu altri 0.5x); quello medio e quello degli attori mantengono le loro lunghezze (spostati delle due portate e mezza in piu). Le mappe sono rese da 3.5x a 4x, a ogni livello di Mappe. L'opzione piu pesante.",
+    .shadowDistanceDefaultTip = "La distanza delle ombre del gioco (predefinito).",
+    .shadowDistanceHighTip = "Le ombre mantengono il dettaglio 1.5x piu lontano dalla camera, con un piccolo costo in fps.",
+    .shadowDistanceVeryHighTip = "Le ombre mantengono il dettaglio 3.5x piu lontano dalla camera, con il costo piu alto in fps.",
     .shadowFilteringLabel = "Filtro delle ombre",
     .shadowFilteringOff = "Disattivato (predefinito)",
     .shadowFilteringLow = "Basso",
     .shadowFilteringMedium = "Medio",
     .shadowFilteringHigh = "Alto",
     .shadowFilteringVeryHigh = "Molto alto",
-    .shadowFilteringHelp = "Allarga la lettura dell'ombra del sole cosi che le ombre sottili smettano di tremolare quando ci si\n"
-        "passa vicino (foglie, erba, staccionate, pali): ogni pixel legge una piccola area della mappa delle ombre\n"
-        "invece di un solo punto, quindi una foglia che attraversa un texel sfuma su piu texel invece di accendersi\n"
-        "e spegnersi. Disattivato e la lettura del gioco e la piu veloce. Basso legge un'area di 4 texel (4 letture\n"
-        "per pixel), Medio 6 texel (9 letture, il compromesso provato), Alto 8 texel (16 letture), Molto alto 10\n"
-        "texel (25 letture). Costa tempo GPU in ogni fotogramma che disegna le ombre del sole, e le ombre diventano\n"
-        "un po' piu morbide man mano che l'area si allarga. Predefinito: disattivato.",
+    .shadowFilteringHelp = "Addolcisce il bordo delle ombre del sole cosi che le ombre sottili (foglie, erba, staccionate) non tremolino piu quando ci si passa vicino. Valori piu alti sono piu morbidi ma costano GPU; disattivato e l'aspetto del gioco.",
     .ao = "Occlusione ambientale",
     .aoHelp = "Gli angoli e le pieghe leggermente scuri che il gioco aggiunge dove le superfici si incontrano. "
         "Disattivata, sono\n"
@@ -1509,22 +1477,16 @@ const MenuTexts kMenuPortuguese = {
     .shadowDistanceDefault = "Padrao",
     .shadowDistanceHigh = "Alta",
     .shadowDistanceVeryHigh = "Muito alta",
-    .shadowDistanceDefaultTip = "As distancias de cascata do jogo. Padrao.",
-    .shadowDistanceHighTip = "A passagem proxima e 1.5x o alcance proximo do jogo; a media e a dos atores mantem os comprimentos (deslocadas pelo meio alcance extra). Os mapas sao 1.5x maiores. Mais desenhos e GPU.",
-    .shadowDistanceVeryHighTip = "A passagem proxima e 3.5x o alcance proximo do jogo (3x mais outros 0.5x); a media e a dos atores mantem os comprimentos (deslocadas pelos dois alcances e meio extras). Os mapas sao desenhados de 3.5x a 4x, em todos os niveis de Mapas. A opcao mais pesada.",
+    .shadowDistanceDefaultTip = "A distancia das sombras do jogo (padrao).",
+    .shadowDistanceHighTip = "As sombras mantem o detalhe 1.5x mais longe da camara, com um custo pequeno em fps.",
+    .shadowDistanceVeryHighTip = "As sombras mantem o detalhe 3.5x mais longe da camara, com o custo mais alto em fps.",
     .shadowFilteringLabel = "Filtragem de sombras",
     .shadowFilteringOff = "Desativada (padrao)",
     .shadowFilteringLow = "Baixa",
     .shadowFilteringMedium = "Media",
     .shadowFilteringHigh = "Alta",
     .shadowFilteringVeryHigh = "Muito alta",
-    .shadowFilteringHelp = "Alarga a leitura da sombra do sol para que as sombras finas deixem de cintilar quando passamos por\n"
-        "elas (folhas, erva, vedações, postes): cada pixel le uma pequena caixa do mapa de sombras em vez de um\n"
-        "unico ponto, pelo que uma folha que atravessa um texel desvanece ao longo de varios texels em vez de\n"
-        "acender e apagar. Desativada e a leitura do jogo e a mais rapida. Baixa le uma caixa de 4 texels (4\n"
-        "leituras por pixel), Media 6 texels (9 leituras, o equilibrio testado), Alta 8 texels (16 leituras),\n"
-        "Muito alta 10 texels (25 leituras). Custa tempo de GPU em cada fotograma que desenha sombras do sol, e as\n"
-        "sombras ficam um pouco mais suaves a medida que a caixa alarga. Padrao: desativada.",
+    .shadowFilteringHelp = "Suaviza a borda das sombras do sol para que as sombras finas (folhas, erva, vedacoes) deixem de cintilar ao passarmos por elas. Valores mais altos sao mais suaves mas custam GPU; desativada da o aspeto do jogo.",
     .ao = "Oclusão de ambiente",
     .aoHelp = "Os cantos e dobras suavemente escuros que o jogo adiciona onde as superfícies se encontram. Desativada, "
         "desenha tudo plano e fica cerca de 1%\n"

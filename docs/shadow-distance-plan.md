@@ -85,6 +85,13 @@ game's own widths** (200 and 970 units at a normal camera) and only move to the 
 them with the pass made the near transition ~1050 units wide, which the first Eden run showed as a
 blurred shadow that no shadow-map size fixed.
 
+**Read the density table as relative, not absolute** (`docs/shadow-middle-pass-plan.md` section 2): it divides
+the *band length* by the map width, but cascades 1/2 do not crop to their band - mode 2 crops to a square
+whose side is the camera frustum slice's far-plane diagonal, i.e. 2-4x the band length at the layouts here,
+and cascade 2's is sized by its 14,000-unit far plane rather than its 10,575-unit band. The middle and actor
+texels are therefore several times these figures in world units, and the square loses about a third of the
+texels against a tight crop (the note on `render::shadow_near_quant()`).
+
 The cost is the maps: three 3072x3072 D16 layers are ~57 MB at Shadow maps Original (4096x4096 x3,
 ~100 MB, at Shadow maps High, which Very high allows: the 3.5x factor with a 4x cap, so raising the
 Shadow maps setting actually sharpens it). The near and actor passes draw ~12x Default's shadow
