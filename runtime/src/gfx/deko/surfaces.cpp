@@ -795,15 +795,14 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
-        // the distance factor keeps the texel density close to Default's: High's near pass is 1.5x
-        // the game's near span with 1.5x maps; Very high's near pass is 3x the near band, so 3.5x maps
-        // are slightly finer than Default's density, never fewer than 3x (every Shadow maps level stays
-        // sharp) and allow 4x -- 3072 to 4096 square x 3 layers
+        // The distance mode's factor keeps the texel density close to Default's (High's near pass is
+        // 1.5x the game's with 1.5x maps; Very high's is 3x, so 3.5x maps are slightly finer), and the
+        // player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x mean the same thing in every
+        // mode. The only limit is memory: 4x (4096 square x 3 layers). (Before, Very high floored the
+        // product at 3x and High capped it at 2x, so 0.5x and 2x were largely ignored.)
         const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
         const float k = very ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
-        float want = g_shadowFrame * k;
-        if (very && want < 3.0f) want = 3.0f;
-        return std::min(want, very ? 4.0f : 2.0f);
+        return std::min(g_shadowFrame * k, 4.0f);
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
     if (g_resFrame == 1.0f) return 1.0f;

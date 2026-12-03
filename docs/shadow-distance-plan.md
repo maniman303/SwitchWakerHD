@@ -3,21 +3,19 @@
 Status: **implemented** (2026-12-02); the pass lengths were revised the same day to the near-pass-only
 layouts (High 1.5x, Very high 3x near pass; the other passes keep the game's lengths). The Picture tab
 has one shadow setting, **Shadow distance**, saved as `switchShadowDistance`. A separate **Shadow
-passes** option was added the same day, tried and **removed again** (section 6). The console/emulator
-visual check of the final build is still pending. Section 7 has the confirmed shimmer finding: the
-shadow lookup on grazing ground (an anisotropic footprint the mask's 2x2 PCF + two taps cannot
-integrate), plus the cascade seam at the near→middle transition; the tried projection-snap/layout-hold
-and dither changes are not in the tree. The technical reference is
+passes** option was added the same day, tried and **removed again** (section 6). Section 7 records the
+animated-caster shimmer investigation: it is **unresolved** and nothing for it is in the tree; the
+findings, the measured dead ends and the leads for a next attempt are in
 [docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
 ## 1. The setting
 
 | Setting | Choices | What the player gets |
 |---|---|---|
-| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two spans; the middle/far seam at 5365). High renders the maps 1.5x larger; Very high asks 3.5x with a 3x floor and a 4x cap, so it is the heaviest shadow setting. |
+| **Shadow distance** | **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two spans; the middle/far seam at 5365). High renders the maps 1.5x larger, Very high 3.5x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
 
-It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which multiplies the same
-array, and it is capped separately per mode (High 2x, Very high 4x).
+It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which **multiplies** the
+mode's own factor (Default 1x, High 1.5x, Very high 3.5x) in every mode; the only limit is memory, 4x.
 
 ## 2. How the game's sun shadows work
 
@@ -117,13 +115,12 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_renderer.h`, `gfx/deko/backend.cpp` —
   `render::shadow_distance()` / `set_shadow_distance()` (default Default, test default
   `WWHD_SHADOW_DISTANCE=default|high|veryhigh`); the near-cascade projection test lever
-  `shadow_near_quant()` (off by default).
+  `shadow_near_quant()` (off by default); the mask's footprint filter `shadow_lod()` (see section 7).
 - `runtime/src/interp_fx.cpp` — the distance is latched at the start of `hook_02736C10`
   (`drawShadowPass`); `hook_027987BC` applies the split transform before the game's cascade update
-  (`updateShadowSurface`) and keeps the transformed splits for the cull job; `hook_027FB678` applies the
+  (`updateShadowSurface`), keeping the transformed splits for the cull job; `hook_027FB678` applies the
   fade transform before `uploadShadowEnvironment` and **keeps** the transformed fades in the environment
   object, because the main scene and the materials upload the same object again after the shadow pass.
-  (Restoring them there made High last one frame and then look like Default.)
 - `runtime/src/gfx/deko/surfaces.cpp` — High renders the shadow map array at 1.5x the player's Shadow
   maps scale; Very high asks 3.5x with a 3x floor and its own 4x cap (High keeps the 2x cap); the mode
   is latched with the shadow scale and bumps the surface epoch when it changes. The log line is
@@ -133,16 +130,17 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/platform/overlay_switch.cpp` — the Picture tab's row under **Shadow maps**.
 - `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, three choices and tips in all
   six language blocks.
-- `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [default|high|veryhigh]` and
-  `raw shadowquant [0|1]` (live, not saved).
+- `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [default|high|veryhigh]`,
+  `raw shadowquant [0|1]`, `raw shadowlod [0|1|2]` (live, not saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
-  transforms (the near-pass factors and the kept middle/actor lengths), the degenerate/no-fade cases and
-  the setting names (`ctest -R shadow_distance`).
+  transforms (the near-pass factors and the kept middle/actor lengths), the degenerate/no-fade
+  cases and the setting names (`ctest -R shadow_distance`).
 - `runtime/src/gfx/deko/shaders_dk.cpp`, `runtime/src/gfx/area_sample.h`, `tools/switch/dksh_cache/translate.cpp`
   — the shadow mask's console-grid fixes on deko3d (the committed "Port shadows fixes at high res";
   section 7).
-- `tools/recomp/hooks.txt` — `02736C10`, `027987BC`, `027FB678`; `tools/recomp/switch_skip_hooks.txt`
-  keeps them on the Switch for this setting (they also serve the 60 fps interpolation blend).
+- `tools/recomp/hooks.txt` — `02736C10`, `027987BC`, `027FB678`;
+  `tools/recomp/switch_skip_hooks.txt` keeps them on the Switch for this setting (they also serve the
+  60 fps interpolation blend).
 - `tools/switch/perf_test.py` — records `switchShadowDistance` with the boot conditions.
 
 ## 5. How to exercise it
@@ -150,12 +148,11 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - Menu: Picture > **Shadow distance** > Default / High / Very high (saved as `switchShadowDistance`).
 - Debug server: `raw shadowdistance default|high|veryhigh` (live, not saved).
 - `settings.ini`: `switchShadowDistance=default|high|veryhigh` (absent/invalid = Default).
-- Expected at a normal camera (the game's current layout, no forced reference): Default `middle 1000`,
-  `far 3425`, `depth 14000`; High `1485 / 3910 / 14485`; Very high `2940 / 5365 / 15940`. The split
-  follows the game's own `middle` (which moves a little with the camera's boom/height); the transform
-  keeps the near-pass factor and the game's middle/actor lengths. The log prints one
-  `[shadow-distance] <mode> split: ...` and one `... fade: ...` line per mode change, and `[dk] shadow
-  map` shows the array's size.
+- Expected at a normal camera: Default `middle 1000`, `far 3425`, `depth 14000`; High `1485 / 3910 /
+  14485`; Very high `2940 / 5365 / 15940`. The split follows the game's own `middle` (which moves a
+  little with the camera's boom/height); the transform keeps the near-pass factor and the game's
+  middle/actor lengths. The log prints one `[shadow-distance] <mode> split: ...` and one `... fade: ...`
+  line per mode change, and `[dk] shadow map` shows the array's size.
 - The far cascades use the game's **texel-quantized cropped projection** (mode 2) instead of the retail
   fit: at the first shadow pass the port finds the retail tuning block by its 18-float signature and sets
   `mOtherMode` (base + 0x4A) to 0 (`[shadow] far cascades: texel-quantized projection (tuning ........)`).
@@ -164,18 +161,12 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - Watch for: casters at the new far edges (the cull job must see the same splits), no band at the old
   middle, and shadow acne on slopes. The maps keep the density, but D16 depth precision over the wider
   near range and the 3.5x map's memory/GPU cost are the things to look at.
-- **Near-cascade projection**: the game's far cascades use its cropped mode 2, whose origin
-  `geometry::quantizeDown` puts on the map's texel grid; cascade 0 keeps mode 1, which has no snap, so
-  its origin **swims** by sub-texel amounts as the camera moves. `raw shadowquant 1` (or
-  `WWHD_SHADOW_NEAR_QUANT=1`) gives cascade 0 the game's own quantized, cropped mode 2 by writing the
-  surface view's `mMode` (`surface + 0x2C0`, stride `0x5B4`, `+0x7C`) to 2 before
-  `updateShadowSurface`; it is **off by default** because mode 2 also crops the map to the bounds'
-  diameter (a square), which loses roughly a third of the near cascade's texels and reads as blur
-  (seen on Eden, 2026-12-02). A port-side snap of mode 0/1's render matrix was tried and is described
-  with the grazing finding in section 7; it is not in the tree.
-- **The remaining shimmer is the grazing-ground lookup**, not the split math: see section 7 and
-  `docs/shadow-sampling-breakdown.md`. The next fix is a footprint-aware (anisotropic) PCF in the
-  mask shader.
+- **The animated-caster shimmer** is still open: it is on the thin animated shadows in **both** the
+  near and the middle cascade (section 7), so the cascade grid is only one of two candidates, the
+  other being the 960x540/480x270 mask chain's resolution of a one-texel shadow. The log's
+  `[shadow-grid]` lines (`docs/shadow-sampling-breakdown.md` 4) measure whether the lookup grids still
+  move; the Dev tab's two Shadows (test) rows are the grid-side test. The grazing-footprint filter is
+  removed.
 
 
 ## 6. History: the removed Passes setting
@@ -199,46 +190,36 @@ cascade 0's draw lists (`027F1088`) and let cascade 1 cover `[near, far]`. It wa
 This is also why the setting has no "Low": the useful cheap option was "less detail", and that is what
 the game's own **Shadow maps** setting already does, without changing the cascade layout.
 
-## 7. The shimmer while moving: the confirmed finding
+## 7. The shimmer while moving: the animated-caster finding
 
-Reported after High/Very high shipped: while Link walks or runs the sun-shadow edges buzz/shimmer,
-and they are steady when only the camera turns. Several mechanisms were tried and measured
-(2026-12-02); the current tree is back to the base plus the committed area-sample grid fixes, and the
-remaining work is a mask-shader change.
+Reported after High/Very high shipped: while Link walks or runs the sun-shadow edges buzz/shimmer;
+standing still is stable, and inanimate shadows (rocks, walls, a static ground shadow) are stable at
+every view and distance. The player's later test isolated it: the shimmering shadows are the
+**animated casters** (trees, grass). Their shadows are stable when Link stands, even while the objects
+sway; they start to noise when he moves.
 
-- **The confirmed cause: the shadow lookup on a grazing receiver.** The player found the shimmer is
-  on the **ground/terrain only** (rocks and walls are clean) and that **looking down is clean while a
-  shallow view shimmers**. Same caster, receiver and sun; only the screen-space footprint of the
-  shadow-map lookup changes. The ground at a shallow view spans many shadow texels per mask pixel
-  along one axis (at Very high roughly 7-8 texels/pixel at 2940 units), and the mask's lookup is a
-  2x2 hardware PCF plus two small taps -- isotropic in map-texel space -- so it undersamples the
-  stretched footprint. A wall or a steep view has a compact footprint and is clean. This is the
-  anisotropic minification of the shadow lookup; it cannot be fixed with the sampler's anisotropic
-  setting, because the shadow map is a D16 depth-compare texture with one mip. The fix is a
-  footprint-aware PCF in the mask shader (see `docs/shadow-sampling-breakdown.md`, section 5.2).
-- **The cascade seam is the transition, not the near field.** At the near→middle transition the mask
-  cross-fades two renderings of the same shadow with different texel sizes and normal biases
-  (`mCascadeScales` 0.5 vs 2.0 texels), so the shadow changes size and its edge noise changes there.
-  Very high's seam is milder because it is farther out and its middle pass is shorter/denser; that is
-  why the user preferred it. It cannot explain the shimmer inside one cascade.
-- **What was tried and reverted (findings kept).**
-  - The mask's two comparison taps are dithered by a hash of the mask's **screen uv**
-    (`passParameterSem3`, the same uv as the scene-depth gather), not the shadow map's uv. Keying it
-    per pixel (`gl_FragCoord`) gave a small improvement, but it is not the main cause; that change is
-    not in the tree.
-  - The near cascade is the only one without a texel-snapped projection origin (the game's mode 1; the
-    far cascades use its quantized mode 2). Snapping it in `configureProjection` (the engine's own
-    `quantizeDown` on the render matrix's translation) and holding a normal stage's layout at
-    30/1000/3425/14000 (the game's `middle` follows the camera's boom/height every step) made a build
-    that was much better but not clean. Those changes are not in the tree; the finding (the
-    camera-following band and the unsnapped origin are real but secondary to the grazing footprint)
-    is kept.
-  - Shadow maps 0.5x vs 2x changed little at Very high; at Default 0.5x is clearly worse (the far
-    cascade's own resolution). The area-sample fixes (the Gaussian taps and gather rays on upscaled
-    targets) are in the tree (commit "Port shadows fixes at high res") and help the 1.5x part.
+- **Ruled out: the cascades' grid follows the camera.** Cascade 0 (near) uses the game's **mode 1**
+  projection, whose origin is not texel quantized; the far cascades use mode 2, whose crop origin
+  `geometry::quantizeDown` puts on the map's texel grid. A test build snapped cascade 0's origin and
+  held a normal stage's band; it changed nothing visible, and the **middle cascade (already snapped by
+  the game) shimmers too**, so the grid is not the cause. Removed.
+- **The shape of the problem**: within one animated shadow the **far** edges boil and the
+  near ones are stable, walking **toward/away** boils them while walking **across** does not,
+  **close** is worse than far, and **freezing the wind sway changes nothing**. So a per-pixel
+  **position** jumps as the camera moves - not the caster, the grid or the shadow's motion
+  on screen. The breakdown's sections 4-6 have the shader analysis, everything that was
+  tried and the leads for a next attempt.
+- **The cascade seam is separate.** At the near-to-middle transition the mask cross-fades two renderings
+  with different texel sizes and biases (`mCascadeScales` 0.5 vs 2.0 texels): the shadow changes size
+  and noise there. The High/Very high pass lengths keep the middle pass's density; the seam is not
+  the animated-caster shimmer.
+- **The area-sample fixes** (the Gaussian taps and gather rays on upscaled targets; commit "Port
+  shadows fixes at high res") remain for the 1.5x mask. The per-pixel dither rewrite was a small
+  change and is not in the tree.
 - **The distance layouts now** (2026-12-02): High grows only the near pass to 1.5x the game's and
   keeps the middle/actor pass lengths; Very high grows only the near pass to 3x and keeps the other
   lengths. Section 3 has the numbers.
+
 
 
 ## Appendix: addresses and offsets (retail RPX, for debugging)
@@ -249,7 +230,7 @@ remaining work is a mask-shader change.
 | `updateShadowSurface` (split array read) | `0x027987BC` |
 | `uploadShadowEnvironment` | `0x027FB678` |
 | cull cascade setup (`updateShadowView`) | `0x027C93A8` |
-| `agl::shadow::configureProjection` (render cascade matrix; the near origin is unsnapped in mode 1) | `0x027C8270` |
+| `agl::shadow::configureProjection` (cascade projection) | `0x027C8270` |
 | `ShadowContext::mCroppedProjection` (rows 0/1 col 3 = clip origin) | `+0x284` (x `+0x290`, y `+0x2A0`) |
 | `hdShadowSurface_l::mCascadeCount` | `+0x254` |
 | `hdShadowSurface_l::mpDistances` | `+0x264` |
