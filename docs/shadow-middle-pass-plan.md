@@ -1,11 +1,10 @@
 # Stabilising the middle-pass sun shadows (research)
 
-Status: **4 A and B implemented** (2026-12-03); the `tight` side (the slice's footprint held) for the
-middle/actor cascades is the denser mode this page proposes, on only while the Picture tab's Shadow
-filtering is on (any level but 0, which is its default), pending a console test. **Code/doc mismatch to
-resolve:** the runtime's initializer (`g_shadowFit` in `renderer.cpp`) defaults to **`quantize`**, while
-this page and the `shadow_fit.h`/`renderer.h` comments say `tight`; the console test decides, and until
-then the code's `quantize` is what a fresh install runs. The near pass is stable
+Status: **4 A and B implemented** (2026-12-03); the crop side's Dev row is **Off / Quantize / Tight** (the
+`hold` diagnostic was removed with the other test levers, 2026-12-03) and the startup value is
+**`quantize`** (`g_shadowFit` in `renderer.cpp`; `tight`, the slice's footprint held, is the denser
+choice). It runs only while the Picture tab's Shadow filtering is on (any level but 0, which is its
+default). The near pass is stable
 after the Picture tab's
 **Shadow filtering** (`docs/shadow-sampling-breakdown.md` 5 B0): the map's grid does not move while walking
 (the measurement in that page's section 3: 0.0 ppm drift on cascade 0), so the widened lookup turns the
@@ -30,9 +29,8 @@ origin swims on the far maps (`stabilize_far_cascades`, `interp_fx.cpp`; retail'
 `hdLayerShadow` tuning block, `mOtherMode`). Mode 2 is the game's **cropped** projection: its translation
 is put on the map's texel grid by `geometry::quantizeDown`, which is why the origin does not crawl. The
 port already knows the other side of that bargain: the same crop is a **square** sized by the bounds'
-diameter, which "throws away ~a third of the texels" against a tight crop (the note on
-`render::shadow_near_quant()` in `gfx/renderer.h`, added when the near cascade was given mode 2 for an A/B
-and rejected as blur).
+diameter, which "throws away ~a third of the texels" against a tight crop (the port's note added when the
+near cascade was given mode 2 for an A/B and rejected as blur; that A/B lever has since been removed).
 
 So the near pass has one bug and got it fixed (the lookup's binary flip). The middle pass has *two*: the
 same lookup flip, which Shadow filtering already reduces, and a map that is **re-rasterised on a new grid
@@ -142,7 +140,7 @@ second as the 30 fps one.
 *band length / map width* (0.95 / 2.4 / 10.3 at Default). The mode-2 crop is not the band: it is the far
 plane's diagonal of the slice, i.e. **2-4x the band length** at the game's layouts, and cascade 2's is sized
 by its 14,000-unit far plane rather than its 10,575-unit band. The real middle-pass texel is therefore
-several times the documented figure, on top of the square-vs-tight loss the port's `shadow_near_quant` note
+several times the documented figure, on top of the square-vs-tight loss the port's note on the mode-2 square
 describes. Read those tables as *relative* (near vs middle vs actor), and take the absolute numbers from the
 new log line. This also explains why the *actor* pass looks like a blur at distance and why the middle pass
 is the one that boils first.
@@ -233,8 +231,8 @@ Implementation (**in the tree**, 2026-12-03):
   noise.
 - `runtime/src/gfx/shadow_fit.h` (new): the pure part - `ShadowFitState` / `ShadowFitParams` /
   `shadow_fit_apply(state, need, logicStep, mode, params)`, `shadow_fit_ladder` and
-  `shadow_fit_tight_side(corners, transform, projection, margin)`, the four values
-  (`off` / `hold` / `quantize` / `tight`) and their names. The shipped parameters: **45 logic steps** (1.5 s)
+  `shadow_fit_tight_side(corners, transform, projection, margin)`, the three values
+  (`off` / `quantize` / `tight`) and their names. The shipped parameters: **45 logic steps** (1.5 s)
   window, **16 steps a doubling** (at most +4.4 %), shrink only once the peak's ladder is **2 steps**
   (8.3 %) below the held side. Tests in `runtime/tools/shadow_fit_test.cpp` + CMakeLists
   (`ctest -R shadow_fit`): never below the need (over a random walk of the band), ladder membership and
@@ -253,16 +251,16 @@ Implementation (**in the tree**, 2026-12-03):
   it (the margin argument in the header). `f_027C8270_orig` is declared **weak**: a `build/gen` translated
   before the hook links (the runtime is inert), and `hook_02736C10` says so once in the log when the fit is on.
 - `runtime/src/gfx/renderer.{h,cpp}`, `gfx/deko/backend.cpp`, `gfx/switch_renderer.h`: the lever,
-  **default `tight`**, plus `shadow_fit_active()` - it only runs while the Picture tab's **Shadow
+  **default `quantize`**, plus `shadow_fit_active()` - it only runs while the Picture tab's **Shadow
   filtering** is on (any level but 0, its default), so the shipped coupling is "filtering on, hold on";
-  `off` is kept for an A/B and for a bug report; `WWHD_SHADOW_FIT=off|hold|quantize|tight` at start.
-- `runtime/src/platform/debug_switch.cpp`: `raw shadowfit [off|hold|quantize|tight]` (live, not saved, and
+  `off` is kept for an A/B and for a bug report; `WWHD_SHADOW_FIT=off|quantize|tight` at start.
+- `runtime/src/platform/debug_switch.cpp`: `raw shadowfit [off|quantize|tight]` (live, not saved, and
   it says `inactive: Shadow filtering is off` when the gate closes), and the log
   `[shadow-fit] <context> crop side A -> B (game ..., band far ..., +x.x%)` once per change.
-- `runtime/src/platform/overlay_switch.cpp`: the Dev tab's **Shadows (A/B test)** rows - *Middle and actor
-  shadow crop side* (Off / Hold / Quantize / Tight) and *Texel-quantize the near shadow cascade* (the existing
-  `shadowquant` lever) - so the A/B can be flipped in the game menu on the console and in Eden, where the
-  debug server's `raw` commands are not available. English, behind "Show developer options", not saved.
+- `runtime/src/platform/overlay_switch.cpp`: the Dev tab's **Shadows (A/B test)** row - *Middle and actor
+  shadow crop side* (Off / Quantize / Tight) - so the A/B can be flipped in the game menu on the console and
+  in Eden, where the debug server's `raw` commands are not available. English, behind "Show developer
+  options", not saved.
 - `runtime/src/gfx/deko/surfaces.cpp`: **Very high's map factor 3.5 -> 4.0** (the cap), so its near pass is
   0.83 units/texel against Default's 0.95 (14 % denser; 3.5x maps only kept Default's density). The formula
   stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
@@ -312,7 +310,7 @@ does (`WWHD_SHADOW_FIT=tight`, the default; `quantize` keeps the game's diagonal
   centre the game picks is always inside. Casters that can cast into the view keep their light-space x/y
   under the light's orthographic projection, so a tighter square cannot cut their shadows off.
 - **The gain:** about a third more texels a unit of area for the middle and actor maps at no GPU cost, and
-  finer texels also mean less shimmer to start with (the port's own note on `shadow_near_quant`: the square
+  finer texels also mean less shimmer to start with (the port's own note on the mode-2 square: it
   "throws away ~a third of the texels").
 - Not done: a *rectangle* crop (the square still loses the footprint's aspect, up to 2x area for a wide
   slice). That needs the port to rewrite `mCroppedProjection`'s rows 0/1 *and* the `mSecondProjection`

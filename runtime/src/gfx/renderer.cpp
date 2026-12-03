@@ -73,13 +73,6 @@ std::atomic<int> g_shadowDistance{[] {
     const int m = shadow_distance_from_name(e);
     return m >= 0 ? m : int(kShadowDistanceDefault);
 }()};
-// the near cascade's texel-quantized projection: off by default -- the game's mode 2 also crops the
-// map to the bounds' diameter (a square), which throws away ~a third of the texels on the wide near
-// cascade and reads as blur; the lever stays for the pop A/B
-std::atomic<bool> g_shadowNearQuant{[] {
-    const char* e = std::getenv("WWHD_SHADOW_NEAR_QUANT");
-    return e && std::strcmp(e, "0") != 0;
-}()};
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
@@ -103,12 +96,6 @@ void set_shadow_distance(int mode) {
     if (g_shadowDistance.exchange(m) != m)
         LOG("[render] shadow distance %s (from the next shadow pass)", shadow_distance_name(m));
 }
-bool shadow_near_quant() { return g_shadowNearQuant.load(std::memory_order_relaxed); }
-void set_shadow_near_quant(bool on) {
-    if (g_shadowNearQuant.exchange(on) != on)
-        LOG("[render] near cascade projection %s (from the next shadow pass)",
-            on ? "texel-quantized" : "the game's");
-}
 std::atomic<int> g_shadowFit{[] {
     const char* e = std::getenv("WWHD_SHADOW_FIT");
     const int m = shadow_fit_from_name(e);
@@ -121,22 +108,11 @@ void set_shadow_fit(int mode) {
         LOG("[render] shadow fit %s (%s; from the next shadow pass; only with Shadow filtering on)", shadow_fit_name(m),
             m == kShadowFitTight      ? "the slice's footprint held on a ladder (the middle/actor maps denser)"
              : m == kShadowFitQuantize ? "the game's own crop side held on a ladder"
-             : m == kShadowFitHold     ? "the first side held, never grown (a clip test)"
                                        : "the game's per-frame side");
 }
 bool shadow_fit_active() {
     return shadow_fit_enabled(g_shadowFit.load(std::memory_order_relaxed),
                               g_shadowFiltering.load(std::memory_order_relaxed));
-}
-// Low's merged cascade crop (renderer.h, research 2 C): the slice's footprint, held, unconditionally.
-std::atomic<bool> g_shadowLowTight{[] {
-    const char* e = std::getenv("WWHD_SHADOW_LOW_TIGHT");
-    return !(e && *e && std::strcmp(e, "0") == 0);
-}()};
-bool shadow_low_tight() { return g_shadowLowTight.load(std::memory_order_relaxed); }
-void set_shadow_low_tight(bool on) {
-    if (g_shadowLowTight.exchange(on) != on)
-        LOG("[render] Low's merged cascade crop %s", on ? "the slice's footprint (held)" : "the game's square (the A/B)");
 }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");

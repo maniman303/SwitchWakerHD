@@ -111,7 +111,9 @@ skipped in `hook_02737D54`; its map layer is bound but **no longer cleared every
 drops it from the clear (one fresh clear after a mode/scale change, then skipped), which is A of
 [shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md) 2. The draw count
 drops by about a third (one world pass fewer), while the merged pass's cull radius is the whole
-`[near, far]` band - that is Low's cost beside the 3.5x map (the tight crop is C of the research).
+`[near, far]` band - that is Low's cost beside the 3.5x map. The actor/far cascade (2) keeps the full
+layer: B (an actor quarter map) was tried and reverted (the quarter's draw viewport and the mask's uv
+corner disagree on this renderer; a big moving horizon shadow), and its saving was the smallest of A/C.
 **Why Low's near field is clean** (2026-12-03 finding): in Low the near objects are drawn into
 **cascade 1**, not cascade 0. That means three things at once, and only one of them is the map size:
 the 4x map (density), the **near fade** moving to the near plane (`apply_fade`: `f[0] = near`, so
@@ -175,8 +177,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_renderer.h`, `gfx/deko/backend.cpp` —
   `render::shadow_distance()` / `set_shadow_distance()` (default Default, test default
   `WWHD_SHADOW_DISTANCE=low|default|high|veryhigh`); `shadow_scale()` / `set_shadow_scale()` (the maps
-  factor); the near-cascade projection test lever `shadow_near_quant()` (off by default); the middle/actor
-  crop hold `shadow_fit()` / `shadow_fit_active()` (`gfx/shadow_fit.h`); Shadow filtering's level.
+  factor); the middle/actor crop hold `shadow_fit()` / `shadow_fit_active()` (`gfx/shadow_fit.h`, the Dev
+  tab's Off / Quantize / Tight); Shadow filtering's level.
 - `runtime/src/interp_fx.cpp` — the distance is latched at the start of `hook_02736C10`
   (`drawShadowPass`); `hook_027987BC` applies the split transform before the game's cascade update
   (`updateShadowSurface`), keeping the transformed splits for the cull job; `hook_027FB678` applies the
@@ -185,7 +187,12 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   `hook_02737D54` (`drawShadowCascade`) skips cascade 0 in **Low**: its band is empty, so its map is not
   sampled by any pixel beyond the near split (closer than that the near fade zeroes the shadow anyway),
   while its cull's front/back planes degenerate (they are skipped), so the cascade would otherwise
-  draw the whole view into a map nobody reads. The layer's three targets are bound once for all cascades
+  draw the whole view into a map nobody reads. **The actor cascade (2)** keeps the full layer: B (a
+  draw-viewport quarter + the mask's cascade-2 matrix 0.25, the layer's clear scissored to the quarter)
+  was tried and reverted - on this renderer the viewport quarter and the mask's uv quarter land on
+  opposite corners, so the far band showed one big moving horizon shadow; the code and its Dev/raw
+  levers are gone.
+  The layer's three targets are bound once for all cascades
   (`bindShadowRenderer`) and each cascade's target is bound before its draw, so skipping the cascade leaves
   a cleared, unread layer 0 and nothing else missing. `hook_027C8270` is the middle/actor crop's hold
   (`shadow_fit`, only with Shadow filtering on); it does not touch Low's cascade 0.
@@ -204,8 +211,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, four choices and tips in all
   six language blocks.
 - `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [low|default|high|veryhigh]`,
-  `raw shadowscale [0.5|1|2]`, `raw shadowquant [0|1]`, `raw shadowfilter [0-4]`,
-  `raw shadowfit [off|hold|quantize|tight]` (live, not saved).
+  `raw shadowscale [0.5|1|2]`, `raw shadowfilter [0-4]`,
+  `raw shadowfit [off|quantize|tight]` (live, not saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
   transforms (the near-pass factors, the kept middle/actor lengths and Low's collapsed near band), the
   degenerate/no-fade cases and the setting names (`ctest -R shadow_distance`).

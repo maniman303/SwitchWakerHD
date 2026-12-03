@@ -199,36 +199,21 @@ void set_grass_distance(int distance);
 // change applies from the next one.
 int shadow_distance();
 void set_shadow_distance(int mode);
-// The near cascade's shadow projection: the port texel-snaps cascades 1/2 (stabilize_far_cascades) but
-// cascade 0 keeps the game's unquantized projection, whose edges swim on foliage. 1 gives cascade 0 the
-// same quantized cropped projection -- off by default: its square crop costs ~a third of the near
-// cascade's texels (reads as blur). Live for an A/B; WWHD_SHADOW_NEAR_QUANT=1 at start.
-bool shadow_near_quant();
-void set_shadow_near_quant(bool on);
 // The middle/actor cascades' (mode 2) cropped projection side: the game sizes their square crop from the
 // camera frustum slice's far-plane diagonal every shadow pass, so the map is re-rasterised on a new grid
 // every frame the camera moves - the middle pass's boil in motion (docs/shadow-middle-pass-plan.md).
-// tight (the default) holds the *slice's footprint* side instead of its diagonal (about a third more texels
-// for the middle/actor maps), quantize holds the game's own diagonal side; both a windowed peak on a coarse
-// ladder, never below what the slice needs. hold is the diagnostic that latches the first side and never
-// grows it (a grown band clips); off is the game's own per-frame value for an A/B. The near pass (cascade 0,
-// mode 1) is never touched.
+// tight holds the *slice's footprint* side instead of its diagonal (about a third more texels for the
+// middle/actor maps), quantize holds the game's own diagonal side; both a windowed peak on a coarse
+// ladder, never below what the slice needs. off is the game's own per-frame value for an A/B. The near
+// pass (cascade 0, mode 1) is never touched.
 // It only runs while the Picture tab's Shadow filtering is on (any level but 0, the setting's default): the
 // hold is the companion of the widened lookup, and with the game's own lookup the game's own crop stays, so
 // a fresh install's picture is exactly the game's.
-// gfx/shadow_fit.h; live; WWHD_SHADOW_FIT=off|hold|quantize|tight at start.
+// gfx/shadow_fit.h; live; WWHD_SHADOW_FIT=off|quantize|tight at start; the Dev tab's row.
 int shadow_fit();
 void set_shadow_fit(int mode);
 // Whether the hold is really running: the mode above is not off and Shadow filtering is not off.
 bool shadow_fit_active();
-// Low's merged world cascade (cascade 1): crop it to the slice's tight footprint (the port's
-// shadow_fit_tight_side) and hold it, unconditionally (the player chose Low; this is not Shadow
-// filtering's companion). The tight side spends the 4x map on the slice's footprint instead of its
-// far-plane square, so the near field is finer at the same map (or the same density at a smaller one).
-// Off: the game's square (the A/B). WWHD_SHADOW_LOW_TIGHT=0 at start; live `raw shadowlowtight [0|1]`;
-// not saved. docs/shadow-low-single-pass-gpu-research.md 2 C.
-bool shadow_low_tight();
-void set_shadow_low_tight(bool on);
 // The sun shadow map array's width in texels (1024 times the Shadow maps and distance factors): the
 // cascade projection's texel grid, and what Shadow filtering turns into a texel step (gfx/area_sample.h).
 int shadow_map_pixels();

@@ -120,33 +120,34 @@ zero there.
   unaffected. Frame time: the win is the 4096^2 slice's clear; measure Low vs the previous build in
   the same view.
 
-### B. Give the actor layer its own, smaller map
+### B. Give the actor layer its own, smaller map — **tried and reverted** (2026-12-03)
 
-The array is one texture: **every layer pays the same `N`**. In Low the texture is 3 x 4096^2, but:
+The array is one texture: **every layer pays the same `N`**. In Low the texture is 3 × `N^2`, but:
 
 - layer 0 is unused (A);
-- layer 1 (the merged world) needs the 4x density for the near field;
-- layer 2 is the **actor/far** cascade: its crop is `2.36 * 14000 = 33,000` units, so at 4096 it
-  resolves **8.1** units/texel - still coarse, and the step from 1024 (32 units/texel) to 4096 costs
-  **16x** the clear and the actor raster for a marginal visual gain.
+- layer 1 (the merged world) needs the 3.5x density for the near field;
+- layer 2 is the **actor/far** cascade: its crop is `2.36 * 14000 = 33,000` units, so at 3584/4096 it
+  resolves **~8 units/texel** - the step from 1024 (32 units/texel) to 3584/4096 costs **12-16x** the
+  clear and the actor raster for a marginal visual gain.
 
-Option B1: a **separate actor depth texture at 1024 or 2048**, and a world texture/array at 4096 (one
-layer; the unused near layer disappears). The mask must sample two textures: its cascade index already
-selects the layer; add a branch: cascade 2 -> the actor texture, else -> the world texture. The mask is
-one shader the port already rewrites (`gfx/area_sample.h`, `gfx/deko/shaders_dk.cpp`); the matrices and
-the normalized uv are per-cascade already, so the lookup itself does not change. The `Shadow filtering`
-box is baked from `shadow_map_pixels()`; the actor layer's size differs, so the box must be per-map
-(bake both widths, or keep the game's 2-tap for the actor layer - it is the coarse layer anyway).
-- **Saving**: clear from `3 * 4096^2` to `4096^2 + 1024^2` (≈ 35% of today's bytes); the actor raster
-  16x smaller; memory from ~100 MB to ~35 MB.
-- **Sharpness / pop-in**: the world layer and its density are untouched; the actor shadows are the
-  game's Default resolution (they are far shadows). No seam (the cascade selection is unchanged).
-- **Risk**: medium - a second texture binding and a mask branch; the guest still expects one array (the
-  port controls the mask's binding), and the `is_shadow_map` scaling must stop assuming one array. The
-  auto/HiZ/finish paths for the actor map are the game's.
-- **Alternative**: keep one array but at 2048 and put the merged world in a separate 4096 texture
-  (B1 inverted). The world's 4096 is the sharpness; the other two layers at 2048 are cheap. Same
-  mechanics, perhaps simpler because the actor stays in the array at 2048 and the world is one layer.
+**What was tried (the quarter form, no second sampler):** the actor layer rendered and sampled in the
+top-left quarter (the draw's viewport/scissor, the mask's cascade-2 matrix x/y rows 0.25, the layer's
+clear scissored to the quarter + a margin). Two Eden tests failed:
+1. scaling the draw's `mShadowMatrix` (that is the mask's lookup, not the draw's clip) reduced the
+   **world** shadows;
+2. the corrected viewport form still put the draw's viewport quarter and the mask's uv quarter on
+   **opposite corners** on this renderer (the deko viewport's y versus the texture v), so the far band
+   sampled the layer's stale rest: one big moving shadow over the horizon.
+
+Its saving is also the **smallest of A/B/C** (a quarter of the actor layer's clear/raster; the memory is
+unchanged) and it drops the far actor shadows to the game's 1024 actor resolution. **Reverted**: the
+renderer flag, the Dev checkbox, `raw shadowactorquarter`, the draw viewport override, the clear scissor
+and the environment matrix scaling are removed; the actor cascade keeps the full layer.
+
+The original **B1** (researched, not implemented): a separate actor depth texture at 1024/2048 and a
+world texture/array at 4096; the mask samples two textures with a cascade-2 branch. It saves the memory
+too, but it is a second texture binding and a mask rewrite (the first change that can break the picture).
+Not worth it for a models-only far layer; D is the next real win.
 
 ### C. Crop the merged pass to its footprint, and hold it — **implemented** (2026-12-03)
 
@@ -162,8 +163,9 @@ cascade:
   `mpViews + 0x5B4`) to `shadow_fit_tight_side`, unconditionally (the player chose Low; it is not gated
   on Shadow filtering), held by the existing windowed-peak/ladder `shadow_fit_apply` and its
   `g_fit_state`. The actor cascade (2) and the other distances keep the old rule (the hold only with
-  Shadow filtering). The game's diameter is restored after the call. A Dev checkbox and
-  `raw shadowlowtight [0|1]` (default 1) are the A/B.
+  Shadow filtering). The game's diameter is restored after the call. Low's crop is unconditional; the
+  old Dev checkbox / `raw shadowlowtight` A/B was removed with the other test levers (the crop is the
+  shipped Low behaviour).
 - **Map factor**: Low's mode factor is now **3.5x** (was 4x, the cap). At **Shadow maps 1x** that is
   **3584** instead of 4096: the ~23 % smaller map covers the tight footprint, so the near density is the
   old 4x's when the tight ratio is ≤ 0.875 (the measured middle figure) and finer otherwise. At **Shadow
@@ -181,8 +183,9 @@ cascade:
 - **Verified in Eden** (2026-12-03 21:00): the test camera's tight side was **1463.9** against the
   game's **1925.9** (**0.76x**), held at 1512.3 (one ladder step, +3.3 %); the map was 3584 at Shadow
   maps 1x (0.42 u/texel against the old 4x's 0.47, i.e. ~10 % finer, not a loss), 4096 at 2x, 1792 at
-  0.5x; the `[shadow-layer]` skip followed each rescale; 30 fps, no errors. The `shadowlowtight`
-  A/B (the Dev checkbox) showed the game's square in the `[shadow-fit]` lines (need == game) when off.
+  0.5x; the `[shadow-layer]` skip followed each rescale; 30 fps, no errors. (The old `shadowlowtight`
+  A/B showed the game's square in the `[shadow-fit]` lines when off; it is removed with the other test
+  levers.)
 - **Verify in Eden** (repeat on the console): `1x` vs `2x` maps at the same view; the `[shadow-low]`
   ratio; pan slowly to check the ladder (no per-frame resize); the near/middle/far shadows' edges and
   the screen's edges (no clipped casters); Default/High/Very high unchanged.
@@ -298,20 +301,20 @@ a matrix-only experiment; if it does not, the mask needs a divide and the experi
 | Technique | Clear | World raster | Near sharpness | Pop-in | Risk | Effort |
 |---|---|---|---|---|---|---|
 | A unused layer | -33% | - | same | none | low | small - **implemented** |
-| B actor map | -65% (3x4096 -> 4096 + 1024) | actor 16x less | same | none | medium | medium |
+| B actor map | ~1/4 of layer 2's clear if the scissor applies | actor 1/4 (the quarter viewport) | same near; the actor is the game's Default | none | high (quarter corner) | medium - **tried and reverted** |
 | C tight crop | -23% at maps 1x (3.5x vs 4x) | same near density, less far if N drops | same or better | none (hold) | low-medium | small - **implemented** |
 | D distance warp | 4-9x potential | 4-9x potential | same near, softer far | needs a held warp | high | large |
 | E static cache | large | the largest | fixed by the cache's density | needs a world anchor | high | large |
 
 A, B and C are independent and compose. The order the page recommends:
 
-1. **A + B + C**: **A and C are implemented** (A: the unused layer's clear; C: the merged cascade's
-   tight crop + hold + the 3.5x map factor). **B is deferred**: see section 2 B and the log's clear
-   measurement (the actor layer's clear is a fast clear; B needs a second mask texture, the first change
-   that can break the picture). The remaining low-risk work is none; D is the next large step.
+1. **A and C are the shipped Low** (A: the unused layer's clear; C: the merged cascade's tight crop +
+   hold + the 3.5x map factor). **B is reverted**: the quarter form's far-band corner gives a big
+   moving horizon shadow and its saving is the smallest of the three; the separate-texture B1 needs the
+   mask's second sampler and is not worth it for a models-only far layer. The remaining large step is D.
 2. **D (the distance warp)** is the only path to a *large* N reduction while keeping near sharpness.
    Prototype it behind a dev flag after the mask-divide question is answered; if it works, it also makes
-   A/C's savings smaller in absolute terms (a smaller N), but they compose.
+   A/B/C's savings smaller in absolute terms (a smaller N), but they compose.
 3. **E (static cache)** is the longest-term, largest raster idea; research after D, because it needs a
    second depth input in the mask and a world-anchored crop.
 4. Do **not**:

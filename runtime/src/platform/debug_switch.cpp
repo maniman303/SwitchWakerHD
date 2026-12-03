@@ -405,20 +405,14 @@ debugsrv::Reply shadowdistance(const debugsrv::Args& a) {
     }
     return debugsrv::ok(std::string("shadowdistance ") + render::shadow_distance_name(gfxsw::shadow_distance()));
 }
-// "shadowquant [0|1]": the near shadow cascade's texel-quantized projection (live, not saved)
-debugsrv::Reply shadowquant(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_near_quant(atoi(a[0].c_str()) != 0);
-    return debugsrv::ok(std::string("shadowquant ") + (gfxsw::shadow_near_quant() ? "1" : "0"));
-}
 // "shadowfilter [0-4]": the Picture tab's Shadow filtering (live; a new level compiles its mask once)
 debugsrv::Reply shadowfilter(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_filtering(atoi(a[0].c_str()));
     return debugsrv::ok(std::string("shadowfilter ") + std::to_string(gfxsw::shadow_filtering()));
 }
-// "shadowfit [off|hold|quantize|tight]": the middle/actor shadow crop's side (live, not saved; docs/shadow-middle-pass-plan.md).
-// off is the game's per-frame side, hold the clip test (the first side, never grown), quantize the game's own
-// side held, tight the slice's footprint held (the default, denser). It only runs while Shadow filtering is
-// on (any level but 0), and says so.
+// "shadowfit [off|quantize|tight]": the middle/actor shadow crop's side (live, not saved; docs/shadow-middle-pass-plan.md).
+// off is the game's per-frame side, quantize the game's own side held, tight the slice's footprint held (the
+// denser). It only runs while Shadow filtering is on (any level but 0), and says so.
 debugsrv::Reply shadowfit(const debugsrv::Args& a) {
     if (!a.empty()) {
         const int mode = render::shadow_fit_from_name(a[0].c_str());
@@ -429,13 +423,6 @@ debugsrv::Reply shadowfit(const debugsrv::Args& a) {
                         (active ? " (active)" : gfxsw::shadow_fit() == render::kShadowFitOff
                                                     ? " (off)"
                                                     : " (inactive: Shadow filtering is off)"));
-}
-// "shadowlowtight [0|1]": Low's merged cascade (cascade 1) crop: the slice's footprint (held, the default)
-// or the game's square (the A/B). Live, not saved; docs/shadow-low-single-pass-gpu-research.md 2 C.
-debugsrv::Reply shadowlowtight(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_low_tight(atoi(a[0].c_str()) != 0);
-    return debugsrv::ok(std::string("shadowlowtight ") +
-                        (gfxsw::shadow_low_tight() ? "1 (the slice's footprint, held)" : "0 (the game's square)"));
 }
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
@@ -565,10 +552,8 @@ void start() {
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
     debugsrv::add_command("shadowdistance", "shadowdistance [low|default|high|veryhigh]   (test) the shadow cascades' distance", shadowdistance);
-    debugsrv::add_command("shadowquant", "shadowquant [0|1]      (test) texel-quantize the near shadow cascade's projection", shadowquant);
     debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
-    debugsrv::add_command("shadowfit", "shadowfit [off|hold|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
-    debugsrv::add_command("shadowlowtight", "shadowlowtight [0|1]    Low's merged cascade crop: tight footprint (1) or the game's square", shadowlowtight);
+    debugsrv::add_command("shadowfit", "shadowfit [off|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

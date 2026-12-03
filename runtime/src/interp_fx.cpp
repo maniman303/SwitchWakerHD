@@ -3572,6 +3572,7 @@ float tight_side(uint32_t ctx, float game) {
     const float tight = render::shadow_fit_tight_side(corners, transform, projection, kShadowTightMargin);
     return tight > 0.0f && tight < game ? tight : game;  // never wider than the game's own square
 }
+
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
     const uint32_t ctx = c->r[3], mode = c->r[5];
@@ -3584,7 +3585,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     // The actor cascade and the other distances keep the existing rule: the hold only with Shadow filtering.
     bool low_middle = false;
     const int dist = g_in_shadow_pass ? g_shadow_distance : render::shadow_distance();
-    if (render::shadow_low_tight() && dist == render::kShadowDistanceLow) {
+    if (dist == render::kShadowDistanceLow) {
         std::lock_guard<std::mutex> lock(g_low_lock);
         low_middle = g_low_middle_views.find(ctx) != g_low_middle_views.end();
     }
@@ -3687,14 +3688,6 @@ extern "C" void hook_027987BC(Cpu* c) {
     // untouched game path and costs no allocation.
     if (!g_in_shadow_pass) { f_027987BC_orig(c); return; }
     const uint32_t s = c->r[3];
-    // The port texel-snaps the far cascades (stabilize_far_cascades); cascade 0 keeps the game's
-    // unquantized projection, whose shadow edges swim on foliage. Give it the same quantized, cropped
-    // projection (view mMode 2) — the game set it to 1 just before this call.
-    const bool near_quant = s >= 0x10000000 && s < 0x50000000 && render::shadow_near_quant();
-    if (near_quant) {
-        const uint32_t views = ld32(s + 0x2C0);
-        if (views >= 0x10000000 && views < 0x50000000) st32(views + 0x7C, 2);
-    }
     // Low: remember cascade 1's ShadowContext (the surface's mpViews + one stride). hook_027C8270 crops
     // that one to the slice's footprint and holds it (docs/shadow-low-single-pass-gpu-research.md 2 C);
     // the cull job reaches the same contexts on its own thread, hence the shared set.

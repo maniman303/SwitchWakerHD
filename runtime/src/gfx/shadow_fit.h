@@ -16,7 +16,7 @@
 // caster and no receiver can fall outside the crop). A resize becomes a rare one-frame re-quantisation
 // instead of one per frame. The band, the fades, the seams, the cull bands and the bias stay the game's.
 //
-// The tight side (`kShadowFitTight`, the default) is smaller than the game's square: the game sizes it from
+// The tight side (`kShadowFitTight`, the denser of the two holds) is smaller than the game's square: the game sizes it from
 // the slice's farthest corner pair (the 3D diagonal), while the footprint on the light's two axes is what the
 // crop has to contain (shadow_fit_tight_side). That is about a third more texels a unit of area for the
 // middle and actor cascades at no GPU cost, and finer texels also mean less shimmer.
@@ -40,25 +40,21 @@ namespace render {
 
 enum ShadowFit : int {
     kShadowFitOff = 0,       // the game's own crop side, every frame (the A/B)
-    kShadowFitHold = 1,      // diagnostic: the first side, never grown (a grown band clips: that is the point)
-    kShadowFitQuantize = 2,  // hold the windowed peak of the game's own side on a ladder
-    kShadowFitTight = 3,     // hold the windowed peak of the tight side (the slice's footprint, not its diagonal)
-    kShadowFitCount = 4,
+    kShadowFitQuantize = 1,  // hold the windowed peak of the game's own side on a ladder
+    kShadowFitTight = 2,     // hold the windowed peak of the tight side (the slice's footprint, not its diagonal)
+    kShadowFitCount = 3,
 };
 
 inline const char* shadow_fit_name(int mode) {
-    return mode == kShadowFitTight    ? "tight"
-           : mode == kShadowFitHold   ? "hold"
-           : mode == kShadowFitQuantize ? "quantize"
-                                        : "off";
+    return mode == kShadowFitTight ? "tight" : mode == kShadowFitQuantize ? "quantize" : "off";
 }
 
-// "off"/"hold"/"quantize"/"tight" (also 0/1/2/3); -1 when the text is not a shadow fit value.
-inline int shadow_fit_from_name(const char* value) {    if (!value) return -1;
-    if (!std::strcmp(value, "tight") || !std::strcmp(value, "3")) return kShadowFitTight;
-    if (!std::strcmp(value, "quantize") || !std::strcmp(value, "quantise") || !std::strcmp(value, "2"))
+// "off"/"quantize"/"tight" (also 0/1/2); -1 when the text is not a shadow fit value.
+inline int shadow_fit_from_name(const char* value) {
+    if (!value) return -1;
+    if (!std::strcmp(value, "tight") || !std::strcmp(value, "2")) return kShadowFitTight;
+    if (!std::strcmp(value, "quantize") || !std::strcmp(value, "quantise") || !std::strcmp(value, "1"))
         return kShadowFitQuantize;
-    if (!std::strcmp(value, "hold") || !std::strcmp(value, "1")) return kShadowFitHold;
     if (!std::strcmp(value, "off") || !std::strcmp(value, "0")) return kShadowFitOff;
     return -1;
 }
@@ -83,7 +79,7 @@ inline bool shadow_fit_valid(float value) { return std::isfinite(value) && value
 // row major, applied to (x, y, z, 1)) and its projection (4x4, row major, with the homogeneous divide),
 // i.e. what aglShadowPopWorkspace (027D9FD4, growProjectedGeometryBounds) does with the same points. The
 // game's own side is the slice's *diagonal* (the farthest corner pair); the footprint on the light's axes
-// is smaller - the square loses about a quarter of the texels that way (the note on shadow_near_quant).
+// is smaller - the square loses about a quarter of the texels that way (the note on the mode-2 square).
 // `margin` scales the result up (the mask's dither and its normal offset read slightly outside the crop at
 // the screen's edges: 1.06 is 3 % a side). Returns 0 for a degenerate input (the caller keeps the game's).
 inline float shadow_fit_tight_side(const float corners[8][3], const float transform[12],
@@ -133,8 +129,8 @@ inline float shadow_fit_ladder(float value, float stepsPerOctave) {
 }
 
 // The side to write for `need` (the game's mDiameter this frame) at logic step `step`.
-// mode off: `need`. hold: the first need, never grown. quantize: the windowed peak on the ladder, never
-// below `need` (grow at once; shrink only after the peak decayed past the deadband).
+// mode off: `need`. quantize/tight: the windowed peak on the ladder, never below `need` (grow at once;
+// shrink only after the peak decayed past the deadband).
 inline float shadow_fit_apply(ShadowFitState& state, float need, uint64_t step, int mode,
                              const ShadowFitParams& params = {}) {
     if (state.mode != mode) {
@@ -142,10 +138,6 @@ inline float shadow_fit_apply(ShadowFitState& state, float need, uint64_t step, 
         state.mode = mode;
     }
     if (!shadow_fit_valid(need) || mode == kShadowFitOff || mode < 0 || mode >= kShadowFitCount) return need;
-    if (mode == kShadowFitHold) {
-        if (!shadow_fit_valid(state.held)) state.held = need;
-        return state.held;
-    }
     // the window: a new one takes this frame's need as its peak, the old one's peak does not follow it down
     const uint64_t window = params.windowSteps;
     if (!window || state.window == ~0ull || step < state.window || step - state.window >= window) {

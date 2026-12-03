@@ -154,7 +154,7 @@ Candidates, cheapest first:
    diagonal), recomputed every shadow pass from the camera's band; the port holds it per context with a
    windowed peak on a ladder, never below what the slice needs, and (the default, `tight`) holds the slice's
    *footprint* instead of its diagonal - about a third more texels for the middle/actor maps
-   (`gfx/shadow_fit.h`, hook `027C8270`, `raw shadowfit off|hold|quantize|tight`, default `tight`), and only
+   (`gfx/shadow_fit.h`, hook `027C8270`, the Dev row's `off|quantize|tight`, startup default `quantize`), and only
    while Shadow filtering is on (any level but 0). Cascade 0 stays mode 1 and is not touched.
 3. **Fixed cascade regions** (BlueWake's own approach: 1,250 / 5,000 / 20,000 units with a fixed spread,
    moved by whole texels). The most radical and the most stable; loses HD's adaptive fit.

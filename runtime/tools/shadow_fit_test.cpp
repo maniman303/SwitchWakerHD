@@ -56,15 +56,6 @@ int main() {
         for (int i = 0; i < 10; i++) assert(shadow_fit_apply(s, 3499.0f + float(i), 100 + i, kShadowFitOff) == 3499.0f + float(i));
     }
 
-    // ---- hold (the diagnostic): the first value, never grown
-    {
-        ShadowFitState s;
-        const float first = shadow_fit_apply(s, 1000.0f, 10, kShadowFitHold);
-        assert(first == 1000.0f);
-        assert(shadow_fit_apply(s, 3000.0f, 200, kShadowFitHold) == 1000.0f);
-        assert(shadow_fit_apply(s, 1200.0f, 400, kShadowFitHold) == 1000.0f);
-    }
-
     // ---- quantize: the first frame puts the side on the ladder, never below the need
     {
         ShadowFitState s;
@@ -231,10 +222,8 @@ int main() {
         assert(shadow_fit_enabled(kShadowFitQuantize, 1));
         assert(shadow_fit_enabled(kShadowFitQuantize, 4));
         assert(shadow_fit_enabled(kShadowFitTight, 2));
-        assert(shadow_fit_enabled(kShadowFitHold, 2));
         assert(!shadow_fit_enabled(kShadowFitQuantize, 0));  // the setting's default: the game's own crop
         assert(!shadow_fit_enabled(kShadowFitTight, 0));
-        assert(!shadow_fit_enabled(kShadowFitHold, 0));
         assert(!shadow_fit_enabled(kShadowFitOff, 3));
         assert(!shadow_fit_enabled(-1, 3) && !shadow_fit_enabled(kShadowFitCount, 3));
     }
@@ -254,19 +243,17 @@ int main() {
 
     // ---- names
     assert(shadow_fit_from_name("tight") == kShadowFitTight);
-    assert(shadow_fit_from_name("3") == kShadowFitTight);
+    assert(shadow_fit_from_name("2") == kShadowFitTight);
     assert(shadow_fit_from_name("quantize") == kShadowFitQuantize);
     assert(shadow_fit_from_name("quantise") == kShadowFitQuantize);
-    assert(shadow_fit_from_name("2") == kShadowFitQuantize);
-    assert(shadow_fit_from_name("hold") == kShadowFitHold);
-    assert(shadow_fit_from_name("1") == kShadowFitHold);
+    assert(shadow_fit_from_name("1") == kShadowFitQuantize);
     assert(shadow_fit_from_name("off") == kShadowFitOff);
     assert(shadow_fit_from_name("0") == kShadowFitOff);
+    assert(shadow_fit_from_name("hold") == -1);
     assert(shadow_fit_from_name("wide") == -1);
     assert(shadow_fit_from_name("") == -1);
     assert(shadow_fit_from_name(nullptr) == -1);
     assert(!std::strcmp(shadow_fit_name(kShadowFitOff), "off"));
-    assert(!std::strcmp(shadow_fit_name(kShadowFitHold), "hold"));
     assert(!std::strcmp(shadow_fit_name(kShadowFitQuantize), "quantize"));
     assert(!std::strcmp(shadow_fit_name(kShadowFitTight), "tight"));
 
