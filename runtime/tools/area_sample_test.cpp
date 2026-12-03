@@ -385,6 +385,25 @@ void test_shadow_edges() {
     assert(two.find("passPixelColor0 = vec4(R0f.x, R0f.y, R0f.z, R0f.w);") != std::string::npos);
 }
 
+void test_ao_contact() {
+    // the SSAO occlusion pass's depth-difference scale, seven times in the game's body
+    std::string glsl = "void main() {\n"
+                       "R126f.z = -(PV0fw) * intBitsToFloat(uf_remappedPS[1].z) + 1.0;\n"
+                       "R125f.w = -(PV0fz) * intBitsToFloat(uf_remappedPS[1].z) + 1.0;\n"
+                       "PV1fw = 0.5;\n}\n";
+    assert(rewrite(glsl, Program{0u, Fix::AoContact}, false) == 2);
+    assert(glsl.find("(intBitsToFloat(uf_remappedPS[1].z) * 8.0)") != std::string::npos);
+    // Metal's spelling of the same uniform
+    std::string msl = "fragment FragmentOut main0(FragmentIn in [[stage_in]]) {\n"
+                      "R4f.w = as_type<float>(supportBuffer.remapped[1].z) * 2.0;\n}\n";
+    assert(rewrite(msl, Program{0u, Fix::AoContact}, true) == 1);
+    assert(msl.find("(as_type<float>(supportBuffer.remapped[1].z) * 8.0)") != std::string::npos);
+    // another body is left alone
+    std::string other = "void main() { R0f.x = 1.0; }\n";
+    assert(rewrite(other, Program{0u, Fix::AoContact}, false) == 0 && other == "void main() { R0f.x = 1.0; }\n");
+    assert(pixel_program_for(1584, 0xc2cae30e906b6255ull).fix == Fix::AoContact);  // PS 44BDFD00
+}
+
 void test_classification() {
     unsigned char zeros[2112] = {};
     assert(pixel_program(zeros, sizeof zeros).fix == Fix::None);
@@ -421,6 +440,7 @@ int main() {
     test_console_grid_fallback();
     test_gather_grid();
     test_shadow_edges();
+    test_ao_contact();
     test_classification();
     std::puts("area_sample: ok");
     return 0;

@@ -101,7 +101,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 8;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 9;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                        // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                        // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
                                        //      undersampler far - both failed, gfx/area_sample.h)
@@ -109,6 +109,7 @@ constexpr uint32_t kTransVersion = 8;  // (this fork, #37) 2: exact keys (varian
                                        // 7: that box per Shadow filtering level (2x2 .. 5x5 taps)
                                        // 8: the levels' spacing (2, 4, 6, 8 taps = 4, 8, 12, 16 texels); a key
                                        //    changed meaning again, so the old records must not answer for it
+                                       // 9: ambient occlusion's contact range (area_sample.h AoContact)
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1439,8 +1440,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), 2 * filtering);
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
-            LOG("[dk] pixel shader %08X (%u bytes): %d sample(s) on the console's grid (upscaled targets)",
-                address, size, rewritten);
+            LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);
     }
     shader->glslHash = hash_bytes(glsl.data(), glsl.size(), vertex ? 0x1111 : 0x2222);
     for (int i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)

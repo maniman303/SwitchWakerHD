@@ -705,7 +705,7 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
     if (!translate()) {
         free_decompiler(output.shader); shader.error = "Latte GLSL translation failed"; return false;
     }
-    if ((options.areaSampledTextures || options.emulateSamplerLodBias || options.sharpTextTextures) && packReplacement && mods::cemu::has_shaders() &&
+    if ((fixes.fix != ::gfx::area_sample::Fix::None || options.emulateSamplerLodBias || options.sharpTextTextures) && packReplacement && mods::cemu::has_shaders() &&
         !mods::cemu::shader_source(packBase, cemu_pack_hash::auxiliary(*output.shader, regs, vertex), vertex).empty()) {
         // a graphics pack replaces this shader: translate it as Cemu does, so its interface matches
         free_decompiler(output.shader);
@@ -722,8 +722,8 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
     shader.descriptorRanks = make_descriptor_rank_plan(shader.mapping, *shader.dec);
     shader.uniforms = output.uniformOffsetsVK;
     shader.glsl = shader.dec->strBuf_shaderSource->c_str();
-    if (options.areaSampledTextures && ::gfx::area_sample::rewrite(shader.glsl, fixes, false, shader.shadowTwin) <= 0)
-        fprintf(stderr, "[vulkan] pixel shader %08X: upscaling fix not applied\n", address);
+    if (fixes.fix != ::gfx::area_sample::Fix::None && ::gfx::area_sample::rewrite(shader.glsl, fixes, false, shader.shadowTwin) <= 0)
+        fprintf(stderr, "[vulkan] pixel shader %08X: area-sample fix not applied\n", address);
     if (options.sharpTextTextures && ::gfx::sharp_text::rewrite(shader.glsl, options.sharpTextTextures, false) <= 0)
         fprintf(stderr, "[vulkan] pixel shader %08X: sharper text not applied\n", address);
     // Depth-aware and Hybrid: the unit reads the double-wide stand-in of the light buffer (draw.cpp

@@ -106,6 +106,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace gfx::area_sample {
 
@@ -127,7 +128,7 @@ inline uint64_t program_hash(const void* bytes, uint32_t size) {
 
 // What a pixel shader needs on upscaled render targets: the texture units whose uf_texNScale the
 // decompiler must declare (bit n = unit n) and how its source is rewritten.
-enum class Fix : uint8_t { None, GuestTaps, GuestTapsLevel0, GatherRays };
+enum class Fix : uint8_t { None, GuestTaps, GuestTapsLevel0, GatherRays, AoContact };
 struct Program {
     uint32_t units = 0;
     Fix fix = Fix::None;
@@ -142,6 +143,7 @@ inline constexpr KnownProgram kPrograms[] = {
     {448, 0x16285301a96cbf8dull, {1u, Fix::GuestTapsLevel0}},  // PS 44B39A00, vertical Gaussian
     {656, 0x3a8d0f3808f1501bull, {3u, Fix::GuestTaps}},        // PS 44F91200, bloom extract
     {2112, 0x62ae9ab4cb625546ull, {1u, Fix::GatherRays}},      // sun shadow mask
+    {1584, 0xc2cae30e906b6255ull, {0u, Fix::AoContact}},       // SSAO occlusion pass (PS 44BDFD00)
 };
 inline Program pixel_program_for(uint32_t size, uint64_t hash) {
     for (const KnownProgram& known : kPrograms)
@@ -788,6 +790,27 @@ inline bool shadow_keyable(const std::string& glsl) {
     return detail::shadow_key(probe);
 }
 
+// Ambient occlusion's contact range (cemu_graphic_packs#600: the game's own, on the console too, and more
+// visible above the console's resolution). The SSAO occlusion pass (PS 44BDFD00) attenuates a sample by
+// 1 - depthDifference * (far - near) / dist_attn, where the game's wwHD_basic.baglssao sets dist_attn = 320
+// world units (3.2 m). A character standing 1-3 m in front of a shadowed wall or floor therefore darkened a
+// blurred copy of its own silhouette into that background (the "aura"), although the effect is meant to be a
+// contact shadow. The effect's own constructor default is 40 units (0.4 m): this multiplies the shader's
+// uf_remappedPS[1].z by 8 so only geometry actually touching a surface (within 0.4 m) occludes it. The sample
+// radius, kernel and weights stay the game's. The source uses the constant eight times; a body without that
+// shape is left alone.
+inline int rewrite_ao_contact(std::string& src, bool msl) {
+    const std::string from =
+        msl ? "as_type<float>(supportBuffer.remapped[1].z)" : "intBitsToFloat(uf_remappedPS[1].z)";
+    const std::string to = "(" + from + " * 8.0)";
+    int count = 0;
+    for (size_t at = src.find(from); at != std::string::npos; at = src.find(from, at + to.size())) {
+        src.replace(at, from.size(), to);
+        count++;
+    }
+    return count;
+}
+
 // Applies the program's fix to its decompiled source (MSL or Vulkan GLSL). twin: the translation for the
 // shadow twins' draws (rewrite_gather_rays). Returns the number of places rewritten (0: source left unchanged).
 inline int rewrite(std::string& src, const Program& program, bool msl, bool twin = false) {
@@ -797,6 +820,7 @@ inline int rewrite(std::string& src, const Program& program, bool msl, bool twin
     // edge blur
     case Fix::GuestTapsLevel0: return twin ? rewrite_edge_blur(src, msl) : rewrite_area_taps(src, program.units, msl, true);
     case Fix::GatherRays: return program.units & 1u ? rewrite_gather_rays(src, msl, twin) : 0;
+    case Fix::AoContact: return rewrite_ao_contact(src, msl);
     default: return 0;
     }
 }

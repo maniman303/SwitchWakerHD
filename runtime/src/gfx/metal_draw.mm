@@ -890,7 +890,7 @@ static LatteDecompilerShader* translate_msl(const uint32_t* regs, bool vertex, L
         LatteDecompiler_DecompilePixelShader(base, (uint32*)regs, mem::ptr(addr), size, opt, &out);
     if (!out.shader || out.shader->hasError || !out.shader->strBuf_shaderSource) return nullptr;
     LatteDecompilerShader* dec = FinishDecompiledShader(out);
-    if (opt.areaSampledTextures) {
+    if (fixes.fix != gfx::area_sample::Fix::None) {
         std::string src = dec->strBuf_shaderSource->c_str();
         if (gfx::area_sample::rewrite(src, fixes, true) > 0) {
             dec->strBuf_shaderSource->reset();
