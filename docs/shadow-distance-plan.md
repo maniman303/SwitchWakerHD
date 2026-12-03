@@ -2,9 +2,12 @@
 
 Status: **implemented** (2026-12-02); **Low** added 2026-12-03 (the near pass removed, cascade 1 covers the
 game's near and middle lengths; the maps are rendered at 4x), and the pass lengths were revised the same day as
-the near-pass-only layouts (High 1.5x, Very high 3.5x near pass; the other passes keep the game's lengths and are shifted\nout by what the near pass gained). The Picture tab
+the near-pass-only layouts (High 1.5x, Very high 3.5x near pass; the other passes keep the game's lengths
+and are shifted out by what the near pass gained). The Picture tab
 has one shadow setting, **Shadow distance**, saved as `switchShadowDistance`. A separate **Shadow
-passes** option was added the same day, tried and **removed again** (section 6). Section 7 records the
+passes** option was added the same day, tried and **removed again** (section 6); its layout was then
+re-added as the current **Low**, with the 4x maps that answer the displacement problem section 6
+records. Section 7 records the
 animated-caster shimmer: **unresolved**, documented with measurements. The measured split is the useful
 part: cascade 0's projection is provably static while walking, while cascades 1/2 are resized every
 frame. A **split hold** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) was tried and is
@@ -19,10 +22,10 @@ findings, everything tried and the remaining possibilities are in
 
 | Setting | Choices | What the player gets |
 |---|---|---|
-| **Shadow distance** | **Low** / **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). **Low removes the near pass**: cascade 1 starts at the near plane and covers the near and middle lengths together (near + middle = `far`), so it is one world pass (its pass is skipped for cascade 0 - about a third fewer shadow draws); its map is rendered at **4x** (the cap), since it covers the near and middle bands at once and has no near pass to spend the budget on. High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850). High renders the maps 1.5x larger, Very high 4x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
+| **Shadow distance** | **Low** / **Default** / **High** / **Very high** | Default is the game's own cascade distances (pixel-identical to today). **Low removes the near pass**: cascade 1 starts at the near plane and covers the near and middle lengths together (near + middle = `far`), so it is one world pass (its pass is skipped for cascade 0 - about a third fewer shadow draws); its map is rendered at **4x** (the cap), since it covers the near and middle bands at once and has no near pass to spend the budget on. High makes the **near pass 1.5x** the game's near pass and keeps the **middle and actor pass lengths** (they are simply shifted out by the extra half span, so the middle/far seam moves in to 3910). Very high makes the **near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850). High renders the maps 1.5x larger, Very high 4x, Low 4x, and the player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
 
 It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which **multiplies** the
-mode's own factor (Default 1x, High 1.5x, Very high 4x) in every mode; the only limit is memory, 4x.
+mode's own factor (Low 4x, Default 1x, High 1.5x, Very high 4x); the only limit is memory, 4x.
 
 ## 2. How the game's sun shadows work
 
@@ -42,10 +45,21 @@ that run.
   actors** (models). There is no per-cascade mesh LOD and no different shader per cascade.
 - **Quality is texel density**: all three share the same resolution, so density comes from how much
   world a layer covers (and from the map scale). Default: ~0.95 / 2.4 / 10.3 world units per texel for
-  cascades 0 / 1 / 2. The 960x540 screen-space shadow mask (and its blurs) softens the result.
-- **Bias**: `mCascadeScales` is the offset the lookup is pushed along the surface normal, in texels of
-  that cascade. It must stay near 2 texels for a coarse cascade or every receiver samples its own
-  texel's depth (self-shadow). The game's per-cascade values are that minimum.
+  cascades 0 / 1 / 2 in the *band-length* convention (the real middle/actor crops are mode-2 squares
+  several times the band length; see the warning in section 3). The 960x540 screen-space shadow mask
+  (and its blurs) softens the result.
+- **The caster depth bias** is the shadow-map polygon offset from `drawShadowPass` (line ~720):
+  `resetShadowDepthBias`, `setShadowDepthBias(layer->mFadeDistance)` (3), `setShadowDepthSlope(layer->mDistance)`
+  (80), `applyShadowDepthBias`, then one `drawShadowSurface` for **all cascades**, then reset. It is
+  **one value for the whole surface**, applied before the cascade loop, and it is in *normalized* depth:
+  its world-space reach grows with the cascade's texel (the slope part, the dominant one) and its
+  light-space depth range (the constant part). The coarse cascade therefore gets several times the near
+  pass's world bias from the same 3/80 - see the Low note in section 3.
+- **`mCascadeScales` = (0.5, 2.0, 4.0, 2.0), `mBiasParameters`, `mDepthBias`**: per-index environment
+  values whose consumer is **not verified**. `mCascadeScales` is *not* in the shadow pre-pass's uniform
+  block and the captured mask reads none of it; the port's docs used to call it "the lookup's normal
+  offset in texels", which was a guess. The received normal offset is the mask's own
+  `20 * (1 - |N.L|)^9` world offset. Do not build on these values.
 
 ## 3. The High and Very high layouts and what their density is
 
@@ -88,6 +102,24 @@ Default's density, the user's ask was the near pass denser), its middle pass kee
 actor pass 10575 at 2.58; the middle/far seam is at 5850. Low's middle pass is 970 + 2425 = 3395 long
 (the game's near and middle lengths together, so it ends at the game's `far`); its crop is sized by the
 same `far` split as Default's middle pass, so at 4x maps its texel is about a quarter of that pass's (0.6).
+In the code the Low transform is minimal: `shadow_distance_apply_splits` sets `s[1] = s[0]` (at the
+normal camera the split array becomes `30 / 30 / 3425 / 14000`; the game's far and depth are untouched), and
+`shadow_distance_apply_fade` sets the near fade's start to the near plane (`f[0] = 30`, width the
+game's 200) and the far fade's start to `original far - farWidth` (width 970). Cascade 0's draws are
+skipped in `hook_02737D54`; its map layer is still bound and cleared (a candidate saving, see
+[shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md) 2 A). The draw count
+drops by about a third (one world pass fewer), while the merged pass's cull radius is the whole
+`[near, far]` band - that is Low's cost beside the 4x map.
+**Why Low's near field is clean** (2026-12-03 finding): in Low the near objects are drawn into
+**cascade 1**, not cascade 0. That means three things at once, and only one of them is the map size:
+the 4x map (density), the **near fade** moving to the near plane (`apply_fade`: `f[0] = near`, so
+shadows within ~30-230 units are dimmed), and - the part nobody had named - **cascade 1's world-space
+caster depth bias**. The game applies one polygon offset (3/80) for all cascades, in normalized depth;
+its world reach grows with the cascade's texel and light-space depth range, so the coarse merged cascade
+pushes a caster several world units along the light while the fine near pass pushes it a fraction of
+one. The near pass therefore compares leaves against each other and self-shadows; the merged cascade
+does not (and the fade hides what is left). Low has no near/middle seam at all (cascade 0's band is
+empty), which is why it also looks uniform, with no boundary pop-in.
 The fade bands **keep the
 game's own widths** (200 and 970 units at a normal camera) and only move to the new positions: scaling
 them with the pass made the near transition ~1050 units wide, which the first Eden run showed as a
@@ -98,27 +130,29 @@ the *band length* by the map width, but cascades 1/2 do not crop to their band -
 whose side is the camera frustum slice's far-plane diagonal, i.e. 2-4x the band length at the layouts here,
 and cascade 2's is sized by its 14,000-unit far plane rather than its 10,575-unit band. The middle and actor
 texels are therefore several times these figures in world units, and the square loses about a third of the
-texels against a tight crop (the note on `render::shadow_near_quant()`).
+texels against the tight side the port's hold can use (`shadow_fit_tight_side`, see
+[shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) 4).
 
-The cost is the maps: three 3072x3072 D16 layers are ~57 MB at Shadow maps Original (4096x4096 x3,
-~100 MB, the most the 4x cap allows; Very high asks 4x, so at Shadow maps Original-1x it is the full
-4096). The near and actor passes draw ~16x Default's shadow pixels at 4x; the middle pass covers its
-2425-unit band. The near cascade culls a ~2900-unit
-radius, i.e. many more world casters than Default's 970, at 0.83 units/texel at 4x maps. The
+The cost is the maps, and the factor is per mode: Low 4x, Default 1x, High 1.5x, Very high 4x, times
+the player's **Shadow maps** 0.5x / 1x / 2x (clamped to the 4x cap of 4096 square x 3 D16 layers,
+~100 MB). At 4x the world pass draws ~16x Default's shadow pixels; Low's one world pass also culls the
+whole `[near, far]` band (a ~3400-unit radius) instead of the near pass's 970, which is its other cost.
+At High/Very high the near cascade culls 1455 / 3395 units and draws at 0.95 / 0.83 units/texel. The
 `[dk] shadow map` line shows the size actually allocated; if the image pool refuses it, the maps stay at
 the smaller size and only the distance changes.
 
 ### Could the middle pass be as detailed as the near pass?
 
 The middle pass already draws the *same* geometry as the near pass (world + actors + effects) and uses
-the same bias; the only thing "detail" means here is texels. A cascade's density is set by two free
+the same polygon-offset *registers* - but the offset is in normalized depth, so its **world-space reach**
+is proportional to the cascade's texel and is several times the near pass's (section 2). "Detail" here
+means texels *and* that world-space caster bias. A cascade's density is set by two free
 variables: **the distance band it covers** and **the map size** (shared by all three layers). The bands
 are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 
-- **Shrinking the middle band** (moving `far` closer) is the only in-layout way to make it denser; Very
-  high removed it entirely and put its distance into the near pass, which is the detailed one. A wide
-  near pass is exactly a density trade: 5092 units at 3x maps is 1.66 units/texel, against Default's
-  near pass at 0.95 over 970 units.
+- **Shrinking the middle band** (moving `far` closer) is the only in-layout way to make it denser; the
+  current Low removes the near/middle split entirely and gives cascade 1 the whole `[near, far]` band at
+  4x maps, which is exactly that trade: coarse grain everywhere in exchange for one uniform pass.
 - **Raising the map scale** gains density without losing range: 4x maps (4096x4096 x 3 layers) are where
   Very high sits (its near pass 0.83 units/texel), at ~100 MB of depth memory; beyond that is 8x
   (8192 square, ~400 MB) and more GPU time than the Switch's shadow passes can pay.
@@ -138,18 +172,22 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   The `applied` test checks the exact bands: Low 30 / 30 / 3425 / 14000.
 - `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_renderer.h`, `gfx/deko/backend.cpp` —
   `render::shadow_distance()` / `set_shadow_distance()` (default Default, test default
-  `WWHD_SHADOW_DISTANCE=low|default|high|veryhigh`); the near-cascade projection test lever
-  `shadow_near_quant()` (off by default); the mask's footprint filter `shadow_lod()` (see section 7).
+  `WWHD_SHADOW_DISTANCE=low|default|high|veryhigh`); `shadow_scale()` / `set_shadow_scale()` (the maps
+  factor); the near-cascade projection test lever `shadow_near_quant()` (off by default); the middle/actor
+  crop hold `shadow_fit()` / `shadow_fit_active()` (`gfx/shadow_fit.h`); Shadow filtering's level.
 - `runtime/src/interp_fx.cpp` — the distance is latched at the start of `hook_02736C10`
   (`drawShadowPass`); `hook_027987BC` applies the split transform before the game's cascade update
   (`updateShadowSurface`), keeping the transformed splits for the cull job; `hook_027FB678` applies the
   fade transform before `uploadShadowEnvironment` and **keeps** the transformed fades in the environment
   object, because the main scene and the materials upload the same object again after the shadow pass.
-  `hook_02737D54` (`drawShadowCascade`) skips cascade 0 in **Low**: its band is empty and its map is never
-  sampled, while its cull's front/back planes degenerate (they are skipped), so the cascade would otherwise
+  `hook_02737D54` (`drawShadowCascade`) skips cascade 0 in **Low**: its band is empty, so its map is not
+  sampled by any pixel beyond the near split (closer than that the near fade zeroes the shadow anyway),
+  while its cull's front/back planes degenerate (they are skipped), so the cascade would otherwise
   draw the whole view into a map nobody reads. The layer's three targets are bound once for all cascades
   (`bindShadowRenderer`) and each cascade's target is bound before its draw, so skipping the cascade leaves
-  a cleared, unread layer 0 and nothing else missing. **Do not skip `drawShadowList`/`027F1088` instead** (as
+  a cleared, unread layer 0 and nothing else missing. `hook_027C8270` is the middle/actor crop's hold
+  (`shadow_fit`, only with Shadow filtering on); it does not touch Low's cascade 0.
+  **Do not skip `drawShadowList`/`027F1088` instead** (as
   the old passes experiment did): that is the engine's shared list routine, and the shadow layer's scene pass
   (pass 3) calls it too - a hook there skipped the scene's own draws (no shadows at all, and things like
   Link's eyes missing) when it was tried on 2026-12-03.
@@ -164,7 +202,8 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, four choices and tips in all
   six language blocks.
 - `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [low|default|high|veryhigh]`,
-  `raw shadowquant [0|1]`, `raw shadowlod [0|1|2]` (live, not saved).
+  `raw shadowscale [0.5|1|2]`, `raw shadowquant [0|1]`, `raw shadowfilter [0-4]`,
+  `raw shadowfit [off|hold|quantize|tight]` (live, not saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
   transforms (the near-pass factors, the kept middle/actor lengths and Low's collapsed near band), the
   degenerate/no-fade cases and the setting names (`ctest -R shadow_distance`).
@@ -181,8 +220,9 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - Menu: Picture > **Shadow distance** > Low / Default / High / Very high (saved as `switchShadowDistance`).
 - Debug server: `raw shadowdistance low|default|high|veryhigh` (live, not saved).
 - `settings.ini`: `switchShadowDistance=low|default|high|veryhigh` (absent/invalid = Default).
-- Expected at a normal camera: Low `30 / 3425` (cascade 0's band empty, cascade 1 = the game's near and
-  middle lengths, 3395 long; the maps are 2048 at Shadow maps 1x); Default `middle 1000`, `far 3425`, `depth
+- Expected at a normal camera: Low `30 / 30 / 3425 / 14000` (cascade 0's band empty, cascade 1 = the
+  game's near and middle lengths, 3395 long; the maps are 4096 at Shadow maps 1x, i.e. 4x); Default
+  `middle 1000`, `far 3425`, `depth
   14000`; High `1485 / 3910 / 14485`; Very high `3425 / 5850 / 16425`. The split follows the game's own
   `middle` (which moves a little with the camera's boom/height); the transform keeps the near-pass factor
   and the game's middle/actor lengths. The log prints one `[shadow-distance] <mode> split: ...` and one
@@ -217,12 +257,16 @@ cascade 0's draw lists (`027F1088`) and let cascade 1 cover `[near, far]`. It wa
   at 1.5x maps halved the displacement but cost ~50% more shadow pixels, and the result was still not
   the near pass. Only the near pass (or several times the texels) gives its detail, and that brings the
   bush self-shadow with it.
-- **What was left**: nothing in code. The skip hook, the transform branches, the settings key, the menu
-  row, the debug commands and the map factor are gone; an old `switchShadowPasses` key is ignored, and
-  an old `switchShadowDistance=low` reads as Default.
+- **What was left**: nothing in code at the time. The layout was then **re-added as the current Low**
+  (commit "Add low shadow distance + higher filtering") with the maps at **4x**, which is the fix for
+  the 1024-map displacement that killed the first attempt: the 4x map brings the near field's grain back
+  to Default's, while the merged cascade keeps the clean, seam-free near field and the cheaper single
+  world pass. The `switchShadowPasses` key is still ignored (the layout is a distance choice now).
 
-This is also why the setting has no "Low": the useful cheap option was "less detail", and that is what
-the game's own **Shadow maps** setting already does, without changing the cascade layout.
+The current **Low** is therefore that layout, and it is a *look* option with a real cost: its maps are
+4x and its one world pass culls the whole `[near, far]` band. The next question is whether that cost can
+be brought down without losing the near field's sharpness; that is the research page
+[shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md).
 
 ## 7. The shimmer while moving: the animated-caster finding
 
@@ -244,14 +288,16 @@ sway; they start to noise when he moves.
   on screen. The breakdown's sections 4-6 have the shader analysis, everything that was
   tried and the leads for a next attempt.
 - **The cascade seam is separate.** At the near-to-middle transition the mask cross-fades two renderings
-  with different texel sizes and biases (`mCascadeScales` 0.5 vs 2.0 texels): the shadow changes size
-  and noise there. The High/Very high pass lengths keep the middle pass's density; the seam is not
-  the animated-caster shimmer.
+  with different texel sizes and different **world-space caster biases** (the same polygon-offset
+  registers; the reach scales with the texel): the shadow changes size and noise there. Low has no
+  near/middle seam at all (cascade 0's band is empty), which is part of why it looks uniform. The
+  High/Very high pass lengths keep the middle pass's density; the seam is not the animated-caster
+  shimmer.
 - **The area-sample fixes** (the Gaussian taps and gather rays on upscaled targets; commit "Port
   shadows fixes at high res") remain for the 1.5x mask. The per-pixel dither rewrite was a small
   change and is not in the tree.
 - **The distance layouts now** (2026-12-02): High grows only the near pass to 1.5x the game's and
-  keeps the middle/actor pass lengths; Very high grows only the near pass to 3x and keeps the other
+  keeps the middle/actor pass lengths; Very high grows only the near pass to 3.5x and keeps the other
   lengths. Section 3 has the numbers.
 
 
@@ -275,7 +321,10 @@ sway; they start to noise when he moves.
 | `hdLayerShadow_c::mResolution` | `+0x1BDC` |
 | `hdShadowEnvironmentParameters_l::mDistances` | `+0x174` |
 | `hdShadowEnvironmentParameters_l::mFadeParameters` | `+0x1D4` |
-| `hdShadowEnvironmentParameters_l::mCascadeScales` | `+0x1E4` |
-| `hdShadowEnvironmentParameters_l::mBiasParameters` | `+0x1F4` |
+| `hdShadowEnvironmentParameters_l::mCascadeScales` | `+0x1E4` (not the mask's normal offset; consumer unverified) |
+| `hdShadowEnvironmentParameters_l::mBiasParameters` | `+0x1F4` (not in the captured mask's uniform block) |
+| `hdShadowEnvironmentParameters_l::mDepthBias` | `+0x204` (not in the captured mask's uniform block) |
+| caster polygon offset (`mFadeDistance` / `mDistance`) | `layer+0x1B9C` / `+0x1B98` (3 / 80) |
+| `hdLayerShadow_c::drawShadowCascade` | `0x02737D54` |
 | `mHighMode` / `mDefaultRange` (RPX tuning block) | `0x101F89F7` / `0x101F89FC` |
 | `sLayerShadowDefaultDepth` / `StageDepth` | `0x101F89A4` / `0x101F89A8` |

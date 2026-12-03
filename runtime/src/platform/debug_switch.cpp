@@ -557,7 +557,7 @@ void start() {
     debugsrv::add_command("shaderwait", "shaderwait [0-3]       draws of a compiling shader: 0 skip, 1 items, 2 +events, 3 always",
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
-    debugsrv::add_command("shadowdistance", "shadowdistance [default|high|veryhigh]   (test) the shadow cascades' distance", shadowdistance);
+    debugsrv::add_command("shadowdistance", "shadowdistance [low|default|high|veryhigh]   (test) the shadow cascades' distance", shadowdistance);
     debugsrv::add_command("shadowquant", "shadowquant [0|1]      (test) texel-quantize the near shadow cascade's projection", shadowquant);
     debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
     debugsrv::add_command("shadowfit", "shadowfit [off|hold|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);

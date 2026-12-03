@@ -1,8 +1,11 @@
 # Stabilising the middle-pass sun shadows (research)
 
-Status: **4 A and B implemented** (2026-12-03); the default is `tight` (the slice's footprint held) for the
-middle/actor cascades, on only while the Picture tab's Shadow filtering is on (any level but 0, which is its
-default), pending a console test. The near pass is stable
+Status: **4 A and B implemented** (2026-12-03); the `tight` side (the slice's footprint held) for the
+middle/actor cascades is the denser mode this page proposes, on only while the Picture tab's Shadow
+filtering is on (any level but 0, which is its default), pending a console test. **Code/doc mismatch to
+resolve:** the runtime's initializer (`g_shadowFit` in `renderer.cpp`) defaults to **`quantize`**, while
+this page and the `shadow_fit.h`/`renderer.h` comments say `tight`; the console test decides, and until
+then the code's `quantize` is what a fresh install runs. The near pass is stable
 after the Picture tab's
 **Shadow filtering** (`docs/shadow-sampling-breakdown.md` 5 B0): the map's grid does not move while walking
 (the measurement in that page's section 3: 0.0 ppm drift on cascade 0), so the widened lookup turns the
@@ -121,8 +124,9 @@ Consequences, in the order the eye sees them:
   of *map* texels. On a grid that does not move that converts the flip into a ramp (it did, on cascade 0).
   On a grid that is rescaled every frame the box's own footprint moves with the grid, so it averages the
   same moving quantisation error - it can reduce the amplitude (a flip of one texel becomes 1/9 of the box)
-  but not the motion. The game's per-cascade bias is in texels too (`mCascadeScales` = 0.5 / 2 / 4), so its
-  world offset also follows the size.
+  but not the motion. The game's **caster depth bias** (the shadow-map polygon offset, 3/80) is in
+  *normalized* depth, so its world offset follows the texel size too - a real per-cascade effect, but not
+  the per-pixel bias this section is about (see [shadow-distance-plan.md](shadow-distance-plan.md) 3).
 
 ### The one thing the port already does that makes it worse
 
@@ -336,9 +340,12 @@ by about 1 % of the map (≈10 texels of a 1024 map) with a screen-fixed hash. O
    pass at its tested size. Look change: softer middle shadows.
 2. **Dither for layers 1/2.** With the box on, the game's dither (a wide, always-moving sample pair) can be
    reduced or dropped for the coarse layers. It changes the penumbra's look; A/B it, do not ship it blind.
-3. **The bias.** `mCascadeScales` is in texels, so it already follows the texel size; once the size is
-   stable it needs no change. Do not add a slope term on the base of this page - BlueWake needed one because
-   its depth normals are rough, which is a different problem (breakdown 7).
+3. **The caster bias.** The shadow-map polygon offset (3/80) is one value in normalized depth; its
+   world-space reach follows the texel size, so the coarse cascade already gets a larger world bias than
+   the near pass. Once the crop's size is stable it needs no change for the *shimmer*; it is the
+   self-shadow difference between cascades (see [shadow-distance-plan.md](shadow-distance-plan.md) 3).
+   Do not add a slope term on the base of this page - BlueWake needed one because its depth normals are
+   rough, which is a different problem (breakdown 7).
 
 ### E. Fixed per-cascade extents (BlueWake's route) - why not, yet
 
@@ -387,7 +394,11 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   at **4x** Default's (4096 at Shadow maps 1x, `[dk] shadow map ... 4096x4096`), since it has no near pass to
   spend the map budget on; the near shadows get about four times Default's middle-pass detail, and the shadow
   *draws* drop (about a third: the `[hitch]` draws and
-  the profiler's draw count, cascade 0's whole pass skipped). Everything else must be exactly as before: the
+  the profiler's draw count, cascade 0's whole pass skipped). The near field's self-shadow is gone for a
+  second reason besides density: its objects are in cascade 1, whose world-space **caster depth bias** is
+  several times the near pass's (the same 3/80 in normalized depth; the reach scales with the texel), and
+  the near fade moves to the near plane. Both are part of the look; the trade is the middle's coarser grain
+  on near cast shadows. Everything else must be exactly as before: the
   scene's own draws, the eyes, the character materials (the Low skip is on `drawShadowCascade`, never on the
   shared draw-list routine).
 - **Perf**: A is a few floats per cascade per frame (no GPU change); B reduces the map's area, so no cost;

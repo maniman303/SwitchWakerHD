@@ -74,6 +74,14 @@ re-rasterized at a changing size as soon as the camera moves. That is the measur
 - **Freezing the foliage sway**: answered that the animation is not the cause; removed.
 - **Reading the context after the call, or keying only by mode**: instrumentation bugs, not findings.
 
+**Note (2026-12-03): the near/middle *self-shadow* is not this normal offset.** The game applies one
+shadow-map polygon offset (`3 / 80`) to all cascades, in *normalized* depth; its world-space reach scales
+with the cascade's texel, so a coarse cascade suppresses its self-occlusion while a fine one resolves it.
+In the current **Low** the near objects are in cascade 1 (whose world bias is several times the near
+pass's), which is why Low's near field is clean besides its 4x map
+([shadow-distance-plan.md](shadow-distance-plan.md) 3). The normal-offset discussion below is about the
+*shimmer* (a per-pixel position jump) - a separate problem, do not conflate the two.
+
 ## 5. The possibilities that remain
 
 ### B0. The widened lookup (in the tree, `gfx/area_sample.h`)
