@@ -4,9 +4,10 @@ Status: **implemented** (2026-12-02); the pass lengths were revised the same day
 layouts (High 1.5x, Very high 3x near pass; the other passes keep the game's lengths). The Picture tab
 has one shadow setting, **Shadow distance**, saved as `switchShadowDistance`. A separate **Shadow
 passes** option was added the same day, tried and **removed again** (section 6). Section 7 records the
-animated-caster shimmer investigation: it is **unresolved** and nothing for it is in the tree; the
-findings, the measured dead ends and the leads for a next attempt are in
-[docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
+animated-caster shimmer: **unresolved**, documented with measurements, nothing for it in the tree. The
+measured split there is the useful part: cascade 0's projection is provably static while walking,
+cascades 1/2 are resized every frame. The findings, everything tried and the remaining possibilities
+are in [docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
 ## 1. The setting
 

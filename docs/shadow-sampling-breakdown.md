@@ -1,114 +1,155 @@
 # Sun shadows: the animated-caster shimmer
 
-Status: **unresolved** (2026-12-03). Thin shadows (trees, grass) boil while the camera's distance to
-them changes - stable standing still, worst somewhere in the middle distance, gone again up close - and
-inside one cascade, not at a seam. Every candidate that was tested and removed is listed in section 5
-(the mask's lookup, the cascade grid, the animated content, the compare filter). **No code for this
-issue is in the tree**: the working tree is back at the committed Shadow distance work (see section 3
-for what is still broken and section 6 for the concrete leads).
+Status: **unresolved**, documented with measurements (2026-12-03). Thin shadows (trees, grass) boil while
+the camera's distance to them changes: stable standing still, worst somewhere in the middle distance, gone
+again up close, and inside one cascade rather than at a seam. Nothing for it is in the tree; this file
+records what was measured, what was tried, and the possibilities that remain, so the next attempt starts
+from data instead of guesses.
 
 ## 1. The pipeline in one page
 
 - **Shadow map**: three D16 depth layers, one per cascade, rendered from the sun, one mip. Cascade 0
-  (near) uses the game's `mode 1` light fit; cascades 1/2 its cropped `mode 2`, whose crop origin
-  `geometry::quantizeDown` puts on the map's texel grid (when the crop is enabled).
-- **Which casters**: cascade 2 draws the model list only; cascades 0 and 1 also draw the grass, trees
-  and wood.
+  (near) uses the game's `mode 1` light fit; cascades 1/2 the cropped `mode 2`, whose crop origin
+  `geometry::quantizeDown` puts on the map's texel grid (only when `mCropEnabled`).
+- **Which casters**: cascade 2 draws the model list only; cascades 0 and 1 also draw the grass, trees and
+  wood, so the animated foliage is in the near two.
 - **Shadow mask**: the G of the 960x540 light buffer (scaled with the internal resolution). A pixel
-  gathers the 2x2 scene depth, rebuilds the receiver, its **normal** and its cascade, **moves the
-  receiver along that normal** by up to 20 world units (section 4), transforms it into the cascade's map
-  and reads the map: a **depth-compare array** (`sampler2DArrayShadow`, one layer per cascade, the
-  game's sampler is already linear = hardware 2x2 PCF). Two compares weighted 0.8 / 0.2, their uvs
-  dithered by a hash of the **screen** uv with the radius `0.01 * uf[19].x` - the game's soft penumbra.
-  The mask is then Gaussian-blurred in place, shrunk to 240x135, blurred again and enlarged to
-  **480x270**; lit materials read that level.
+  gathers the 2x2 scene depth, rebuilds the receiver, its normal and its cascade, **moves the receiver
+  along that normal** by `20 * (1 - |N.L|)^9` world units, transforms it into the cascade's map and reads
+  it: a **depth-compare array** (`sampler2DArrayShadow`, one layer per cascade; the game's sampler is
+  already linear, so the hardware does 2x2 PCF). Two compares weighted 0.8 / 0.2, their uvs dithered by a
+  hash of the **screen** uv with the radius `0.01 * uf[19].x` - the game's soft penumbra. The mask is then
+  Gaussian-blurred in place, shrunk to 240x135, blurred again and enlarged to **480x270**; lit materials
+  read that level.
 - **Texel scale**: the world is ~100 units per metre. At Very high the near pass is 2940 units over
-  3584-4096 texels, i.e. ~0.3-0.8 units per texel; a screen pixel at 10 m covers about one unit.
+  3584-4096 texels; at 10 m a screen pixel covers about one unit.
+- **Two contexts**: the layer keeps one shadow context per surface (TV and GamePad), each with its own
+  matrices.
 
-## 2. The evidence
+## 2. The behaviour (the player's tests)
 
 | Observation | What it says |
 |---|---|
 | Only thin silhouettes (trees, grass) boil; broad inanimate shadows do not | The caster matters through the *frequency* of its shadow edge |
-| Stable while Link stands, even when the shadows' casters sway; **freezing the wind sway** changes nothing | Not the map's animated content and not the sway's interpolation |
+| Stable while Link stands, even while the casters sway; **freezing the wind sway** changes nothing | Not the map's animated content, not the sway's interpolation |
 | Walking **toward/away** boils it, walking **left/right** does not | The pattern is anchored to the map, not to the screen |
-| **Closer** is worse than far, and **very close it stops** entirely | A distance-dependent sampling change, not a fixed noise |
+| **Closer** is worse than far, and **very close it stops** | A distance-dependent sampling change |
 | It happens **within one cascade**, not at a seam (the player checked) | Not the cascade transition or the fade band |
-| The **middle** cascade is at least as bad as the near one | Not cascade 0's own projection |
-| The boil survived: a footprint filter (3 and 5 taps), the dither removed, the normal offset replaced by a receiver-plane depth bias, linear compare filtering, an origin snap, a held layout | None of the lookup-, filter- or grid-side candidates is sufficient |
+| The **middle** cascade is at least as bad as the near one | Two mechanisms, or one that is cascade-independent |
 
-## 3. What is in the tree
+## 3. What was measured
 
-The committed **Shadow distance** setting (Picture tab: High/Very high grow the near pass, the maps
-render larger to keep the density), plus one fix kept from the investigation:
+A hook on `agl::shadow::configureProjection` (`0x027C8270`) logged each cascade's projection per second
+while walking: the origin in map texels and the clip-per-world-unit scale. Two details make it work, and
+both cost an evening to find:
 
-- **Shadow maps now truly multiplies the distance mode's factor** (`gfx/deko/surfaces.cpp`):
-  `min(playerScale * modeFactor, 4x)` with a single 4x memory limit. Before, Very high floored the
-  product at 3x and capped it at 4x (0.5x rendered at 3x, 2x at 4x) and High capped it at 2x, so the
-  player's choice was partly ignored.
+- **Read the arguments before the call.** The decompiled function clobbers `r3`-`r12`; an earlier version
+  read them after and wrote a snap into a random object (and logged a "mode" that was a pointer).
+- **Key by context *and* mode**: TV and GamePad each have a context, and cascade 0 uses mode 1 while 1/2
+  use mode 2.
 
-Everything that was tried for the boil itself has been reverted. One thing found on the way is **not**
-fixed and stays a known issue:
+The result, over 30-pass windows during a walk at the boiling distance:
 
-- **The near band follows the camera's boom.** `middle` comes from `|eye - target| * 2.5` minus the
-  height term; the log shows it drifting between 420 and 1500 in one session, and the distance modes
-  scale that span (Very high 3x). Holding a normal stage's layout at 30 / 1000 / 3425 / 14000 before
-  the transform removes a real per-frame re-scale of the whole near map. It was in the tree during the
-  tests and did not stop the boil, but it is a genuine stabilisation if the band's motion matters
-  later.
+| Cascade | Origin (texels) | Scale | Verdict |
+|---|---|---|---|
+| 0 (mode 1) | `-3288.294..-3288.294`, all windows | `0.000291578763..0.000291578763`, **drift 0.0 ppm** | **completely static**: its map is rasterized on the same grid every frame |
+| 1/2 (mode 2) | steps by whole texels (`-2412..700`) | `5.17e-05..9.80e-05`, **drift ~0.9-4.3e6 ppm** (up to ~1.9x a second) | **resampled continuously**: the fit's size follows the camera |
 
-## 4. The mechanism that the source suggests (and the measurement that failed)
+So the near cascade's map is *provably* frame-stable (for static casters), while the middle/far maps are
+re-rasterized at a changing size as soon as the camera moves. That is the measured split the earlier
+"hold the layout" attempt never had: the hold only pins the near band, which was already stable.
 
-The mask moves the receiver up to 20 world units along a **per-pixel, noisy normal** before it looks the
-shadow up, then compares that moved point's depth with the map's texel. Normal-offset shadow mapping
-assumes a locally planar receiver; on a bump a 20-unit tangent-plane shift lands off the surface, and
-because the normal is rebuilt per pixel the lookup *position* jumps per pixel, per frame (Dou, Yan,
-Kerzner, Dai, Wyman, *Adaptive Depth Bias for Shadow Maps*, JCGT 3(4) 2014; Microsoft's *Cascaded Shadow
-Maps* article's per-texel bias with ddx/ddy; PlayCanvas' normal-offset notes). That is consistent with
-the observations, but replacing the offset with the textbook bias (section 3) did not remove the boil,
-so the model is incomplete.
+## 4. What was tried and ruled out
 
-The follow-up measurement was meant to settle whether the map's projection origin slides per frame (a
-re-rasterization of every texel, most visible where a texel is about one pixel). It could not be done:
-the decompilation places `agl::shadow::configureProjection` at `0x027C8270`, but in this **EU** build the
-arguments there are not `(context, transform, mode, dimensions, f64, f64)` - the hook logged pointers
-where it expected a mode (`997833232` = 0x3B7B...) and the `ShadowContext` offsets read garbage. Any snap
-written from that assumption would corrupt a matrix, so it is not in the tree and the address needs to
-be identified properly (by disassembly of this build) before that path can be taken again.
+- **Footprint-filtered lookups** (3 and 5 taps around the tap, along the footprint), **the dither
+  removed**, **the normal offset replaced by a receiver-plane depth bias**: all compile and change the
+  look, none removed the boil.
+- **Linear compare filtering for depth-compare samplers**: the game's sampler is already linear (the log
+  says `mag linear`); no-op.
+- **The cascade projection's origin snap**: measured unnecessary - the origin does not move (section 3).
+- **Holding a normal stage's layout**: pins the near band, which is already stable; it did not help.
+- **The anisotropic/grazing-footprint filter** (`rewrite_shadow_aniso`): built on a misreading of the
+  tests; removed.
+- **Freezing the foliage sway**: answered that the animation is not the cause; removed.
+- **Reading the context after the call, or keying only by mode**: instrumentation bugs, not findings.
 
-## 5. What was tried and removed
+## 5. The possibilities that remain
 
-- Cascade 0's projection snap, the per-mode layout hold as a *lever*, the mask-source dump, a
-  `[shadow-grid]` trace of the cascade matrices: tried, then removed in the cleanup. The hold came back
-  in its measured form (section 3).
-- Freezing the foliage sway as a Dev test: it answered the question (the animation is not the cause).
-- The footprint-only kernels (On/Wide) and the Sharp variant (dither dropped): they isolated the
-  lookup's role but were not the cause.
-- The grazing-footprint filter (`rewrite_shadow_aniso`, 4/8 taps around the normal-offset lookup): built
-  on a misreading of the tests, stayed inside a texel.
-- Linear compare filtering for depth-compare samplers: the game's sampler was already linear (the log
-  confirms `mag linear`), so it was a no-op.
+### A. The middle and far cascades (map side, measured)
 
-## 6. Leads for the next attempt
+Their fit is resized every frame (section 3), so every texel is re-sampled as the camera moves; where a
+texel is about a screen pixel that reads as boiling, and it would look the same for any thin caster.
+Candidates, cheapest first:
 
-1. **Find the function that builds the cascade's render matrix in this EU build.** The decompilation's
-   `configureProjection` (`0x027C8270`) does not take the arguments it lists: a hook there logged
-   pointers where the mode should be (`997833232` = `0x3B7B...`) and read garbage at the
-   `ShadowContext` offsets, so it cannot be used as documented. Start from `uploadShadowEnvironment`
-   (`0x027FB678`, already hooked) and log where its `mMatrices[i]` come from, or disassemble the
-   cascade setup around `configureCascadeSetupRange` (`0x027C93A8`, also hooked) and
-   `hdLayerShadow::drawShadowPass` pass 2.
-2. **Measure, don't infer.** Two consecutive frames' render targets are enough to localise the change:
-   the port's capture (both sticks) writes the light buffer (the mask) and the shadow maps to
-   `captures/<frame>/`. If the *map* is identical between two walking frames but the *mask* differs,
-   the boil is in the mask's reconstruction (receiver, normal, uv); if the map differs, it is the
-   projection/rasterisation. This does not need any address.
-3. **Do not trust the decompiled `hd/agl` signatures for this build.** The port's own hooks work
-   because they were verified against the running game; several reconstructed function bodies and
-   struct offsets in `decomp/` were derived from a different regional build.
-4. If the map *is* the source, the suspects in order: the projection origin (no texel snap in mode 1,
-   and mode 2 snaps only when cropped), and the cascade's world size (the boom-driven `middle`, see
-   section 3).
+1. **Hold the split for the distance modes** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000
+   before the transform). It fixes the frustum slice, hence the fit's size, and can be *proved* with the
+   same trace: the mode-2 drift must fall to 0.0 ppm.
+2. **Quantise the fit's size** instead (round the cropped radius up to a coarse step), so the scale changes
+   in rare steps rather than every frame; keeps HD's camera-following splits.
+3. **Fixed cascade regions** (BlueWake's own approach: 1,250 / 5,000 / 20,000 units with a fixed spread,
+   moved by whole texels). The most radical and the most stable; loses HD's adaptive fit.
+4. **Whole-texel stepping of the crop origin** is already the game's behaviour (mode 2), so the remaining
+   error there is the *size*, not the origin.
+
+### B. The near cascade (receiver side)
+
+Its map is stable, so the change must be in what the mask *asks* of the map - the rebuilt receiver. In the
+order the evidence points:
+
+1. **The normal offset on non-planar ground.** The lookup moves up to 20 units along a normal the mask
+   rebuilds per pixel from a 2x2 depth gather; that is sound on a plane and jumps on a bump. HD does
+   exactly this (BlueWake measured `20 x (1 - |N.L|)^9`, no receiver slope term), but HD ran at 854x480
+   with a matching depth buffer, while the port rebuilds the normal at the internal resolution, where the
+   same stencil covers a smaller world step and the normal is rougher. BlueWake needed a **slope term**
+   (10-20 texels of bias that grows as the surface turns away from the sun) for exactly that reason. A
+   *slope-scaled depth bias added to HD's normal offset* (not replacing it) is the first thing to try.
+2. **The receiver's world position from the depth.** BlueWake's #491: rebuilding the position as if the
+   far plane were infinite put an island 8,000 units ahead *hundreds of units* too far and made it "shade
+   itself in blocks"; the fix passes the camera's **finite far plane**. A distance-dependent position
+   error looks precisely like "worse at mid distance, gone up close", so the mask's
+   near/scale/far inputs and the depth texture's scale are worth checking against the camera's projection.
+3. **A wider normal stencil.** If 1 is the cause but a slope term is not enough, the normal itself could be
+   rebuilt from a 4x4 depth neighbourhood (the port's `GatherRays` fix already rewrites the rays that feed
+   it).
+4. **The 60 fps interpolation** is not involved in the reported tests (the game ran at the 30 fps mode).
+5. **The mask chain's blur** is HD's own (`44B3AB00`, taps 0/+-1.3636, 5/17 and 6/17), and HD mixes a
+   quarter-size blurred copy back in by a weight that includes a **near-camera** term (`60-70`); if the
+   port's mix weight or the chain's sizes differ, the sharp map's texels show through where HD would blur
+   them. Worth comparing the chain's targets against HD's description (section 7).
+
+## 6. How to measure again
+
+- `agl::shadow::configureProjection` (`0x027C8270`): read the arguments **before** calling the original;
+  `r3` is the `ShadowContext` (verified by dumping it: bounds at `0x374`, planes at `0x420`,
+  `mCropEnabled` at `0x5A0`, size `0x5B4`), `r4` is `&context->mView` (`ctx + 0x304`), `r5` the mode.
+  `mCroppedProjection` is at `+0x284`; its x translation (row 0 col 3) at `+0x290`, y at `+0x2A0`; its
+  x scale (row 0 col 0) at `+0x284`. A texel is `2 / mapPixels` in clip units; the port's map width is
+  `1024 * ShadowMaps * distanceFactor` (see `gfx/deko/surfaces.cpp`).
+- The capture (both sticks) writes a frame's light buffer and shadow maps to `captures/<frame>/`; two
+  consecutive frames diffed on the CPU separate a map-side change from a mask-side one.
+- `docs/HD_SUN_SHADOW_MAP.md` and `docs/status/WWHD_SKY_AND_LIGHT_2026-10-30.md` in BlueWake record HD's
+  bias, the terrain mix and their own fixes.
+
+## 7. What BlueWake's HD-look port knows (`D:\Programowanie\Switch\bluewake`)
+
+- **Cascade regions move by whole texels**: "Each moves by whole texels so its edges don't crawl"
+  (`docs/HD_SUN_SHADOW_MAP.md`). Their regions are also **fixed in size** (1,250 / 5,000 / 20,000 units,
+  each four times the one before), i.e. no per-frame resize.
+- **HD's bias**, measured: "the lookup moved 20 x (1 - |N.L|)^9 along the normal, no receiver slope term,
+  the casters' depth biased when drawn (constant 3, slope 80)". The port's mask has exactly that, so it is
+  not missing HD's scheme.
+- **HD's cascades follow the camera**, including the camera's **shake** (`runtime/host/src/hd_look.c`,
+  `hd_cascade_splits`), so a frozen split is not HD's own design - but a fixed *size* with a snapped
+  origin is.
+- **HD's terrain mix**: a quarter-size copy of the map shadow times `10 x (1 - |N.L|)^9`, blurred with taps
+  0 and +-1.3636 (weights 5/17, 6/17 - the port's `44B3AB00`), mixed by
+  `w = clamp(blur fade + blurred graze + near-camera 60-70)`, `shade = 0.5 * (2s)^e`,
+  `e = mix(4 -> 2 from 545 over 200, 1, w)`.
+- **Their #491** ("shadows no longer flicker when a hit shakes the camera", "rock walls show no vertical
+  stripes moving with the camera", "sailing toward an island: no dark blocks from the waterline up") was
+  fixed by the finite-far-plane reconstruction, a receiver slope term for their rough depth normals, and a
+  caster-side slope bias.
+
 ## Appendix: addresses
 
 | Item | Address / offset |
@@ -116,5 +157,6 @@ be identified properly (by disassembly of this build) before that path can be ta
 | `hdLayerShadow_c::drawShadowPass` | `0x02736C10` |
 | `agl::CascadeShadow::updateCascadeRanges` (split array) | `0x027987BC` |
 | `uploadShadowEnvironment` (fades) | `0x027FB678` |
-| `agl::shadow::configureProjection` per the decompilation (signature does not match the EU build) | `0x027C8270` |
+| `agl::shadow::configureProjection` | `0x027C8270` |
+| `ShadowContext::mCroppedProjection` (x at +0x290, y at +0x2A0, scale at +0x284) | `+0x284` |
 | `sLayerShadowDefaultDepth` / `StageDepth` | `0x101F89A4` / `0x101F89A8` |
