@@ -85,7 +85,32 @@ int main() {
         assert(!shadow_distance_apply_fade(f, s, 3, kShadowDistanceHigh));
         assert(f[0] == -1 && f[1] == 1 && f[2] == -1 && f[3] == 1);
     }
+    // Low: the near pass is gone; cascade 1 covers [near, far] - the near and middle lengths together - and
+    // the actor cascade and the world range keep the game's own.
+    {
+        float s[4] = {30, 1000, 3425, 14000};
+        assert(shadow_distance_apply_splits(s, 3, kShadowDistanceLow));
+        assert(close(s[0], 30) && close(s[1], 30) && close(s[2], 3425) && close(s[3], 14000));
+        assert(close(s[2] - s[1], (1000 - 30) + (3425 - 1000)));  // def near len + def middle len
+        // the cascade 0 band is empty: its map is never sampled
+        float d[4] = {30, 1000, 3425, 14000};
+        assert(shadow_distance_apply_splits(d, 3, kShadowDistanceHigh));
+        assert(d[1] > d[0]);  // the other modes keep a near band
+        // a layout that is already collapsed has nothing to change (the game's own layouts never are)
+        float e[4] = {30, 30, 3425, 14000};
+        assert(!shadow_distance_apply_splits(e, 3, kShadowDistanceLow));
+        assert(close(e[1], 30) && close(e[2], 3425));
+    }
+    // Low's fades: the near fade moves to the new middle (the near plane), the far band keeps its place.
+    {
+        float f[4] = {1000, 1.0f / 200, 2455, 1.0f / 970};
+        float s[4] = {30, 1000, 3425, 14000};
+        assert(shadow_distance_apply_fade(f, s, 3, kShadowDistanceLow));
+        assert(close(f[0], 30) && close(f[1], 1.0f / 200) && close(f[2], 2455) && close(f[3], 1.0f / 970));
+    }
     // Names and settings.
+    assert(shadow_distance_from_name("low") == kShadowDistanceLow);
+    assert(shadow_distance_from_name("3") == kShadowDistanceLow);
     assert(shadow_distance_from_name("veryhigh") == kShadowDistanceVeryHigh);
     assert(shadow_distance_from_name("very-high") == kShadowDistanceVeryHigh);
     assert(shadow_distance_from_name("2") == kShadowDistanceVeryHigh);
@@ -93,7 +118,7 @@ int main() {
     assert(shadow_distance_from_name("1") == kShadowDistanceHigh);
     assert(shadow_distance_from_name("default") == kShadowDistanceDefault);
     assert(shadow_distance_from_name("0") == kShadowDistanceDefault);
-    assert(shadow_distance_from_name("low") == -1);  // the removed setting/mode reads as Default
+    assert(!std::strcmp(shadow_distance_name(kShadowDistanceLow), "low"));
     assert(shadow_distance_from_name("") == -1);
     assert(shadow_distance_from_name(nullptr) == -1);
     assert(!std::strcmp(shadow_distance_name(kShadowDistanceDefault), "default"));

@@ -239,6 +239,9 @@ int main() {
         assert(!shadow_fit_enabled(-1, 3) && !shadow_fit_enabled(kShadowFitCount, 3));
     }
 
+    // ---- the raw windowed-peak shape is tested through the modes above; the near cascade's crop is not
+    // held any more (docs/shadow-middle-pass-plan.md, 4 B), so no crop-row helper remains.
+
     // ---- tight uses the same hold as quantize (the hook hands it the tighter need)
     {
         ShadowFitState s;

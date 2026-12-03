@@ -54,8 +54,7 @@ inline const char* shadow_fit_name(int mode) {
 }
 
 // "off"/"hold"/"quantize"/"tight" (also 0/1/2/3); -1 when the text is not a shadow fit value.
-inline int shadow_fit_from_name(const char* value) {
-    if (!value) return -1;
+inline int shadow_fit_from_name(const char* value) {    if (!value) return -1;
     if (!std::strcmp(value, "tight") || !std::strcmp(value, "3")) return kShadowFitTight;
     if (!std::strcmp(value, "quantize") || !std::strcmp(value, "quantise") || !std::strcmp(value, "2"))
         return kShadowFitQuantize;

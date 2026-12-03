@@ -3600,6 +3600,38 @@ extern "C" void hook_027C8270(Cpu* c) {
             100.0 * (double(use) / double(need) - 1.0));
 }
 
+// The near cascade's (cascade 0, mode 1) crop was held here for a while (its footprint turns with the camera,
+// so its map was re-rasterised while turning); the hold was reverted (docs/shadow-middle-pass-plan.md, 4 B):
+// it rewrote the crop's x/y rows of the drawn matrix and of the mask's, and the game's own numbers are used
+// again. The hook stays as a pass-through only so a build/gen translated while it was listed links; delete
+// it with the next translation.
+extern "C" void __attribute__((weak)) f_027C9AFC_orig(Cpu*);
+extern "C" void __attribute__((weak)) hook_027C9AFC(Cpu* c) {
+    if (f_027C9AFC_orig) f_027C9AFC_orig(c);
+}
+
+// hdLayerShadow drawShadowCascade (02737D54): Low shadow distance has no near cascade - its band is empty and
+// its map is never sampled - so its whole pass is skipped. The layer's targets are bound once for all three
+// cascades (bindShadowRenderer), so a missing cascade only leaves its layer unrendered; the map's layer 0 is
+// never read. (Skipping hdLayerShadow's draw lists instead, as the old passes experiment did, is not safe:
+// 027F1088 is the engine's shared list routine and the layer's scene pass calls it too.)
+extern "C" void __attribute__((weak)) f_02737D54_orig(Cpu*);
+extern "C" void hook_02737D54(Cpu* c) {
+    const uint32_t info = c->r[4];  // hdShadowCascadeInfo_c::mIndex is its first word
+    if (g_shadow_distance == render::kShadowDistanceLow && info >= 0x10000000 && info < 0x50000000 && ld32(info) == 0)
+        return;
+    if (f_02737D54_orig) f_02737D54_orig(c);
+}
+
+// hdLayerShadow's draw lists (drawShadowList, 027F1088) were hooked for Low once (skipping cascade 0's lists);
+// the engine's own list routine is shared with the layer's scene pass, so a house build/gen from that time still
+// calls this. It runs the function as it is: nothing is skipped here any more (02737D54 is the Low skip).
+// Weak, so code translated after (no hook, no f_027F1088_orig) links too.
+extern "C" void __attribute__((weak)) f_027F1088_orig(Cpu*);
+extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
+    if (f_027F1088_orig) f_027F1088_orig(c);
+}
+
 extern "C" void f_02736C10_orig(Cpu*);
 extern "C" void hook_02736C10(Cpu* c) {
     stabilize_far_cascades();

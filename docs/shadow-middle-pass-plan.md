@@ -1,8 +1,9 @@
 # Stabilising the middle-pass sun shadows (research)
 
-Status: **4 A and 4 B implemented** (2026-12-03); the default is `tight` (the slice's footprint held), on only
-while the Picture tab's Shadow filtering is on (any level but 0, which is its default), pending a console
-test. The near pass is stable after the Picture tab's
+Status: **4 A and B implemented** (2026-12-03); the default is `tight` (the slice's footprint held) for the
+middle/actor cascades, on only while the Picture tab's Shadow filtering is on (any level but 0, which is its
+default), pending a console test. The near pass is stable
+after the Picture tab's
 **Shadow filtering** (`docs/shadow-sampling-breakdown.md` 5 B0): the map's grid does not move while walking
 (the measurement in that page's section 3: 0.0 ppm drift on cascade 0), so the widened lookup turns the
 binary coverage flip into a ramp and the thin shadows stop buzzing. The **middle pass still boils in motion**
@@ -17,9 +18,9 @@ removed experiments).
 
 | Cascade | Projection mode | Per-frame **origin** | Per-frame **size** | The player sees |
 |---|---|---|---|---|
-| 0 (near) | mode 1 | the game's fit (measured static) | the game's fit (measured static) | stable after Shadow filtering |
-| 1 (middle) | mode 2 | whole texels (snapped) | **recomputed from the camera every frame** | boils in motion |
-| 2 (actors) | mode 2 | whole texels (snapped) | **recomputed from the camera every frame** | same, coarser; models only |
+| 0 (near) | mode 1 | the game's fit (measured static while walking) | the game's fit (measured static while walking) | stable after Shadow filtering |
+| 1 (middle) | mode 2 | whole texels (snapped) | **held** (the tight side, section 4 A/B) | boils in motion without the hold |
+| 2 (actors) | mode 2 | whole texels (snapped) | **held** (the tight side, section 4 A/B) | same, coarser; models only |
 
 The port made cascades 1/2 use mode 2 on purpose: retail's mode 0 has no texel quantization and its
 origin swims on the far maps (`stabilize_far_cascades`, `interp_fx.cpp`; retail's
@@ -237,7 +238,7 @@ Implementation (**in the tree**, 2026-12-03):
   deadband, a big jump, a step going backwards, `windowSteps 0`, the tight side's geometry (a frustum slab,
   a rotated/scaled projection, the diagonal above the footprint, degenerate inputs), the gate, and the names.
 - `runtime/src/interp_fx.cpp`: `hook_027C8270` next to the other shadow hooks. It acts only when
-  `mode == 2 && mCropEnabled` (cascade 0 is mode 1, so the near pass is never touched), writes the held side
+  `mode == 2 && mCropEnabled` (cascade 0 is mode 1, so the near pass is never touched there), writes the held side
   into `ShadowContext+0x10C` for the call and **puts the game's own value back after it**, and keeps one
   state per `ShadowContext` (TV and GamePad, three cascades each) under a lock - the paint and the cull job
   (`027C93A8`) both drive `configureProjection` and must cull to the same crop. For `tight` it first computes
@@ -263,7 +264,7 @@ Implementation (**in the tree**, 2026-12-03):
   stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
 - `gfx/deko/{shaders_dk.cpp,dk_shaders.h,backend.cpp,surfaces.cpp}`: `invalidate_shader_variants()`. The
   mask's translated source bakes the filtering level **and the shadow map's width** into its key
-  (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 7), but the draw path holds `Shader*` by
+  (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 8), but the draw path holds `Shader*` by
   programs and register state (the memo, the recent combinations, the combos) - so a new **Shadow maps** size
   or Shadow distance factor kept drawing the variant built for the old width until something else re-keyed the
   draws. Found on the console: a bigger map changed the middle pass only after toggling Shadow filtering
@@ -319,7 +320,7 @@ does (`WWHD_SHADOW_FIT=tight`, the default; `quantize` keeps the game's diagonal
 Mode 1 is the tight, unsnapped crop (the near pass); retail's mode 0 (the fitted projection) is what the port
 replaced with mode 2 because its origin swam. If the origin were the only reason, mode 1 plus a
 `quantizeDown` of the translation would give both tightness and a still origin - but that is a correction
-matrix the port writes itself, i.e. B's rectangle problem with less of the game's code left. A and B reach
+matrix the port writes itself, i.e. the row surgery of B's rectangle variant with less of the game's code left. A and B reach
 the same place with the game's own arithmetic.
 
 ### D. Lookup side, if A and B leave a residue
@@ -382,6 +383,13 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   `Quantize` (the tight side's gain). Standing still must be pixel-identical between `Off` and `Tight` up to
   the ladder - if it is not, the state is leaking across surfaces or frames. With Shadow filtering off there
   must be no `[shadow-fit]` line at all and the Dev tab must say `Inactive`.
+- **Low** (`docs/shadow-distance-plan.md` 5): Picture > Shadow distance > **Low** - one world pass, its map
+  at **4x** Default's (4096 at Shadow maps 1x, `[dk] shadow map ... 4096x4096`), since it has no near pass to
+  spend the map budget on; the near shadows get about four times Default's middle-pass detail, and the shadow
+  *draws* drop (about a third: the `[hitch]` draws and
+  the profiler's draw count, cascade 0's whole pass skipped). Everything else must be exactly as before: the
+  scene's own draws, the eyes, the character materials (the Low skip is on `drawShadowCascade`, never on the
+  shared draw-list routine).
 - **Perf**: A is a few floats per cascade per frame (no GPU change); B reduces the map's area, so no cost;
   D is the only GPU item. No `perf_test.py` run is needed for A/B alone; a full `compare-to main` is for a
   checkpoint that includes D.

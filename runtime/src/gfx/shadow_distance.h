@@ -4,11 +4,16 @@
 //
 // The game's normal layout covers [near, middle] with cascade 0, [middle, far] with cascade 1 and
 // [far, depth] with cascade 2 (models only).
+//   Low removes the near pass: cascade 1 starts at near and covers the game's near + middle lengths
+//   (cascade 0's band is empty, its map never sampled, and its pass is skipped). The far cascade and
+//   the world range are the game's own.
 //   High makes the near pass 1.5x the game's near pass; the middle and actor passes keep their game
 //   lengths (so only the extra 0.5x near span shifts them out).
 //   Very high makes the near pass 3.5x the game's near pass; the middle and actor passes keep
 //   their game lengths (shifted out by the extra 2.5x near span).
-// The maps are rendered larger for those modes so the texel density stays close to Default's.
+// The maps are rendered larger for Low/High/Very high so their texel density stays close to Default's
+// (deko/surfaces.cpp): Low at 4x (its one world pass covers the near and middle bands and there is no near
+// pass to spend the map budget on), High 1.5x, Very high 4x.
 #pragma once
 
 #include <cmath>
@@ -20,18 +25,22 @@ enum ShadowDistance : int {
     kShadowDistanceDefault = 0,   // the game's own distances
     kShadowDistanceHigh = 1,      // near pass 1.5x, the other passes' lengths kept
     kShadowDistanceVeryHigh = 2,  // near pass 3.5x, the other passes' lengths kept
-    kShadowDistanceCount = 3,
+    kShadowDistanceLow = 3,       // no near pass: the middle pass covers [near, far]
+    kShadowDistanceCount = 4,
 };
 
 inline const char* shadow_distance_name(int mode) {
-    return mode == kShadowDistanceVeryHigh ? "veryhigh" : mode == kShadowDistanceHigh ? "high" : "default";
+    return mode == kShadowDistanceLow        ? "low"
+           : mode == kShadowDistanceVeryHigh ? "veryhigh"
+           : mode == kShadowDistanceHigh     ? "high"
+                                             : "default";
 }
 
-// "veryhigh"/"high"/"default" (also 2/1/0); -1 when the text is not a distance setting. The removed
-// "low" value (the old single setting, then the separate passes setting) is not accepted: the settings
-// reader falls back to Default.
+// "low"/"veryhigh"/"high"/"default" (also 3/2/1/0); -1 when the text is not a distance setting. "low" was
+// the old single setting and then the removed passes setting; it is this layout again (see below).
 inline int shadow_distance_from_name(const char* value) {
     if (!value) return -1;
+    if (!std::strcmp(value, "low") || !std::strcmp(value, "3")) return kShadowDistanceLow;
     if (!std::strcmp(value, "veryhigh") || !std::strcmp(value, "very-high") || !std::strcmp(value, "2"))
         return kShadowDistanceVeryHigh;
     if (!std::strcmp(value, "high") || !std::strcmp(value, "1")) return kShadowDistanceHigh;
@@ -51,6 +60,14 @@ inline bool shadow_distance_apply_splits(float* s, int n, int distance) {
     const float middleLen = s[2] - s[1];
     // n is the cascade count, so s[0..n] has n+1 entries: with n == 3 the depth is s[3].
     const float actorLen = (std::isfinite(s[3]) && s[3] > s[2]) ? s[3] - s[2] : 0.0f;
+    if (distance == kShadowDistanceLow) {
+        // no near pass: cascade 1 starts at the near plane and covers the game's near and middle lengths
+        // (near + nearLen + middleLen = far); the far cascade and the world range are unchanged. Cascade 0's
+        // band is empty - its map is never sampled, and the port skips its draw lists (interp_fx.cpp).
+        if (!(s[2] > near) || !std::isfinite(s[2])) return false;
+        s[1] = near;
+        return true;
+    }
     // Only the near pass grows: 1.5x on High, 3.5x on Very high (3x plus a further 0.5x of the game's
     // near span). The middle and actor passes keep the game's own lengths and are simply shifted out by
     // the extra near span, so they move by exactly what the near pass gained.
@@ -86,8 +103,8 @@ inline bool shadow_distance_apply_fade(float* f, const float* original, int n, i
     // the near pass grows (1.5x / 3.5x), the middle pass keeps the game's length, and the far band ends
     // at the shifted far edge; the widths stay the game's own.
     const float factor = distance == kShadowDistanceVeryHigh ? 3.5f : 1.5f;
-    const float newMiddle = near + factor * (original[1] - near);
-    const float newFar = newMiddle + (original[2] - original[1]);
+    const float newMiddle = distance == kShadowDistanceLow ? near : near + factor * (original[1] - near);
+    const float newFar = distance == kShadowDistanceLow ? original[2] : newMiddle + (original[2] - original[1]);
     const float farStart = newFar - farWidth;
     if (!(farStart >= 0.0f) || !(farStart < newFar)) return false;
     f[0] = newMiddle;

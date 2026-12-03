@@ -307,13 +307,14 @@ void tab_picture() {
         }
     }
     {
-        // the cascades' distance: Default, High or Very high (the passes are rendered larger with it);
+        // the cascades' distance: Low, Default, High or Very high (High/Very high render the maps larger);
         // saved as switchShadowDistance
         const int cur = gfxsw::shadow_distance();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tx.shadowDistanceLabel);
         struct Q { int mode; const char* label; const char* tip; const char* id; };
-        const Q quals[] = {{render::kShadowDistanceDefault, tx.shadowDistanceDefault, tx.shadowDistanceDefaultTip, "shadowd0"},
+        const Q quals[] = {{render::kShadowDistanceLow, tx.shadowDistanceLow, tx.shadowDistanceLowTip, "shadowd3"},
+                           {render::kShadowDistanceDefault, tx.shadowDistanceDefault, tx.shadowDistanceDefaultTip, "shadowd0"},
                            {render::kShadowDistanceHigh, tx.shadowDistanceHigh, tx.shadowDistanceHighTip, "shadowd1"},
                            {render::kShadowDistanceVeryHigh, tx.shadowDistanceVeryHigh, tx.shadowDistanceVeryHighTip, "shadowd2"}};
         for (const Q& q : quals) {

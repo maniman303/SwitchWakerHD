@@ -726,11 +726,12 @@ inline int rewrite_gather_rays(std::string& src, bool msl, bool twin = false) {
 // declaration, the R127i.z/w uv pair and the 20.0 normal offset in its source; anything else is left
 // alone. GLSL paths only (Metal keeps the game's look).
 //
-// taps: the Shadow filtering setting, 2..5 - a taps x taps grid of compares two texels apart, which with
-// the map's 2x2 hardware compare covers 4, 6, 8 or 10 texels without gaps (the level table is in
-// renderer.h). It is never called for off: that is the game's own source, untouched.
+// taps: the Shadow filtering setting, 2..8 compares a side - a taps x taps grid of compares two texels apart,
+// which with the map's 2x2 hardware compare covers 2*taps texels without gaps: Low 2 (4 texels, 4 compares),
+// Medium 4 (8, 16), High 6 (12, 36), Very high 8 (16, 64). It is never called for off: that is the game's own
+// source, untouched.
 inline int rewrite_shadow_area(std::string& src, float texel, int taps) {
-    taps = std::clamp(taps, 2, 5);
+    taps = std::clamp(taps, 2, 8);
     const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
     const size_t at = src.find(decl);
     if (at == std::string::npos) return 0;
@@ -766,7 +767,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, int taps) {
         "            s += texture(t, vec4(p.xy + (vec2(float(i), float(j)) - %g) * 2.0 * ts, p.zw));\n"
         "    return s * (1.0 / %d.0);\n"
         "}\n",
-        taps, taps, literal, literal, taps, taps, (taps - 1) * 0.5, taps * taps);
+        2 * taps, 2 * taps, literal, literal, taps, taps, (taps - 1) * 0.5, taps * taps);
     const std::string kGlsl = body;
     src.insert(entry, kGlsl);
     return int(hits.size());

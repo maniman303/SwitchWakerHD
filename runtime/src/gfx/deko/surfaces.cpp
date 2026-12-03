@@ -798,12 +798,13 @@ bool is_shadow_map(const Surface* s) {
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
         // The distance mode's factor: High's near pass is 1.5x the game's with 1.5x maps (Default's texel
-        // density); Very high's is 3.5x the game's with 4x maps, i.e. a little denser than Default's near pass
-        // (the user's ask: the near pass is the detailed one and 3.5x maps only kept Default's density). The
-        // player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x mean the same thing in every mode.
-        // The only limit is memory: 4x (4096 square x 3 layers).
+        // density); Very high's is 3.5x the game's with 4x maps, i.e. a little denser than Default's near pass;
+        // Low's one world pass covers the near and middle bands and has no near pass to spend the budget on, so
+        // it is rendered at 4x (the cap). The player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x
+        // mean the same thing in every mode. The only limit is memory: 4x (4096 square x 3 layers, ~100 MB).
         const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
-        const float k = very ? 4.0f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
+        const bool low = g_shadowDistanceFrame == render::kShadowDistanceLow;
+        const float k = very ? 4.0f : low ? 4.0f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
         const float want = std::min(g_shadowFrame * k, 4.0f);
         // (Shadow filtering's texel step.) A new width re-bakes the mask's lookup box, so the draw path's memo
         // must drop its Shader* or the old source keeps drawing (dk_shaders.h): the map size would show only
