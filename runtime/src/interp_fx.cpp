@@ -3553,7 +3553,7 @@ constexpr uint32_t kShadowCtxProjection = 0x164;   // ShadowContext::mProjection
 constexpr float kShadowTightMargin = 1.06f;        // 3 % a side: the mask's dither and normal offset
 std::mutex g_fit_lock;
 std::unordered_map<uint32_t, render::ShadowFitState> g_fit_state;  // ShadowContext -> its held side
-// Low's merged world cascade (cascade 1) takes the tight side unconditionally
+// Continuous's merged world cascade (cascade 1) takes the tight side unconditionally
 // (docs/shadow-low-single-pass-gpu-research.md 2 C): the crop is the slice's footprint, held by the same
 // windowed peak/ladder, so the 4x map spends its texels on the footprint instead of the far-plane square.
 // The view addresses are recorded in hook_027987BC (the surface's mpViews + one stride); the cull job
@@ -3580,12 +3580,12 @@ extern "C" void hook_027C8270(Cpu* c) {
         if (f_027C8270_orig) f_027C8270_orig(c);
         return;
     }
-    // The effective mode: Low's merged cascade (cascade 1) is the slice's footprint, unconditionally (the
-    // player chose Low; this is the crop that spends the 4x map on the slice, not on the far-plane square).
+    // The effective mode: Continuous's merged cascade (cascade 1) is the slice's footprint, unconditionally (the
+    // player chose Continuous; this is the crop that spends the 4x map on the slice, not on the far-plane square).
     // The actor cascade and the other distances keep the existing rule: the hold only with Shadow filtering.
     bool low_middle = false;
     const int dist = g_in_shadow_pass ? g_shadow_distance : render::shadow_distance();
-    if (dist == render::kShadowDistanceLow) {
+    if (dist == render::kShadowDistanceContinuous) {
         std::lock_guard<std::mutex> lock(g_low_lock);
         low_middle = g_low_middle_views.find(ctx) != g_low_middle_views.end();
     }
@@ -3611,7 +3611,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     if (low_middle) {
         static std::atomic<bool> lowLogged{false};
         if (!lowLogged.exchange(true))
-            LOG("[shadow-low] merged cascade (cascade 1) crop: tight side %.1f of the game's square %.1f "
+            LOG("[shadow-continuous] merged cascade (cascade 1) crop: tight side %.1f of the game's square %.1f "
                 "(%.2fx), held; the map now covers the slice's footprint",
                 double(need), double(game), double(game > 0.0f ? need / game : 0.0f));
     }
@@ -3634,7 +3634,7 @@ extern "C" void __attribute__((weak)) hook_027C9AFC(Cpu* c) {
     if (f_027C9AFC_orig) f_027C9AFC_orig(c);
 }
 
-// hdLayerShadow drawShadowCascade (02737D54): Low shadow distance has no near cascade - its band is empty and
+// hdLayerShadow drawShadowCascade (02737D54): Continuous shadow details has no near cascade - its band is empty and
 // its map is never sampled - so its whole pass is skipped. The layer's targets are bound once for all three
 // cascades (bindShadowRenderer), so a missing cascade only leaves its layer unrendered; the map's layer 0 is
 // never read. (Skipping hdLayerShadow's draw lists instead, as the old passes experiment did, is not safe:
@@ -3642,14 +3642,14 @@ extern "C" void __attribute__((weak)) hook_027C9AFC(Cpu* c) {
 extern "C" void __attribute__((weak)) f_02737D54_orig(Cpu*);
 extern "C" void hook_02737D54(Cpu* c) {
     const uint32_t info = c->r[4];  // hdShadowCascadeInfo_c::mIndex is its first word
-    if (g_shadow_distance == render::kShadowDistanceLow && info >= 0x10000000 && info < 0x50000000 && ld32(info) == 0)
+    if (g_shadow_distance == render::kShadowDistanceContinuous && info >= 0x10000000 && info < 0x50000000 && ld32(info) == 0)
         return;
     if (f_02737D54_orig) f_02737D54_orig(c);
 }
 
-// hdLayerShadow's draw lists (drawShadowList, 027F1088) were hooked for Low once (skipping cascade 0's lists);
+// hdLayerShadow's draw lists (drawShadowList, 027F1088) were hooked for Continuous once (skipping cascade 0's lists);
 // the engine's own list routine is shared with the layer's scene pass, so a house build/gen from that time still
-// calls this. It runs the function as it is: nothing is skipped here any more (02737D54 is the Low skip).
+// calls this. It runs the function as it is: nothing is skipped here any more (02737D54 is the Continuous skip).
 // Weak, so code translated after (no hook, no f_027F1088_orig) links too.
 extern "C" void __attribute__((weak)) f_027F1088_orig(Cpu*);
 extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
@@ -3688,10 +3688,10 @@ extern "C" void hook_027987BC(Cpu* c) {
     // untouched game path and costs no allocation.
     if (!g_in_shadow_pass) { f_027987BC_orig(c); return; }
     const uint32_t s = c->r[3];
-    // Low: remember cascade 1's ShadowContext (the surface's mpViews + one stride). hook_027C8270 crops
+    // Continuous: remember cascade 1's ShadowContext (the surface's mpViews + one stride). hook_027C8270 crops
     // that one to the slice's footprint and holds it (docs/shadow-low-single-pass-gpu-research.md 2 C);
     // the cull job reaches the same contexts on its own thread, hence the shared set.
-    if (g_shadow_distance == render::kShadowDistanceLow && s >= 0x10000000 && s < 0x50000000) {
+    if (g_shadow_distance == render::kShadowDistanceContinuous && s >= 0x10000000 && s < 0x50000000) {
         const uint32_t views = ld32(s + 0x2C0);
         if (views >= 0x10000000 && views < 0x50000000 - 0x5B4) {
             std::lock_guard<std::mutex> lock(g_low_lock);

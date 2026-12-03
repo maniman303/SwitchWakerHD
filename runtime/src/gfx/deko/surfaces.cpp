@@ -771,17 +771,17 @@ std::atomic<float> g_shadowRequested{[] {
     return f > 0 ? std::clamp(f, 0.5f, 2.0f) : 1.0f;
 }()};
 float g_shadowFrame = g_shadowRequested.load();  // latched at a frame's start with the resolution
-// High shadow distance makes the near pass 1.5x the game's near span; render the maps at 1.5x so its
-// texel density (and the far-cascade aliasing) stays what Default has. Latched with g_shadowFrame.
+// Shadow details: Detailed makes the near pass 3.5x the game's near span and renders the maps at 4x so
+// its texel density (and the far-cascade aliasing) stays close to Default's. Latched with g_shadowFrame.
 int g_shadowDistanceFrame = render::kShadowDistanceDefault;
-// Low's cascade 0 (docs/shadow-low-single-pass-gpu-research.md 2 A): its band is empty, its draws are
-// skipped (hook_02737D54) and no pixel that matters samples its layer (closer than the near split the
+// Continuous's cascade 0 (docs/shadow-low-single-pass-gpu-research.md 2 A): its band is empty, its draws
+// are skipped (hook_02737D54) and no pixel that matters samples its layer (closer than the near split the
 // near fade is 0). Keep the one clear that makes the layer valid after a mode or scale change, then skip
-// it: at 4x that is a third of the shadow map's clear bandwidth. Keyed by the shadow map's guest address
-// (the TV and GamePad surfaces have their own). Other distances clear it as before.
+// it: at 3.5x that is a third of the shadow map's clear bandwidth. Keyed by the shadow map's guest address
+// (the TV and GamePad surfaces have their own). The other details clear it as before.
 struct LowNearLayerState {
     float scale = -1.0f;   // the image scale the layer was last cleared at
-    bool low = false;      // the clear was prepared for Low
+    bool low = false;      // the clear was prepared for Continuous
     bool logged = false;   // the "[shadow-layer]" line was printed for this image
     DkMemBlock block{};    // the image's memory block/offset (a recreate at the same scale/address differs)
     uint32_t offset = 0;
@@ -810,16 +810,16 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale(const Surface* s) {
     if (is_shadow_map(s)) {
-        // The distance mode's factor: High's near pass is 1.5x the game's with 1.5x maps (Default's texel
-        // density); Very high's is 3.5x the game's with 4x maps, i.e. a little denser than Default's near pass;
-        // Low's one world pass covers the near and middle bands and has no near pass to spend the budget on.
-        // Its merged cascade is cropped to the slice's footprint (3.5x is the 4x that footprint holds; see
-        // docs/shadow-low-single-pass-gpu-research.md 2 C), so 3.5x keeps the near density the old 4x had
-        // while the map is ~23 % smaller. The player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x
-        // mean the same thing in every mode. The only limit is memory: 4x (4096 square x 3 layers, ~100 MB).
-        const bool very = g_shadowDistanceFrame == render::kShadowDistanceVeryHigh;
-        const bool low = g_shadowDistanceFrame == render::kShadowDistanceLow;
-        const float k = very ? 4.0f : low ? 3.5f : g_shadowDistanceFrame == render::kShadowDistanceHigh ? 1.5f : 1.0f;
+        // The Shadow details factor: Detailed's near pass is 3.5x the game's with 4x maps (a little denser
+        // than Default's near pass); Continuous's one world pass covers the near and middle bands and has no
+        // near pass to spend the budget on. Its merged cascade is cropped to the slice's footprint (3.5x is
+        // the 4x that footprint holds; see docs/shadow-low-single-pass-gpu-research.md 2 C), so 3.5x keeps
+        // the near density the old 4x had while the map is ~23 % smaller. The player's **Shadow maps** factor
+        // multiplies it: 0.5x / 1x / 2x mean the same thing in every mode. The only limit is memory: 4x
+        // (4096 square x 3 layers, ~100 MB).
+        const bool detailed = g_shadowDistanceFrame == render::kShadowDistanceDetailed;
+        const bool continuous = g_shadowDistanceFrame == render::kShadowDistanceContinuous;
+        const float k = detailed ? 4.0f : continuous ? 3.5f : 1.0f;
         const float want = std::min(g_shadowFrame * k, 4.0f);
         // (Shadow filtering's texel step.) A new width re-bakes the mask's lookup box, so the draw path's memo
         // must drop its Shader* or the old source keeps drawing (dk_shaders.h): the map size would show only
@@ -973,7 +973,7 @@ void latch_res_scale() {
     }
     if (const int dist = gfxsw::shadow_distance(); dist != g_shadowDistanceFrame) {
         g_shadowDistanceFrame = dist;
-        R.surfaceEpoch++;  // High needs 1.5x the shadow map size at its next use
+        R.surfaceEpoch++;  // the details mode sets the shadow map size at its next use
     }
     const float want = g_resRequested.load(std::memory_order_relaxed);
     if (want == g_resFrame) return;
@@ -2049,18 +2049,18 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
         if (shown < 3) LOG("[shadow-layer] shadow map clear: first %u, %u slices, distance %d", first, num, g_shadowDistanceFrame);
         if (shown < 3) shown++;
     }
-    // Low: cascade 0's layer is unread; clear it once after a mode/scale change, then skip it (the
-    // shadow pass's own clear of that layer costs a third of the array's bytes at 4x).
+    // Continuous: cascade 0's layer is unread; clear it once after a mode/scale change, then skip it (the
+    // shadow pass's own clear of that layer costs a third of the array's bytes at 3.5x).
     uint32_t clearFirst = first, clearNum = num;
     if (d && is_shadow_map(s) && first == 0) {
         LowNearLayerState& lay = g_lowNearLayers[s->addr];
-        if (g_shadowDistanceFrame == render::kShadowDistanceLow) {
+        if (g_shadowDistanceFrame == render::kShadowDistanceContinuous) {
             if (lay.low && lay.scale == s->scale && lay.block == s->img.mem.block && lay.offset == s->img.mem.offset) {
                 clearFirst = first + 1;  // drop slice 0 (cascade 0) from this clear
                 clearNum = num > 0 ? num - 1 : 0;
                 if (!lay.logged) {
                     lay.logged = true;
-                    LOG("[shadow-layer] Low: cascade 0's map layer is not cleared (%.0fx%.0f, unread)",
+                    LOG("[shadow-layer] Continuous: cascade 0's map layer is not cleared (%.0fx%.0f, unread)",
                         double(s->img.pw), double(s->img.ph));
                 }
             } else {

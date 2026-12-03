@@ -194,9 +194,9 @@ void set_bloom_strength(float strength);
 // Tall grass draw distance (Vulkan): patches farther than this from the camera are not drawn; 0 draws all, as the original.
 int grass_distance();
 void set_grass_distance(int distance);
-// Shadow distance (the Picture tab; docs/shadow-distance-plan.md): the cascade split distances and fade
-// ranges the HD shadow pass uses. Default/High/Very high; the value is read at each shadow pass, so a
-// change applies from the next one.
+// Shadow details (the Picture tab; docs/shadow-distance-plan.md): the cascade split distances and fade
+// ranges the HD shadow pass uses. Default/Continuous/Detailed; the value is read at each shadow pass, so a
+// change applies from the next one. (The function and setting keep their "distance" names.)
 int shadow_distance();
 void set_shadow_distance(int mode);
 // The middle/actor cascades' (mode 2) cropped projection side: the game sizes their square crop from the

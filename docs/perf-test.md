@@ -71,10 +71,9 @@ The shadow maps are drawn at the game's own size by default. A player who chose 
 baseline built before that option: for a like-for-like comparison leave `switchShadowScale` out of the settings.ini
 (or `raw shadowscale 1` in a toggle).
 
-Picture tab > Shadow distance also changes the shadow pass: High makes the near pass 1.5x the game's near
-pass and keeps the middle and actor pass lengths (1.5x the map size), and Very high makes the near pass
-3.5x the near pass and keeps the other lengths (3.5x maps with a 3x floor and a 4x cap; the heaviest
-setting). Leave
+Picture tab > Shadow details also changes the shadow pass: Detailed makes the near pass 3.5x the game's near
+pass and keeps the middle and actor pass lengths (4x maps, the cap; the heaviest setting), and Continuous
+removes the near pass and covers the near and middle lengths with one world pass (3.5x maps). Leave
 `switchShadowDistance` out of the comparison's settings.ini, or use `raw shadowdistance default` in a toggle;
 the perf recorder logs it as part of the boot conditions.
 

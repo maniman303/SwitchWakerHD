@@ -307,16 +307,15 @@ void tab_picture() {
         }
     }
     {
-        // the cascades' distance: Low, Default, High or Very high (High/Very high render the maps larger);
-        // saved as switchShadowDistance
+        // the cascades' details: Continuous, Default or Detailed (Continuous and Detailed render the maps
+        // larger); saved as switchShadowDistance
         const int cur = gfxsw::shadow_distance();
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(tx.shadowDistanceLabel);
+        ImGui::TextUnformatted(tx.shadowDetailsLabel);
         struct Q { int mode; const char* label; const char* tip; const char* id; };
-        const Q quals[] = {{render::kShadowDistanceLow, tx.shadowDistanceLow, tx.shadowDistanceLowTip, "shadowd3"},
-                           {render::kShadowDistanceDefault, tx.shadowDistanceDefault, tx.shadowDistanceDefaultTip, "shadowd0"},
-                           {render::kShadowDistanceHigh, tx.shadowDistanceHigh, tx.shadowDistanceHighTip, "shadowd1"},
-                           {render::kShadowDistanceVeryHigh, tx.shadowDistanceVeryHigh, tx.shadowDistanceVeryHighTip, "shadowd2"}};
+        const Q quals[] = {{render::kShadowDistanceDefault, tx.shadowDetailsDefault, tx.shadowDetailsDefaultTip, "shadowd0"},
+                           {render::kShadowDistanceContinuous, tx.shadowDetailsContinuous, tx.shadowDetailsContinuousTip, "shadowd3"},
+                           {render::kShadowDistanceDetailed, tx.shadowDetailsDetailed, tx.shadowDetailsDetailedTip, "shadowd2"}};
         for (const Q& q : quals) {
             ImGui::SameLine();
             if (radio_tip(lbl(q.label, q.id).c_str(), cur == q.mode, q.tip)) {

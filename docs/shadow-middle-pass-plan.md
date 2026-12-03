@@ -43,7 +43,7 @@ every frame**, which no filter in map texels can fix. Section 2 is that second o
 | Step | Where | What it does |
 |---|---|---|
 | shadow pass | `hdLayerShadow_c::drawShadowPass` `0x02736C10` | band = `calculateShadowRanges` (camera), per-cascade `mMode` = 1 for 0, 2 for 1/2 after the port's `mOtherMode` write |
-| split hook | `updateShadowSurface` `0x027987BC` (`hook_027987BC`) | the port's Shadow distance and 60 fps split blend write the band array |
+| split hook | `updateShadowSurface` `0x027987BC` (`hook_027987BC`) | the port's Shadow details and 60 fps split blend write the band array |
 | cascade setup | `agl::CascadeShadow::updateCascadeRanges` → `updateShadowView` `0x027C93A8` | copies the camera's view/projection into each `ShadowContext` and asks it to fill the workspace for the cascade's band |
 | workspace | `aglShadowPopulateWorkspace` `0x027D85E8` | the 8 corners of the camera frustum over `[near, far]` (inverse projection, inverse view), and **`mWorkspace.mDiameter` = the largest distance between any two of them** |
 | crop | `agl::shadow::configureProjection` `0x027C8270`, mode 2 & `mCropEnabled` | `radius = mDiameter / 2`; the map is cropped to a **square of side `mDiameter`** centred on the slice's projected centre; the translation is `quantizeDown`ed to the map's texels |
@@ -261,14 +261,14 @@ Implementation (**in the tree**, 2026-12-03):
   shadow crop side* (Off / Quantize / Tight) - so the A/B can be flipped in the game menu on the console and
   in Eden, where the debug server's `raw` commands are not available. English, behind "Show developer
   options", not saved.
-- `runtime/src/gfx/deko/surfaces.cpp`: **Very high's map factor 3.5 -> 4.0** (the cap), so its near pass is
+- `runtime/src/gfx/deko/surfaces.cpp`: **Detailed's map factor 3.5 -> 4.0** (the cap), so its near pass is
   0.83 units/texel against Default's 0.95 (14 % denser; 3.5x maps only kept Default's density). The formula
   stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
 - `gfx/deko/{shaders_dk.cpp,dk_shaders.h,backend.cpp,surfaces.cpp}`: `invalidate_shader_variants()`. The
   mask's translated source bakes the filtering level **and the shadow map's width** into its key
   (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 8), but the draw path holds `Shader*` by
   programs and register state (the memo, the recent combinations, the combos) - so a new **Shadow maps** size
-  or Shadow distance factor kept drawing the variant built for the old width until something else re-keyed the
+  or Shadow details factor kept drawing the variant built for the old width until something else re-keyed the
   draws. Found on the console: a bigger map changed the middle pass only after toggling Shadow filtering
   off/on (which happened to re-key it). Both setters now advance `R.shaderEpoch` when the value really
   changes (the next draws re-key; the program hashes stay, so it is one frame of lookups). Deko only: the
@@ -281,7 +281,7 @@ unchanged (mode 1, so it should be pixel-identical with `off`), the `[shadow-fit
 frame), the map's edges (no clipped casters), standing still (the held side cannot change while the band is
 still, so the picture must be identical to `off` up to the first ladder rounding), that **Shadow filtering
 off means the game's own crop** (no `[shadow-fit]` line, the Dev tab says `Inactive`), and that **changing
-Shadow maps (0.5x / 1x / 2x) and Shadow distance now changes the picture at once**, without touching Shadow
+Shadow maps (0.5x / 1x / 2x) and Shadow details now changes the picture at once**, without touching Shadow
 filtering (the variant invalidation above).
 
 Not in yet: section 3 a's once-a-second band log (the side's own `[shadow-fit]` line is the first
@@ -379,8 +379,8 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   middle distance, walking toward it and past it, with the Dev tab's rows: Picture > Shadow filtering on,
   then *Middle and actor shadow crop side* `Off` / `Quantize` / `Tight` (with Shadow filtering off the hold is
   inert by design, so the A/B needs the setting on); the `[shadow-fit]` log lines and a capture per leg. A
-  second axis: *Texel-quantize the near shadow cascade* (the near pass's crop A/B), Shadow maps 2x and
-  `Shadow distance Very high` (its near pass should now be 14 % denser than Default's, 0.83 against 0.95
+  second axis: Shadow maps 2x and
+  `Shadow details Detailed` (its near pass should now be 14 % denser than Default's, 0.83 against 0.95
   units/texel).
 - **Console**: the same walk from the Dev tab (the debug server's `raw shadowfilter` / `raw shadowfit` /
   `raw shadowdistance` set the same things there) with the GamePad's surface (it has its own contexts), the
@@ -388,7 +388,7 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   `Quantize` (the tight side's gain). Standing still must be pixel-identical between `Off` and `Tight` up to
   the ladder - if it is not, the state is leaking across surfaces or frames. With Shadow filtering off there
   must be no `[shadow-fit]` line at all and the Dev tab must say `Inactive`.
-- **Low** (`docs/shadow-distance-plan.md` 5): Picture > Shadow distance > **Low** - one world pass, its
+- **Continuous** (`docs/shadow-distance-plan.md` 5): Picture > Shadow details > **Continuous** - one world pass, its
   merged cascade cropped to the slice's **tight footprint** (held; docs/shadow-low-single-pass-gpu-research.md
   2 C), its map at **3.5x** Default's (3584 at Shadow maps 1x, `[dk] shadow map ... 3584x3584`), since
   it has no near pass to spend the map budget on; the near shadows get about four times Default's

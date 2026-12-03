@@ -1,7 +1,9 @@
-# Making the single-pass **Low** cheaper without losing its sharpness (research)
+# Making the single-pass **Continuous** (formerly Low) cheaper without losing its sharpness (research)
 
 Status: **A implemented** (2026-12-03, `gfx/deko/surfaces.cpp`); B-E are research, no implementation.
-Question: the current **Shadow distance > Low**
+(The Picture tab now calls this mode **Continuous**, under **Shadow details**; the older text below keeps
+the name **Low** it was written with.)
+Question: the current **Shadow details > Continuous**
 keeps one uniform world pass at 4x maps (section 1); can its **GPU cost** come down while the near
 shadows stay as sharp and the picture stays uniform (no near/middle seam, no pop-in)? This page builds
 the cost model, evaluates the techniques with their maths, and ranks them. It is not a plan for a
@@ -10,9 +12,9 @@ setting and the layouts), [shadow-middle-pass-plan.md](shadow-middle-pass-plan.m
 its stability hold), [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) (the mask and the
 shimmer).
 
-## 0. What "Low" is, and what must not change
+## 0. What "Continuous" (Low) is, and what must not change
 
-The current Low (commit "Add low shadow distance + higher filtering"):
+The current Continuous (formerly Low; commit "Add low shadow distance + higher filtering"):
 
 - `shadow_distance_apply_splits` writes `s[1] = s[0]` (`middle = near`): **cascade 0's band is empty**.
   Cascade 1 covers `[near, far]` (the game's near + middle lengths together), cascade 2 keeps
@@ -113,10 +115,10 @@ zero there.
 - **Sharpness / pop-in**: none. The layer is not *never* read: a pixel closer than the near split
   selects it, and the near fade zeroes the shadow there; the one-time clear leaves it at 1.0 (lit) so
   even a stale sample is invisible.
-- **Test in Eden**: Shadow distance **Low** -> the `[shadow-layer]` line appears once; the picture and
+- **Test in Eden**: Shadow details **Continuous** -> the `[shadow-layer]` line appears once; the picture and
   the shadow edges must be identical to the previous Low (this is a clear-only change); a close-up of
   the ground at the camera's feet (the <30-unit pixels) must show no new dark patch. Switch to
-  Default/High/Very high and back: the line appears again once (the fresh clear) and the picture is
+  Default/Detailed and back: the line appears again once (the fresh clear) and the picture is
   unaffected. Frame time: the win is the 4096^2 slice's clear; measure Low vs the previous build in
   the same view.
 
@@ -177,7 +179,7 @@ cascade:
 - **Pop-in**: the hold is the port's tested shimmer fix; the size moves rarely (windowed peak + ladder),
   and the origin is mode 2's whole-texel snapping. **Risk**: low-medium; the merged crop is large, so
   the hold's peak must be exercised.
-- **Log**: one `[shadow-low] merged cascade (cascade 1) crop: tight side X of the game's square Y
+- **Log**: one `[shadow-continuous] merged cascade (cascade 1) crop: tight side X of the game's square Y
   (r x), held; the map now covers the slice's footprint` line; a change prints the existing
   `[shadow-fit]` line.
 - **Verified in Eden** (2026-12-03 21:00): the test camera's tight side was **1463.9** against the
@@ -186,9 +188,9 @@ cascade:
   0.5x; the `[shadow-layer]` skip followed each rescale; 30 fps, no errors. (The old `shadowlowtight`
   A/B showed the game's square in the `[shadow-fit]` lines when off; it is removed with the other test
   levers.)
-- **Verify in Eden** (repeat on the console): `1x` vs `2x` maps at the same view; the `[shadow-low]`
+- **Verify in Eden** (repeat on the console): `1x` vs `2x` maps at the same view; the `[shadow-continuous]`
   ratio; pan slowly to check the ladder (no per-frame resize); the near/middle/far shadows' edges and
-  the screen's edges (no clipped casters); Default/High/Very high unchanged.
+  the screen's edges (no clipped casters); Default/Detailed unchanged.
 
 A refinement, researched but not first: the footprint is not square and not axis-aligned to the light;
 a **rectangular** crop (a rectangular map, `Nx x Ny` with square texels) or a **rotated** square could

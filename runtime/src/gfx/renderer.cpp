@@ -66,8 +66,8 @@ std::atomic<int> g_grass{[] {
     const char* e = std::getenv("WWHD_GRASS_DISTANCE");
     return e ? std::clamp(std::atoi(e), 0, 100000) : 0;
 }()};
-// shadow distance (the Picture tab's Default / High / Very high): the game's own layout unless a
-// setting or WWHD_SHADOW_DISTANCE (default/high/veryhigh, or 0/1/2) says otherwise
+// shadow details (the Picture tab's Continuous / Default / Detailed): the game's own layout unless a
+// setting or WWHD_SHADOW_DISTANCE (continuous/default/detailed, or 0/1/2) says otherwise
 std::atomic<int> g_shadowDistance{[] {
     const char* e = std::getenv("WWHD_SHADOW_DISTANCE");
     const int m = shadow_distance_from_name(e);
@@ -94,7 +94,7 @@ int shadow_distance() { return g_shadowDistance.load(std::memory_order_relaxed);
 void set_shadow_distance(int mode) {
     const int m = std::clamp(mode, int(kShadowDistanceDefault), int(kShadowDistanceCount) - 1);
     if (g_shadowDistance.exchange(m) != m)
-        LOG("[render] shadow distance %s (from the next shadow pass)", shadow_distance_name(m));
+        LOG("[render] shadow details %s (from the next shadow pass)", shadow_distance_name(m));
 }
 std::atomic<int> g_shadowFit{[] {
     const char* e = std::getenv("WWHD_SHADOW_FIT");

@@ -22,7 +22,7 @@ tried and what remains.
   hash of the **screen** uv with the radius `0.01 * uf[19].x` - the game's soft penumbra. The mask is then
   Gaussian-blurred in place, shrunk to 240x135, blurred again and enlarged to **480x270**; lit materials
   read that level.
-- **Texel scale**: the world is ~100 units per metre. At Very high the near pass is 3395 units over
+- **Texel scale**: the world is ~100 units per metre. At Detailed the near pass is 3395 units over
   3584-4096 texels; at 10 m a screen pixel covers about one unit.
 - **Two contexts**: the layer keeps one shadow context per surface (TV and GamePad), each with its own
   matrices.
@@ -204,7 +204,7 @@ order the evidence points:
 
 - `[shadow-distance] <mode> split: near ..., middle A -> B, far ..., depth ...` - once per mode change; a
   **distance** mode only. `A` is the game's own `middle` (it drifts with the camera's boom, e.g.
-  420..1500) and `B` the layout the cascades actually use (3425 on Very high).
+  420..1500) and `B` the layout the cascades actually use (3425 on Detailed).
 - `[shadow-distance] <mode> fade: near ..., far ...` - the fade ranges that go with the splits, once per
   mode change.
 - `[render] shadow filtering N (...)` - the Picture tab's Shadow filtering changing, one line per change.
