@@ -84,6 +84,27 @@ int main() {
         assert(!shadow_distance_apply_splits(e, 3, kShadowDistanceContinuous));
         assert(close(e[1], 30) && close(e[2], 3425));
     }
+    // Continuous+ is Continuous with the merged band one game near length longer: it ends one near
+    // length beyond the game's far, and the actor band keeps its length and moves out with it.
+    {
+        float s[4] = {30, 1000, 3425, 14000};
+        assert(shadow_distance_apply_splits(s, 3, kShadowDistanceContinuousPlus));
+        assert(close(s[0], 30) && close(s[1], 30) && close(s[2], 4395) && close(s[3], 14970));
+        assert(close(s[2] - s[1], (1000 - 30) + (3425 - 1000) + (1000 - 30)));  // near + middle + near
+        assert(close(s[2], 3425 + (1000 - 30)));  // one game near length beyond the game's far
+        assert(close(s[3] - s[2], 14000 - 3425));  // actor pass keeps the game's length
+        assert(!shadow_distance_apply_splits(s, 3, kShadowDistanceContinuousPlus));  // already collapsed
+        float e[4] = {30, 30, 3425, 14000};
+        assert(!shadow_distance_apply_splits(e, 3, kShadowDistanceContinuousPlus));
+    }
+    // Continuous+: the near fade starts at the near plane, the far fade is the game's width ending at the
+    // longer band's far edge.
+    {
+        float f[4] = {1000, 1.0f / 200, 2455, 1.0f / 970};
+        float s[4] = {30, 1000, 3425, 14000};
+        assert(shadow_distance_apply_fade(f, s, 3, kShadowDistanceContinuousPlus));
+        assert(close(f[0], 30) && close(f[1], 1.0f / 200) && close(f[2], 3425) && close(f[3], 1.0f / 970));
+    }
     // Continuous fades: the near fade moves to the new middle (the near plane), the far band keeps its place.
     {
         float f[4] = {1000, 1.0f / 200, 2455, 1.0f / 970};
@@ -93,6 +114,10 @@ int main() {
     }
     // Names and settings (the old "low"/"veryhigh" names and numbers still read as their options; the
     // removed "high" reads as Default).
+    assert(shadow_distance_from_name("continuousplus") == kShadowDistanceContinuousPlus);
+    assert(shadow_distance_from_name("continuous-plus") == kShadowDistanceContinuousPlus);
+    assert(shadow_distance_from_name("continuous+") == kShadowDistanceContinuousPlus);
+    assert(shadow_distance_from_name("4") == kShadowDistanceContinuousPlus);
     assert(shadow_distance_from_name("continuous") == kShadowDistanceContinuous);
     assert(shadow_distance_from_name("low") == kShadowDistanceContinuous);
     assert(shadow_distance_from_name("3") == kShadowDistanceContinuous);
@@ -105,6 +130,9 @@ int main() {
     assert(shadow_distance_from_name("default") == kShadowDistanceDefault);
     assert(shadow_distance_from_name("0") == kShadowDistanceDefault);
     assert(!std::strcmp(shadow_distance_name(kShadowDistanceContinuous), "continuous"));
+    assert(!std::strcmp(shadow_distance_name(kShadowDistanceContinuousPlus), "continuousplus"));
+    assert(shadow_distance_merged(kShadowDistanceContinuous) && shadow_distance_merged(kShadowDistanceContinuousPlus));
+    assert(!shadow_distance_merged(kShadowDistanceDefault) && !shadow_distance_merged(kShadowDistanceDetailed));
     assert(shadow_distance_from_name("") == -1);
     assert(shadow_distance_from_name(nullptr) == -1);
     assert(!std::strcmp(shadow_distance_name(kShadowDistanceDefault), "default"));

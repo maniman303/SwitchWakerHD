@@ -1,15 +1,17 @@
 # Shadow details (formerly Shadow distance): the Picture tab setting and how the HD cascades work
 
 Status: **implemented** (2026-12-02); renamed to **Shadow details** and revised 2026-12-03: the choices are
-now **Default / Continuous / Detailed**, the old **High** option is **removed** (a saved "high" reads as
-Default), and **Low** became **Continuous** (the near pass removed, cascade 1 covers the game's near and
-middle lengths; the maps were rendered at 4x, now 3.5x because the merged cascade is cropped to its tight
-footprint, docs/shadow-low-single-pass-gpu-research.md 2 C). The near pass is 3.5x the game's on **Detailed**
-(the other passes keep the game's lengths and are shifted out by what the near pass gained). The Picture tab
-has one shadow setting, **Shadow details**, saved as `switchShadowDistance`. A separate **Shadow
-passes** option was added the same day, tried and **removed again** (section 6); its layout was then
-re-added as the current **Continuous**, originally with 4x maps (the tight crop now makes 3.5x the equivalent), which is the fix for
-records. Section 7 records the
+now **Default / Continuous / Continuous+ / Detailed**, the old **High** option is **removed** (a saved "high"
+reads as Default), and **Low** became **Continuous** (the near pass removed, cascade 1 covers the game's near
+and middle lengths; the maps were rendered at 4x, now 3.5x because the merged cascade is cropped to its tight
+footprint, docs/shadow-low-single-pass-gpu-research.md 2 C). **Continuous+** (2026-12-04) is that layout with
+the merged band one game near length longer, a cheaper alternative to Detailed: its map factor is 4.5x, the
+value that keeps Continuous's texel density over the wider band (section 3). The near pass is 3.5x the game's
+on **Detailed** (the other passes keep the game's lengths and are shifted out by what the near pass gained).
+The Picture tab has one shadow setting, **Shadow details**, saved as `switchShadowDistance`. A separate
+**Shadow passes** option was added the same day, tried and **removed again** (section 6); its layout was then
+re-added as the current **Continuous**, originally with 4x maps (the tight crop now makes 3.5x the equivalent),
+which is the fix for records. Section 7 records the
 animated-caster shimmer: **unresolved**, documented with measurements. The measured split is the useful
 part: cascade 0's projection is provably static while walking, while cascades 1/2 are resized every
 frame. A **split hold** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) was tried and is
@@ -27,10 +29,11 @@ findings, everything tried and the remaining possibilities are in
 
 | Setting | Choices | What the player gets |
 |---|---|---|
-| **Shadow details** | **Continuous** / **Default** / **Detailed** | Default is the game's own cascade distances (pixel-identical to today). **Continuous removes the near pass**: cascade 1 starts at the near plane and covers the near and middle lengths together (near + middle = `far`), so it is one world pass (its pass is skipped for cascade 0 - about a third fewer shadow draws); its map is rendered at **3.5x** (the 4x that the slice's tight footprint holds; the merged cascade is cropped to it and held, docs/shadow-low-single-pass-gpu-research.md 2 C), since it covers the near and middle bands at once and has no near pass to spend the budget on. **Detailed makes the near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850); it renders the maps 4x. The player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the only limit is memory: 4x, 4096 square x 3 layers. |
+| **Shadow details** | **Default** / **Continuous** / **Continuous+** / **Detailed** | Default is the game's own cascade distances (pixel-identical to today). **Continuous removes the near pass**: cascade 1 starts at the near plane and covers the near and middle lengths together (near + middle = `far`), so it is one world pass (its pass is skipped for cascade 0 - about a third fewer shadow draws); its map is rendered at **3.5x** (the 4x that the slice's tight footprint holds; the merged cascade is cropped to it and held, docs/shadow-low-single-pass-gpu-research.md 2 C), since it covers the near and middle bands at once and has no near pass to spend the budget on. **Continuous+** is Continuous with the merged band one game near length longer (it ends that far beyond the game's `far`; the actor band keeps its length and moves out), so it reaches farther in the same uniform pass; its maps are **4.5x**, the factor that keeps Continuous's texel density over the longer band. **Detailed makes the near pass 3.5x** the game's near pass and keeps the middle and actor lengths (shifted out by the extra two and a half spans; the middle/far seam at 5850); it renders the maps 4x. The player's **Shadow maps** factor multiplies that in every mode (0.5x / 1x / 2x mean the same thing); the limit is memory: 4x, 4096 square x 3 layers (~100 MB), or 4.5x for Continuous+ (4608 square, ~127 MB). |
 
 It is independent of **Shadow maps** (0.5x / 1x / 2x, `switchShadowScale`), which **multiplies** the
-mode's own factor (Continuous 3.5x, Default 1x, Detailed 4x); the only limit is memory, 4x.
+mode's own factor (Continuous 3.5x, Continuous+ 4.5x, Default 1x, Detailed 4x); the limit is memory:
+4x for every mode but Continuous+, whose 4.5x needs 4608 square.
 
 ## 2. How the game's sun shadows work
 
@@ -149,6 +152,22 @@ At High/Very high the near cascade culls 1455 / 3395 units and draws at 0.95 / 0
 `[dk] shadow map` line shows the size actually allocated; if the image pool refuses it, the maps stay at
 the smaller size and only the distance changes.
 
+### Continuous+ (2026-12-04): Continuous with a longer reach
+
+At the normal 30 / 1000 / 3425 / 14000 camera, Continuous's merged world pass is 3395 units long
+(the game's near and middle lengths) over the **3584** texels of its 3.5x map. Continuous+ keeps that
+layout and adds one game near length (970) to the merged band: 30 / 30 / 4395 / 14970, a 4365-unit pass
+(the actor band keeps its 10575 units and moves out, the world range gains the same 970). To keep
+Continuous's texel density the map must grow by the band's ratio:
+
+    3.5x * 4365 / 3395 = 4.5x  ->  4608 texels at Shadow maps 1x
+
+That is exactly `3.5 * 9/7` (4365/3395 = 9/7). The tight crop is also sized from the slice's far plane,
+which grows by 4395/3425 = 1.2832, so 4.5x over the wider slice lands within 0.2 % of Continuous's
+density (4.5x is a hair finer). The cost is the memory: 4608 square x 3 D16 layers is ~127 MB against
+4x's ~100 MB, so Continuous+ is its own cap (the other modes keep 4x). The near fade is Continuous's
+(starts at the near plane); the far fade keeps the game's 970-unit width and moves out with the band.
+
 ### Could the middle pass be as detailed as the near pass?
 
 The middle pass already draws the *same* geometry as the near pass (world + actors + effects) and uses
@@ -170,17 +189,19 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 
 ## 4. Implementation
 
-- `runtime/src/gfx/shadow_distance.h` — `render::ShadowDistance` (Default/Continuous/Detailed), name and
-  setting parsing, and the pure transforms `shadow_distance_apply_splits` / `shadow_distance_apply_fade`.
-  Only the **near pass** grows: 3.5x the game's on Detailed. The middle and actor passes
-  keep the game's own lengths and are shifted out by the extra near span; the fades move to the same
-  positions. **Continuous** removes the near pass instead: `middle = near`, so cascade 0's band is empty and
-  cascade 1 covers `[near, far]` (the game's near + middle lengths); the far cascade, the world range and
-  the fades' widths are unchanged. Both validate the game's values and return whether they wrote anything.
-  The `applied` test checks the exact bands: Continuous 30 / 30 / 3425 / 14000.
+- `runtime/src/gfx/shadow_distance.h` — `render::ShadowDistance` (Default/Continuous/Continuous+/
+  Detailed), name and setting parsing, and the pure transforms `shadow_distance_apply_splits` /
+  `shadow_distance_apply_fade`. Only the **near pass** grows: 3.5x the game's on Detailed. The middle and
+  actor passes keep the game's own lengths and are shifted out by the extra near span; the fades move to
+  the same positions. **Continuous** removes the near pass instead: `middle = near`, so cascade 0's band is
+  empty and cascade 1 covers `[near, far]` (the game's near + middle lengths); the far cascade, the world
+  range and the fades' widths are unchanged. **Continuous+** does the same and makes the merged band one
+  game near length longer (`far += near length`), shifting the actor band (and the world range) out by it.
+  All validate the game's values and return whether they wrote anything. The `applied` test checks the
+  exact bands: Continuous 30 / 30 / 3425 / 14000, Continuous+ 30 / 30 / 4395 / 14970.
 - `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_renderer.h`, `gfx/deko/backend.cpp` —
   `render::shadow_distance()` / `set_shadow_distance()` (default Default, test default
-  `WWHD_SHADOW_DISTANCE=continuous|default|detailed`, old `low`/`veryhigh` accepted); `shadow_scale()` / `set_shadow_scale()` (the maps
+  `WWHD_SHADOW_DISTANCE=continuous|continuousplus|default|detailed`, old `low`/`veryhigh` accepted); `shadow_scale()` / `set_shadow_scale()` (the maps
   factor); the middle/actor crop hold `shadow_fit()` / `shadow_fit_active()` (`gfx/shadow_fit.h`, the Dev
   tab's Off / Quantize / Tight); Shadow filtering's level.
 - `runtime/src/interp_fx.cpp` — the distance is latched at the start of `hook_02736C10`
@@ -188,10 +209,10 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   (`updateShadowSurface`), keeping the transformed splits for the cull job; `hook_027FB678` applies the
   fade transform before `uploadShadowEnvironment` and **keeps** the transformed fades in the environment
   object, because the main scene and the materials upload the same object again after the shadow pass.
-  `hook_02737D54` (`drawShadowCascade`) skips cascade 0 in **Continuous**: its band is empty, so its map is not
-  sampled by any pixel beyond the near split (closer than that the near fade zeroes the shadow anyway),
-  while its cull's front/back planes degenerate (they are skipped), so the cascade would otherwise
-  draw the whole view into a map nobody reads. **The actor cascade (2)** keeps the full layer: B (a
+  `hook_02737D54` (`drawShadowCascade`) skips cascade 0 in the **Continuous modes**: its band is empty, so
+  its map is not sampled by any pixel beyond the near split (closer than that the near fade zeroes the
+  shadow anyway), while its cull's front/back planes degenerate (they are skipped), so the cascade would
+  otherwise draw the whole view into a map nobody reads. **The actor cascade (2)** keeps the full layer: B (a
   draw-viewport quarter + the mask's cascade-2 matrix 0.25, the layer's clear scissored to the quarter)
   was tried and reverted - on this renderer the viewport quarter and the mask's uv quarter land on
   opposite corners, so the far band showed one big moving horizon shadow; the code and its Dev/raw
@@ -199,26 +220,31 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
   The layer's three targets are bound once for all cascades
   (`bindShadowRenderer`) and each cascade's target is bound before its draw, so skipping the cascade leaves
   a cleared, unread layer 0 and nothing else missing. `hook_027C8270` is the middle/actor crop's hold
-  (`shadow_fit`, only with Shadow filtering on); it does not touch Continuous's cascade 0.
+  (`shadow_fit`, only with Shadow filtering on); the Continuous modes additionally give the merged cascade
+  its tight crop unconditionally, and it does not touch cascade 0.
   **Do not skip `drawShadowList`/`027F1088` instead** (as
   the old passes experiment did): that is the engine's shared list routine, and the shadow layer's scene pass
   (pass 3) calls it too - a hook there skipped the scene's own draws (no shadows at all, and things like
   Link's eyes missing) when it was tried on 2026-12-03.
 - `runtime/src/gfx/deko/surfaces.cpp` — Detailed asks 4x (the cap), so at Shadow maps 1x its near pass is 14%
   denser than Default's; Continuous asks 3.5x (the merged cascade is cropped to its tight footprint; 3.5x is
-  the 4x that footprint holds); Default 1x. The mode is latched with the shadow scale and bumps the surface
-  epoch when it changes. The log line is `[dk] shadow map ...: 1.00 -> 1.50 (1536x1536 image)`.
+  the 4x that footprint holds); Continuous+ asks 4.5x (4608 square, ~127 MB), the factor that keeps
+  Continuous's texel density over its longer band (section 3); Default 1x. The mode is latched with the
+  shadow scale and bumps the surface epoch when it changes. The log line is
+  `[dk] shadow map ...: 1.00 -> 1.50 (1536x1536 image)`.
 - `runtime/src/platform/{settings_switch.h,settings_switch.cpp}` — `switchShadowDistance`, applied at
   start; absent/invalid is Default (old `low`/`veryhigh` read as Continuous/Detailed, old `high` as Default).
-- `runtime/src/platform/overlay_switch.cpp` — the Picture tab's row under **Shadow maps** (Continuous first).
-- `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, three choices and tips in all
-  six language blocks.
-- `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [default|continuous|detailed]`,
+- `runtime/src/platform/overlay_switch.cpp` — the Picture tab's row under **Shadow maps** (Default,
+  Continuous, Continuous+, Detailed).
+- `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, four choices and tips in all
+  six language blocks (the tips say what each looks like and costs, with no numbers and no pass names).
+- `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [default|continuous|continuousplus|detailed]`,
   `raw shadowscale [0.5|1|2]`, `raw shadowfilter [0-5]`,
   `raw shadowfit [off|quantize|tight]` (live, not saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
-  transforms (the near-pass factor, the kept middle/actor lengths and Continuous's collapsed near band), the
-  degenerate/no-fade cases and the setting names (`ctest -R shadow_distance`).
+  transforms (the near-pass factor, the kept middle/actor lengths, Continuous's collapsed near band and
+  Continuous+'s longer merged band), the degenerate/no-fade cases and the setting names
+  (`ctest -R shadow_distance`).
 - `runtime/src/gfx/deko/shaders_dk.cpp`, `runtime/src/gfx/area_sample.h`, `tools/switch/dksh_cache/translate.cpp`
   — the shadow mask's console-grid fixes on deko3d (the committed "Port shadows fixes at high res";
   section 7).
@@ -229,13 +255,15 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 
 ## 5. How to exercise it
 
-- Menu: Picture > **Shadow details** > Continuous / Default / Detailed (saved as `switchShadowDistance`).
-- Debug server: `raw shadowdistance default|continuous|detailed` (live, not saved).
-- `settings.ini`: `switchShadowDistance=default|continuous|detailed` (absent/invalid = Default; the old
-  `low`/`veryhigh` read as Continuous/Detailed, the removed `high` as Default).
+- Menu: Picture > **Shadow details** > Default / Continuous / Continuous+ / Detailed (saved as
+  `switchShadowDistance`).
+- Debug server: `raw shadowdistance default|continuous|continuousplus|detailed` (live, not saved).
+- `settings.ini`: `switchShadowDistance=default|continuous|continuousplus|detailed` (absent/invalid =
+  Default; the old `low`/`veryhigh` read as Continuous/Detailed, the removed `high` as Default).
 - Expected at a normal camera: Continuous `30 / 30 / 3425 / 14000` (cascade 0's band empty, cascade 1 = the
-  game's near and middle lengths, 3395 long; the maps are 3584 at Shadow maps 1x, i.e. 3.5x); Default
-  `middle 1000`, `far 3425`, `depth
+  game's near and middle lengths, 3395 long; the maps are 3584 at Shadow maps 1x, i.e. 3.5x); Continuous+
+  `30 / 30 / 4395 / 14970` (the same band plus one game near length, 4365 long; the maps are 4608, i.e.
+  4.5x); Default `middle 1000`, `far 3425`, `depth
   14000`; Detailed `3425 / 5850 / 16425`. The split follows the game's own
   `middle` (which moves a little with the camera's boom/height); the transform keeps the near-pass factor
   and the game's middle/actor lengths. The log prints one `[shadow-distance] <mode> split: ...` and one

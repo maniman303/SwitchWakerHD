@@ -307,14 +307,15 @@ void tab_picture() {
         }
     }
     {
-        // the cascades' details: Continuous, Default or Detailed (Continuous and Detailed render the maps
-        // larger); saved as switchShadowDistance
+        // the cascades' details: Default, Continuous, Continuous+ or Detailed (the last three render the
+        // maps larger); saved as switchShadowDistance
         const int cur = gfxsw::shadow_distance();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tx.shadowDetailsLabel);
         struct Q { int mode; const char* label; const char* tip; const char* id; };
         const Q quals[] = {{render::kShadowDistanceDefault, tx.shadowDetailsDefault, tx.shadowDetailsDefaultTip, "shadowd0"},
                            {render::kShadowDistanceContinuous, tx.shadowDetailsContinuous, tx.shadowDetailsContinuousTip, "shadowd3"},
+                           {render::kShadowDistanceContinuousPlus, tx.shadowDetailsContinuousPlus, tx.shadowDetailsContinuousPlusTip, "shadowd1"},
                            {render::kShadowDistanceDetailed, tx.shadowDetailsDetailed, tx.shadowDetailsDetailedTip, "shadowd2"}};
         for (const Q& q : quals) {
             ImGui::SameLine();

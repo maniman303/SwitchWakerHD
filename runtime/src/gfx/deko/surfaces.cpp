@@ -772,7 +772,8 @@ std::atomic<float> g_shadowRequested{[] {
 }()};
 float g_shadowFrame = g_shadowRequested.load();  // latched at a frame's start with the resolution
 // Shadow details: Detailed makes the near pass 3.5x the game's near span and renders the maps at 4x so
-// its texel density (and the far-cascade aliasing) stays close to Default's. Latched with g_shadowFrame.
+// its texel density (and the far-cascade aliasing) stays close to Default's; Continuous and Continuous+
+// render their merged pass at 3.5x and 4.5x so theirs does too. Latched with g_shadowFrame.
 int g_shadowDistanceFrame = render::kShadowDistanceDefault;
 // Continuous's cascade 0 (docs/shadow-low-single-pass-gpu-research.md 2 A): its band is empty, its draws
 // are skipped (hook_02737D54) and no pixel that matters samples its layer (closer than the near split the
@@ -814,13 +815,18 @@ float wanted_scale(const Surface* s) {
         // than Default's near pass); Continuous's one world pass covers the near and middle bands and has no
         // near pass to spend the budget on. Its merged cascade is cropped to the slice's footprint (3.5x is
         // the 4x that footprint holds; see docs/shadow-low-single-pass-gpu-research.md 2 C), so 3.5x keeps
-        // the near density the old 4x had while the map is ~23 % smaller. The player's **Shadow maps** factor
-        // multiplies it: 0.5x / 1x / 2x mean the same thing in every mode. The only limit is memory: 4x
-        // (4096 square x 3 layers, ~100 MB).
+        // the near density the old 4x had while the map is ~23 % smaller. Continuous+ covers Continuous's
+        // band plus one game near length: at the normal camera that is 4365 units against 3395, so
+        // 3.5x * 4365/3395 = 4.5x keeps Continuous's texel density (the crop's far plane grows with the
+        // band too: 4.5x over the wider slice is 0.2 % denser than Continuous). The player's **Shadow maps**
+        // factor multiplies it: 0.5x / 1x / 2x mean the same thing in every mode. The limit is memory:
+        // 4x (4096 square x 3 layers, ~100 MB), or 4.5x (4608 square, ~127 MB) for Continuous+.
         const bool detailed = g_shadowDistanceFrame == render::kShadowDistanceDetailed;
         const bool continuous = g_shadowDistanceFrame == render::kShadowDistanceContinuous;
-        const float k = detailed ? 4.0f : continuous ? 3.5f : 1.0f;
-        const float want = std::min(g_shadowFrame * k, 4.0f);
+        const bool continuousPlus = g_shadowDistanceFrame == render::kShadowDistanceContinuousPlus;
+        const float k = detailed ? 4.0f : continuousPlus ? 4.5f : continuous ? 3.5f : 1.0f;
+        const float cap = continuousPlus ? 4.5f : 4.0f;
+        const float want = std::min(g_shadowFrame * k, cap);
         // (Shadow filtering's texel step.) A new width re-bakes the mask's lookup box, so the draw path's memo
         // must drop its Shader* or the old source keeps drawing (dk_shaders.h): the map size would show only
         // after something else re-keyed the mask - a filtering change, a state load.
@@ -2049,12 +2055,12 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
         if (shown < 3) LOG("[shadow-layer] shadow map clear: first %u, %u slices, distance %d", first, num, g_shadowDistanceFrame);
         if (shown < 3) shown++;
     }
-    // Continuous: cascade 0's layer is unread; clear it once after a mode/scale change, then skip it (the
-    // shadow pass's own clear of that layer costs a third of the array's bytes at 3.5x).
+    // Continuous and Continuous+: cascade 0's layer is unread; clear it once after a mode/scale change, then
+    // skip it (the shadow pass's own clear of that layer costs a third of the array's bytes).
     uint32_t clearFirst = first, clearNum = num;
     if (d && is_shadow_map(s) && first == 0) {
         LowNearLayerState& lay = g_lowNearLayers[s->addr];
-        if (g_shadowDistanceFrame == render::kShadowDistanceContinuous) {
+        if (render::shadow_distance_merged(g_shadowDistanceFrame)) {
             if (lay.low && lay.scale == s->scale && lay.block == s->img.mem.block && lay.offset == s->img.mem.offset) {
                 clearFirst = first + 1;  // drop slice 0 (cascade 0) from this clear
                 clearNum = num > 0 ? num - 1 : 0;

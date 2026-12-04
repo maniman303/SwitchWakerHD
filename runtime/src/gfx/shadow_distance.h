@@ -7,12 +7,16 @@
 //   Continuous removes the near pass: cascade 1 starts at near and covers the game's near + middle
 //   lengths (cascade 0's band is empty, its map never sampled, and its pass is skipped). The far
 //   cascade and the world range are the game's own; the merged cascade is cropped to its footprint.
+//   Continuous+ is Continuous with the merged band one game near length longer (so it ends a game near
+//   length beyond the game's far); the actor pass keeps its length and moves out with it. Its map is
+//   4.5x, the factor that keeps Continuous's texel density over the wider band.
 //   Detailed makes the near pass 3.5x the game's near pass; the middle and actor passes keep their
 //   game lengths (shifted out by the extra 2.5x near span).
 //   Default is the game's own layout.
-// The maps are rendered larger for Continuous and Detailed so their texel density stays close to
-// Default's (deko/surfaces.cpp): Continuous 3.5x (its one world pass covers the near and middle bands,
-// cropped to the slice's footprint), Detailed 4x.
+// The maps are rendered larger for Continuous, Continuous+ and Detailed so their texel density stays
+// close to Default's (deko/surfaces.cpp): Continuous 3.5x (its one world pass covers the near and middle
+// bands, cropped to the slice's footprint), Continuous+ 4.5x (the same density over its longer band),
+// Detailed 4x.
 #pragma once
 
 #include <cmath>
@@ -21,22 +25,33 @@
 namespace render {
 
 enum ShadowDistance : int {
-    kShadowDistanceDefault = 0,     // the game's own distances
-    kShadowDistanceContinuous = 1,  // no near pass: the middle pass covers [near, far]
-    kShadowDistanceDetailed = 2,    // near pass 3.5x, the other passes' lengths kept
-    kShadowDistanceCount = 3,
+    kShadowDistanceDefault = 0,         // the game's own distances
+    kShadowDistanceContinuous = 1,      // no near pass: the middle pass covers [near, far]
+    kShadowDistanceContinuousPlus = 2,  // ... and one game near length further
+    kShadowDistanceDetailed = 3,        // near pass 3.5x, the other passes' lengths kept
+    kShadowDistanceCount = 4,
 };
 
-inline const char* shadow_distance_name(int mode) {
-    return mode == kShadowDistanceContinuous ? "continuous"
-           : mode == kShadowDistanceDetailed   ? "detailed"
-                                               : "default";
+// Both Continuous modes have no near pass: cascade 0's band is empty, its pass is skipped, its map layer
+// is not cleared, and the merged cascade (1) gets the tight footprint crop.
+inline bool shadow_distance_merged(int mode) {
+    return mode == kShadowDistanceContinuous || mode == kShadowDistanceContinuousPlus;
 }
 
-// "continuous"/"default"/"detailed" (also the old "low"/"veryhigh"/"3"/"2" and "0"); "high"/"1" is the
-// removed High option and reads as Default. -1 when the text is not a details setting.
+inline const char* shadow_distance_name(int mode) {
+    return mode == kShadowDistanceContinuous     ? "continuous"
+           : mode == kShadowDistanceContinuousPlus ? "continuousplus"
+           : mode == kShadowDistanceDetailed       ? "detailed"
+                                                   : "default";
+}
+
+// "continuous"/"continuousplus"/"default"/"detailed" (also the old "low"/"veryhigh"/"3"/"2" and "0");
+// "high"/"1" is the removed High option and reads as Default. -1 when the text is not a details setting.
 inline int shadow_distance_from_name(const char* value) {
     if (!value) return -1;
+    if (!std::strcmp(value, "continuousplus") || !std::strcmp(value, "continuous-plus") ||
+        !std::strcmp(value, "continuous+") || !std::strcmp(value, "4"))
+        return kShadowDistanceContinuousPlus;
     if (!std::strcmp(value, "continuous") || !std::strcmp(value, "low") || !std::strcmp(value, "3"))
         return kShadowDistanceContinuous;
     if (!std::strcmp(value, "detailed") || !std::strcmp(value, "veryhigh") || !std::strcmp(value, "very-high") ||
@@ -59,6 +74,22 @@ inline bool shadow_distance_apply_splits(float* s, int n, int distance) {
     const float middleLen = s[2] - s[1];
     // n is the cascade count, so s[0..n] has n+1 entries: with n == 3 the depth is s[3].
     const float actorLen = (std::isfinite(s[3]) && s[3] > s[2]) ? s[3] - s[2] : 0.0f;
+    if (distance == kShadowDistanceContinuousPlus) {
+        // Continuous with the merged band one game near length longer: it still starts at the near plane
+        // and keeps the game's near + middle lengths, then gains the game's near length (so it ends that
+        // far beyond the game's far). The actor band keeps its length and moves out with it; the world
+        // range is that much longer too.
+        if (!(s[2] > near) || !std::isfinite(s[2]) || !std::isfinite(nearLen) || !(nearLen > 0.0f)) return false;
+        const float newFar = s[2] + nearLen;  // one game near length beyond the game's far
+        if (!std::isfinite(newFar) || !(newFar > s[2])) return false;
+        s[1] = near;
+        s[2] = newFar;
+        if (actorLen > 0.0f) {
+            const float depth = newFar + actorLen;
+            if (std::isfinite(depth) && depth > newFar) s[3] = depth;
+        }
+        return true;
+    }
     if (distance == kShadowDistanceContinuous) {
         // no near pass: cascade 1 starts at the near plane and covers the game's near and middle lengths
         // (near + nearLen + middleLen = far); the far cascade and the world range are unchanged. Cascade 0's
@@ -100,8 +131,17 @@ inline bool shadow_distance_apply_fade(float* f, const float* original, int n, i
     const float farWidth = 1.0f / f[3];
     if (!(nearWidth > 0.0f) || !(farWidth > 0.0f) || !std::isfinite(nearWidth) || !std::isfinite(farWidth)) return false;
     // Continuous: the near fade starts at the near plane (the old Low's layout; its merged cascade has
-    // no near/middle seam). Detailed: the near pass grows 3.5x, the middle pass keeps the game's length,
+    // no near/middle seam). Continuous+: the same near fade, and the far band starts where the longer
+    // merged band ends. Detailed: the near pass grows 3.5x, the middle pass keeps the game's length,
     // and the far band ends at the shifted far edge; the widths stay the game's own.
+    if (distance == kShadowDistanceContinuousPlus) {
+        const float newFar = original[2] + (original[1] - near);
+        const float farStart = newFar - farWidth;
+        if (!std::isfinite(newFar) || !(farStart >= 0.0f) || !(farStart < newFar)) return false;
+        f[0] = near;
+        f[2] = farStart;
+        return true;
+    }
     if (distance == kShadowDistanceContinuous) {
         f[0] = near;
         return true;

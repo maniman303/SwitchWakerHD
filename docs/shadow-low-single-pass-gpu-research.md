@@ -173,6 +173,8 @@ cascade:
   old 4x's when the tight ratio is ≤ 0.875 (the measured middle figure) and finer otherwise. At **Shadow
   maps 2x** the 4x cap still gives 4096 (the old map, now over the tighter crop: sharper, no saving). The
   A/B is therefore `1x` (new, 3584) against `2x` (old, 4096) at the same **Shadow maps** picture.
+  **Continuous+** (the menu option added 2026-12-04) uses the same tight crop over a band one game near
+  length longer and its own **4.5x** factor (4608 at maps 1x), which keeps this density: 3.5 x 4365/3395.
 - **Saving**: the map area is `(3584/4096)^2 = 0.77x` at maps 1x; the clear/raster scale with it.
 - **Sharpness**: no loss; with the same N the near texels get *smaller*. The crop is the slice's
   footprint, so no caster/receiver is lost (the `tight_side` margin 1.06 is the middle's answer).

@@ -263,7 +263,8 @@ Implementation (**in the tree**, 2026-12-03):
   options", not saved.
 - `runtime/src/gfx/deko/surfaces.cpp`: **Detailed's map factor 3.5 -> 4.0** (the cap), so its near pass is
   0.83 units/texel against Default's 0.95 (14 % denser; 3.5x maps only kept Default's density). The formula
-  stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
+  stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB);
+  Continuous+ is the one exception, at 4.5x (4608 square, ~127 MB) to keep Continuous's density.
 - `gfx/deko/{shaders_dk.cpp,dk_shaders.h,backend.cpp,surfaces.cpp}`: `invalidate_shader_variants()`. The
   mask's translated source bakes the filtering level **and the shadow map's width** into its key
   (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 10), but the draw path holds `Shader*` by
@@ -388,7 +389,8 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
   `Quantize` (the tight side's gain). Standing still must be pixel-identical between `Off` and `Tight` up to
   the ladder - if it is not, the state is leaking across surfaces or frames. With Shadow filtering off there
   must be no `[shadow-fit]` line at all and the Dev tab must say `Inactive`.
-- **Continuous** (`docs/shadow-distance-plan.md` 5): Picture > Shadow details > **Continuous** - one world pass, its
+- **Continuous** (`docs/shadow-distance-plan.md` 5): Picture > Shadow details > **Continuous** (or
+  **Continuous+**, the same layout over a longer band at 4.5x) - one world pass, its
   merged cascade cropped to the slice's **tight footprint** (held; docs/shadow-low-single-pass-gpu-research.md
   2 C), its map at **3.5x** Default's (3584 at Shadow maps 1x, `[dk] shadow map ... 3584x3584`), since
   it has no near pass to spend the map budget on; the near shadows get about four times Default's

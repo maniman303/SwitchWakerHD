@@ -80,9 +80,11 @@ struct MenuTexts {
     const char* shadowHighTip;
     const char* shadowDetailsLabel;
     const char* shadowDetailsContinuous;
+    const char* shadowDetailsContinuousPlus;
     const char* shadowDetailsDefault;
     const char* shadowDetailsDetailed;
     const char* shadowDetailsContinuousTip;
+    const char* shadowDetailsContinuousPlusTip;
     const char* shadowDetailsDefaultTip;
     const char* shadowDetailsDetailedTip;
     const char* shadowFilteringLabel;
