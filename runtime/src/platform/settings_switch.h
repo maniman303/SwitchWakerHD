@@ -46,7 +46,7 @@ constexpr const char* kKeyFpsCounter = "switchFpsCounter";
 constexpr const char* kKeyCaptureCombo = "switchCaptureCombo";
 constexpr const char* kKeyShadowScale = "switchShadowScale";  // shadow map scale: "0.5" (Fast), "1" (Original, the default), "2" (High)
 constexpr const char* kKeyShadowDistance = "switchShadowDistance";  // "default" (the game's own details), "continuous", "detailed"; the old "low"/"veryhigh" read as those and the removed "high" as default
-constexpr const char* kKeyShadowFiltering = "switchShadowFiltering";  // shadow filtering: "0" off (the default) .. "4" (a 10-texel box)
+constexpr const char* kKeyShadowFiltering = "switchShadowFiltering";  // shadow filtering: "0" off (the default) .. "5" (a 12-texel box)
 constexpr const char* kKeyAmbientOcclusion = "switchAmbientOcclusion";  // "1" on (the default), "0" off (gfxsw::skip_ao)
 constexpr const char* kKeyAnisoLevel = "switchAnisoLevel";  // anisotropic filtering: 1 (off, the default), 2, 4, 8, 16
 constexpr const char* kKeyAniso = "switchAniso";  // the old on/off key: read only when switchAnisoLevel is absent ("1" = 16x), never written

@@ -266,7 +266,7 @@ Implementation (**in the tree**, 2026-12-03):
   stays `map = 1024 x Shadow maps x distance factor`, capped at 4x (4096 square x 3 layers, ~100 MB).
 - `gfx/deko/{shaders_dk.cpp,dk_shaders.h,backend.cpp,surfaces.cpp}`: `invalidate_shader_variants()`. The
   mask's translated source bakes the filtering level **and the shadow map's width** into its key
-  (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 8), but the draw path holds `Shader*` by
+  (`rewrite_shadow_area(1 / shadow_map_pixels)`, `kTransVersion` 10), but the draw path holds `Shader*` by
   programs and register state (the memo, the recent combinations, the combos) - so a new **Shadow maps** size
   or Shadow details factor kept drawing the variant built for the old width until something else re-keyed the
   draws. Found on the console: a bigger map changed the middle pass only after toggling Shadow filtering

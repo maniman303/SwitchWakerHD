@@ -728,12 +728,12 @@ inline int rewrite_gather_rays(std::string& src, bool msl, bool twin = false) {
 // declaration, the R127i.z/w uv pair and the 20.0 normal offset in its source; anything else is left
 // alone. GLSL paths only (Metal keeps the game's look).
 //
-// taps: the Shadow filtering setting, 2..8 compares a side - a taps x taps grid of compares two texels apart,
-// which with the map's 2x2 hardware compare covers 2*taps texels without gaps: Low 2 (4 texels, 4 compares),
-// Medium 4 (8, 16), High 6 (12, 36), Very high 8 (16, 64). It is never called for off: that is the game's own
-// source, untouched.
+// taps: the Shadow filtering setting, 2..6 compares a side - a taps x taps grid of compares two texels apart,
+// which with the map's 2x2 hardware compare covers 2*taps texels without gaps, one tap per level: Low 2
+// (4 texels, 4 compares), Medium 3 (6, 9), High 4 (8, 16), Very high 5 (10, 25), Extreme 6 (12, 36). It is
+// never called for off: that is the game's own source, untouched.
 inline int rewrite_shadow_area(std::string& src, float texel, int taps) {
-    taps = std::clamp(taps, 2, 8);
+    taps = std::clamp(taps, 2, 6);
     const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
     const size_t at = src.find(decl);
     if (at == std::string::npos) return 0;

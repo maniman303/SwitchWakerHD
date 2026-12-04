@@ -15,8 +15,8 @@ part: cascade 0's projection is provably static while walking, while cascades 1/
 frame. A **split hold** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) was tried and is
 **removed**: it stopped the resizing but spread the fixed map over a larger slice than the game's own
 camera-following layout, and on the console the shadows got visibly worse with it. What fixes the boil is
-the mask's filtered lookup, the Picture tab's **Shadow filtering** setting (0 off, the default; 1-4 a
-4-to-16-texel box, higher = smoother and slower), see section 7 / `shadow-sampling-breakdown.md` 5 B0. The
+the mask's filtered lookup, the Picture tab's **Shadow filtering** setting (0 off, the default; 1-5 a
+4-to-12-texel box, higher = smoother and slower), see section 7 / `shadow-sampling-breakdown.md` 5 B0. The
 findings, everything tried and the remaining possibilities are in
 [docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
@@ -214,7 +214,7 @@ are contiguous (`[near, middle]`, `[middle, far]`, `[far, depth]`), so:
 - `runtime/src/platform/{ui_text_switch.h,ui_text_switch.cpp}` — the label, three choices and tips in all
   six language blocks.
 - `runtime/src/platform/debug_switch.cpp` — `raw shadowdistance [default|continuous|detailed]`,
-  `raw shadowscale [0.5|1|2]`, `raw shadowfilter [0-4]`,
+  `raw shadowscale [0.5|1|2]`, `raw shadowfilter [0-5]`,
   `raw shadowfit [off|quantize|tight]` (live, not saved).
 - `runtime/tools/shadow_distance_test.cpp` + `CMakeLists.txt` — unit tests for the split and fade
   transforms (the near-pass factor, the kept middle/actor lengths and Continuous's collapsed near band), the

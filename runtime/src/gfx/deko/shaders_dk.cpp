@@ -101,15 +101,17 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 9;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
-                                       // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
-                                       // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
-                                       //      undersampler far - both failed, gfx/area_sample.h)
-                                       // 6: the same lookup as a fixed 6x6 texel box (gfx/area_sample.h)
-                                       // 7: that box per Shadow filtering level (2x2 .. 5x5 taps)
-                                       // 8: the levels' spacing (2, 4, 6, 8 taps = 4, 8, 12, 16 texels); a key
-                                       //    changed meaning again, so the old records must not answer for it
-                                       // 9: ambient occlusion's contact range (area_sample.h AoContact)
+constexpr uint32_t kTransVersion = 10;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+                                        // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
+                                        // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
+                                        //      undersampler far - both failed, gfx/area_sample.h)
+                                        // 6: the same lookup as a fixed 6x6 texel box (gfx/area_sample.h)
+                                        // 7: that box per Shadow filtering level (2x2 .. 5x5 taps)
+                                        // 8: the levels' spacing (2, 4, 6, 8 taps = 4, 8, 12, 16 texels); a key
+                                        //    changed meaning again, so the old records must not answer for it
+                                        // 9: ambient occlusion's contact range (area_sample.h AoContact)
+                                        // 10: the levels' spacing again (2, 3, 4, 5, 6 taps = 4, 6, 8, 10, 12
+                                        //     texels; Extreme added), so the old records must not answer for it
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1433,11 +1435,11 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
         // the sun shadow mask: its lookup filtered over a box of shadow-map texels (area_sample.h, the
-        // thin-caster boil), as wide as the Picture tab's Shadow filtering level; its own identity,
-        // Fix::GatherRays, is unique to it
+        // thin-caster boil), one tap wider per Picture tab's Shadow filtering level (2..6 taps); its own
+        // identity, Fix::GatherRays, is unique to it
         const int filtering = render::shadow_filtering();
         if (areaFix.fix == gfx::area_sample::Fix::GatherRays && filtering > 0)
-            gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), 2 * filtering);
+            gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), filtering + 1);
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);

@@ -405,7 +405,7 @@ debugsrv::Reply shadowdistance(const debugsrv::Args& a) {
     }
     return debugsrv::ok(std::string("shadowdistance ") + render::shadow_distance_name(gfxsw::shadow_distance()));
 }
-// "shadowfilter [0-4]": the Picture tab's Shadow filtering (live; a new level compiles its mask once)
+// "shadowfilter [0-5]": the Picture tab's Shadow filtering (live; a new level compiles its mask once)
 debugsrv::Reply shadowfilter(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_filtering(atoi(a[0].c_str()));
     return debugsrv::ok(std::string("shadowfilter ") + std::to_string(gfxsw::shadow_filtering()));
@@ -552,7 +552,7 @@ void start() {
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
     debugsrv::add_command("shadowdistance", "shadowdistance [default|continuous|detailed]   (test) the shadow cascades' details", shadowdistance);
-    debugsrv::add_command("shadowfilter", "shadowfilter [0-4]     the Picture tab's Shadow filtering", shadowfilter);
+    debugsrv::add_command("shadowfilter", "shadowfilter [0-5]     the Picture tab's Shadow filtering", shadowfilter);
     debugsrv::add_command("shadowfit", "shadowfit [off|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

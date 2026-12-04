@@ -221,15 +221,17 @@ void set_shadow_map_pixels(int pixels);
 // Shadow filtering (the Picture tab; docs/shadow-sampling-breakdown.md, 5 B0): how wide a box the sun
 // shadow mask reads at each pixel, so a thin caster (a leaf, a blade of grass) fades over several texels
 // instead of flipping on and off - the boil on thin shadows. The value is the number of compares per axis,
-// two texels apart; with the map's 2x2 hardware compare the box they cover is 2 x taps texels wide:
+// two texels apart; with the map's 2x2 hardware compare the box they cover is 2 x taps texels wide, and
+// every level is one tap wider than the one below:
 //   0  off      the game's own two point compares (fastest; the default)
-//   1  2 taps   a  4-texel box,   4 compares a pixel
-//   2  4 taps   an 8-texel box,  16 compares a pixel (the old "High")
-//   3  6 taps   a 12-texel box,  36 compares a pixel (the old "Very high" plus a step)
-//   4  8 taps   a 16-texel box,  64 compares a pixel (the softest, much wider than the old "Very high")
+//   1  2 taps   a  4-texel box,   4 compares a pixel (Low)
+//   2  3 taps   a  6-texel box,   9 compares a pixel (Medium)
+//   3  4 taps   an 8-texel box,  16 compares a pixel (High)
+//   4  5 taps   a 10-texel box,  25 compares a pixel (Very high)
+//   5  6 taps   a 12-texel box,  36 compares a pixel (Extreme, the softest and the most GPU time)
 // The mask is a shader variant per value, so a change re-translates it once; one other variant stays
 // cached, so flipping back is instant. Saved as switchShadowFiltering.
-constexpr int kShadowFilteringMax = 4;
+constexpr int kShadowFilteringMax = 5;
 int shadow_filtering();
 void set_shadow_filtering(int level);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both

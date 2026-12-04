@@ -106,22 +106,23 @@ its levels are the performance/quality knob - the value is the compares per axis
 | Value | Taps | Box | Compares a pixel | |
 |---|---|---|---|---|
 | 0 | - | - | 2 | the game's own lookup (fastest, the default) |
-| 1 | 2x2 | 4 texels | 4 | the cheapest filtering |
-| 2 | 4x4 | 8 texels | 16 | the old "High": a step above Low |
-| 3 | 6x6 | 12 texels | 36 | the old "Very high" plus a step |
-| 4 | 8x8 | 16 texels | 64 | the softest, much wider than the old "Very high" |
+| 1 | 2x2 | 4 texels | 4 | Low: the cheapest filtering |
+| 2 | 3x3 | 6 texels | 9 | Medium: one tap wider |
+| 3 | 4x4 | 8 texels | 16 | High |
+| 4 | 5x5 | 10 texels | 25 | Very high |
+| 5 | 6x6 | 12 texels | 36 | Extreme: the softest, the most GPU time |
 
-The cost is paid in every frame that draws sun shadows and rises with the square of the level; the shadow
+The cost is paid in every frame that draws sun shadows and rises with the square of the taps; the shadow
 edge gets softer with it, which is the point (a wider box is what turns a binary coverage flip into a
-ramp). `raw shadowfilter 0-4` switches it live; the mask is a shader variant per value, so the first use of
+ramp). `raw shadowfilter 0-5` switches it live; the mask is a shader variant per value, so the first use of
 a level compiles it once (the generated source's comment names the box, e.g. `filtered over 8 x 8 texels`).
 
 The texel is **baked in at translation time** from `render::shadow_map_pixels()` (the array's width, which
 follows the Shadow maps and distance factors), because `textureSize` is not something the console's
 translation is known to give and a literal cannot be wrong; the shader key includes that width and the
-level. The levels were re-spaced on 2026-12-03 (2, 4, 6, 8 taps), which changed what a level means; the
-translation cache's version (`kTransVersion` 8) makes the old records stop answering for it, and the offline
-DKSH cache simply has no match for the new sources (the console compiles them once).
+level. The levels are one tap apart (2, 3, 4, 5, 6 taps); the re-spacing on 2026-12-04 changed what a
+level means, so the translation cache's version (`kTransVersion` 10) makes the old records stop answering
+for it, and the offline DKSH cache simply has no match for the new sources (the console compiles them once).
 
 **Two earlier kernels, both wrong (do not repeat them).** The first was a 5-tap cross at half the pixel's
 footprint, the second a 3x3 over a whole footprint; each scaled its taps by `dFdx`/`dFdy` of the shadow uv

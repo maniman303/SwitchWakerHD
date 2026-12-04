@@ -91,6 +91,7 @@ struct MenuTexts {
     const char* shadowFilteringMedium;
     const char* shadowFilteringHigh;
     const char* shadowFilteringVeryHigh;
+    const char* shadowFilteringExtreme;
     const char* shadowFilteringHelp;
     const char* ao;
     const char* aoHelp;

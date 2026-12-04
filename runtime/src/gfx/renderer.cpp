@@ -84,7 +84,8 @@ void set_shadow_filtering(int level) {
     if (g_shadowFiltering.exchange(v) != v)
         LOG("[render] shadow filtering %d (%s; the mask's next translation)", v,
             v == 0 ? "off, the game's own lookup" : v == 1 ? "a 4-texel box, 4 compares" :
-            v == 2 ? "an 8-texel box, 16 compares" : v == 3 ? "a 12-texel box, 36 compares" : "a 16-texel box, 64 compares");
+            v == 2 ? "a 6-texel box, 9 compares" : v == 3 ? "an 8-texel box, 16 compares" :
+            v == 4 ? "a 10-texel box, 25 compares" : "a 12-texel box, 36 compares");
 }
 // the shadow map array's width (set by the deko backend when it sizes the array; see renderer.h)
 static std::atomic<int> g_shadowMapPixels{1024};
