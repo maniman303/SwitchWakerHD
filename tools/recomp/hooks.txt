@@ -271,6 +271,7 @@
 02019918  # cM_rndFX: WWHD_RND_TRACE
 02018D40  # cM3dGSph::SetC (retired True 60: pass-through)
 0203DEEC  # OliveOperationMgr message handler: throttled while Miiverse is unavailable (hle/system_stubs.cpp)
+0273A0C4  # lms::MessageBinary::open: the MSBT's "Wii U" -> "Switch" before the game reads it (Switch only, msbt_text_patch.cpp)
 # debug traces for run comparisons (test_aids.cpp; pass-through unless WWHD_LIGHT_TRACE)
 025564B4  # dKy_plight_set
 0255A2B8  # dKy_plight_priority_set

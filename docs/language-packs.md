@@ -97,6 +97,20 @@ folder).
 * **File system** (`hle/fs.cpp`): a read of the active source's pack name (any case, any prefix) is
   served from the language source; a content mod's file of the same name still comes first;
   writers are never redirected. Nothing else is redirected.
+* **The hardware name in the text** (Switch build, `runtime/src/msbt_text_patch.cpp`): every MSBT the
+  game opens (dialogue and menu sets, per-layout messages, and fan-translation packs) is rebuilt in
+  memory with **"Wii U" replaced by "Switch"** before the game reads it. The hook is
+  `lms::MessageBinary::open` (0x0273A0C4, `tools/recomp/hooks.txt`), so it runs once per archive, not
+  once per drawn string; the replacement is the same code units in every language, including the
+  Japanese text inside the EU packs. Control tags (window/sound/controller codes) are copied
+  untouched and only ordinary text is changed; TXT2 is rebuilt because "Switch" is one code unit
+  longer, and the rebuilt buffer is a guest-visible runtime allocation (part of the port's save
+  states, like the game's own message data) so a restored reader's text pointers stay valid. The log
+  line is
+  `[text] MSBT <addr> (<bytes>): <n> x "Wii U" -> "Switch", rebuilt to <bytes>`. The two Japanese
+  `.bflyt` defaults in `Pause_00`/`KeyboardTextArea_00` are layout data, not MSBT, and are not touched
+  (they are normally replaced by the localized MSBT text); the port's own menu texts are separate
+  (`runtime/src/platform/ui_text_switch.cpp`).
 * The name prompt reads its allowed characters from the active pack's `CKingMsg` font
   (`overlay/game_font.cpp`).
 
