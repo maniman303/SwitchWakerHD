@@ -6,10 +6,11 @@
 //
 // The game's MSBTs are 16-bit text (header bit 0x0C == 1). Strings are NUL-terminated UTF-16BE code
 // units; a control tag is 0x0E, u16 group, u16 type, u16 parameter size, that many bytes, and 0x0F,
-// u16 group, u16 type. The replacement only runs on ordinary code units, so a tag's parameters can
-// never be altered. TXT2 is rebuilt (u32 text count, one u32 offset per text relative to the section
-// data, then the strings) because "Switch" is one code unit longer than "Wii U"; every other section
-// keeps its bytes. The declared size at 0x12 and the TXT2 section size are updated.
+// u16 group, u16 type. The replacements only run on ordinary code units, so a tag's parameters can
+// never be altered. The phrase "Wii U GamePad" becomes "Switch screen" first, then the remaining
+// "Wii U" becomes "Switch". TXT2 is rebuilt (u32 text count, one u32 offset per text relative to the
+// section data, then the strings) because "Switch" is one code unit longer than "Wii U"; every other
+// section keeps its bytes. The declared size at 0x12 and the TXT2 section size are updated.
 #pragma once
 
 #include <cstddef>
@@ -43,9 +44,13 @@ inline bool has_hardware_name(const uint8_t* data, size_t size) {
     return false;
 }
 
-// One text: copy its code units and tags, replacing the exact code units "Wii U" with "Switch".
-// `size` is the section bytes left from `text`; false when the text has no terminator (malformed).
+// One text: copy its code units and tags, replacing the exact code units "Wii U GamePad" with
+// "Switch screen" (a longer match first) and "Wii U" with "Switch". `size` is the section bytes left
+// from `text`; false when the text has no terminator (malformed).
 inline bool rewrite_text(const uint8_t* text, size_t size, std::vector<uint8_t>& out, uint32_t& replaced) {
+    static const uint16_t kSwitch[] = {'S', 'w', 'i', 't', 'c', 'h'};
+    static const uint16_t kSwitchScreen[] = {'S', 'w', 'i', 't', 'c', 'h', ' ', 's', 'c', 'r', 'e', 'e', 'n'};
+    static const uint16_t kGamePad[] = {' ', 'G', 'a', 'm', 'e', 'P', 'a', 'd'};
     out.clear();
     size_t p = 0;
     while (p + 2 <= size) {
@@ -71,7 +76,19 @@ inline bool rewrite_text(const uint8_t* text, size_t size, std::vector<uint8_t>&
         }
         if (c == 'W' && p + 10 <= size && read16(text + p + 2) == 'i' && read16(text + p + 4) == 'i' &&
             read16(text + p + 6) == ' ' && read16(text + p + 8) == 'U') {
-            static const uint16_t kSwitch[] = {'S', 'w', 'i', 't', 'c', 'h'};
+            // "Wii U GamePad" (13 units) takes priority over the shorter "Wii U" inside it
+            if (p + 26 <= size && read16(text + p + 10) == kGamePad[0] && read16(text + p + 12) == kGamePad[1] &&
+                read16(text + p + 14) == kGamePad[2] && read16(text + p + 16) == kGamePad[3] &&
+                read16(text + p + 18) == kGamePad[4] && read16(text + p + 20) == kGamePad[5] &&
+                read16(text + p + 22) == kGamePad[6] && read16(text + p + 24) == kGamePad[7]) {
+                for (uint16_t u : kSwitchScreen) {
+                    out.push_back(uint8_t(u >> 8));
+                    out.push_back(uint8_t(u));
+                }
+                p += 26;
+                replaced++;
+                continue;
+            }
             for (uint16_t u : kSwitch) {
                 out.push_back(uint8_t(u >> 8));
                 out.push_back(uint8_t(u));

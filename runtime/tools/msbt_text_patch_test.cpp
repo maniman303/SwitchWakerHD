@@ -156,7 +156,7 @@ void test_rewrites_text_and_keeps_everything_else() {
     assert(msbt_text_patch::read32(&out[0x12]) == out.size());
     assert(!std::memcmp(&out[0], "MsgStdBn", 8));
     assert(out[0x0C] == 1);
-    assert(text_bytes(out, 0) == utf16_raw(u"Switch GamePad"));
+    assert(text_bytes(out, 0) == utf16_raw(u"Switch screen"));
     assert(text_bytes(out, 2) == utf16_raw(u"Hello"));
 
     const Bytes switched = utf16_raw(u"Switch");
@@ -173,6 +173,32 @@ void test_rewrites_text_and_keeps_everything_else() {
     const Found lbl = find_section(out, "LBL1");
     assert(lbl.body && lbl.size == 24);
     assert(std::all_of(lbl.body, lbl.body + lbl.size, [](uint8_t v) { return v == 0xAA; }));
+}
+
+void test_gamepad_priority() {
+    // "Wii U GamePad" becomes "Switch screen" before the shorter "Wii U" inside it is considered;
+    // everything around it and the other "Wii U" text is untouched/changed separately.
+    const Bytes input = msbt({utf16(u"Wii U GamePad"),
+                              utf16(u"Wii U GamePad or a Wii U Pro Controller"),
+                              utf16(u"Please turn on the Wii U GamePad."),
+                              utf16(u"Wii U")});
+    uint32_t replaced = 0;
+    const Bytes out = msbt_text_patch::replace_wii_u(input.data(), input.size(), &replaced);
+    assert(!out.empty());
+    assert(replaced == 5);
+    assert(text_bytes(out, 0) == utf16_raw(u"Switch screen"));
+    assert(text_bytes(out, 1) == utf16_raw(u"Switch screen or a Switch Pro Controller"));
+    assert(text_bytes(out, 2) == utf16_raw(u"Please turn on the Switch screen."));
+    assert(text_bytes(out, 3) == utf16_raw(u"Switch"));
+    // a "Wii U GamePad" inside a control tag's payload is not a match
+    const Bytes tag = tag_begin(1, 2, std::string("Wii U GamePad", 13));
+    Bytes tagged = tag;
+    const Bytes end = tag_end(1, 2);
+    tagged.insert(tagged.end(), end.begin(), end.end());
+    tagged.push_back(0);
+    tagged.push_back(0);
+    const Bytes input2 = msbt({tagged});
+    assert(msbt_text_patch::replace_wii_u(input2.data(), input2.size()).empty());
 }
 
 void test_no_occurrence_is_untouched() {
@@ -199,6 +225,7 @@ void test_other_encodings_and_bad_files_are_left_alone() {
 
 int main() {
     test_rewrites_text_and_keeps_everything_else();
+    test_gamepad_priority();
     test_no_occurrence_is_untouched();
     test_other_encodings_and_bad_files_are_left_alone();
     std::puts("msbt_text_patch: ok");

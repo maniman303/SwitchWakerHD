@@ -21,9 +21,9 @@ what is on `devel` and not released yet (also in the
 ### New
 
 - **The Switch build's in-game text says "Switch" instead of "Wii U"** (message files): as each MSBT
-  message archive loads, the hardware name in every text is replaced, so "Wii U GamePad" reads
-  "Switch GamePad" and the other references follow, in every language and in fan-translation packs.
-  Control codes and the port's own menu descriptions are untouched.
+  message archive loads, the hardware name in every text is replaced, so **"Wii U GamePad" reads
+  "Switch screen"** and the other references become "Switch", in every language and in
+  fan-translation packs. Control codes and the port's own menu descriptions are untouched.
 - **Relaxed pick ups** (built-in mod, off by default). The game offers the A prompt for a pot, a pig, a door or the
   boat only while Link is very close to it, and while he runs that offer can last one or two frames: the prompt
   shows *Pick Up*, you press A, and by the time the press is handled the offer is gone and A rolls instead (the

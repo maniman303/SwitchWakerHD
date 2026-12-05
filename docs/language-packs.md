@@ -99,7 +99,8 @@ folder).
   writers are never redirected. Nothing else is redirected.
 * **The hardware name in the text** (Switch build, `runtime/src/msbt_text_patch.cpp`): every MSBT the
   game opens (dialogue and menu sets, per-layout messages, and fan-translation packs) is rebuilt in
-  memory with **"Wii U" replaced by "Switch"** before the game reads it. The hook is
+  memory with **"Wii U GamePad" replaced by "Switch screen"** and the remaining **"Wii U" replaced
+  by "Switch"** before the game reads it. The hook is
   `lms::MessageBinary::open` (0x0273A0C4, `tools/recomp/hooks.txt`), so it runs once per archive, not
   once per drawn string; the replacement is the same code units in every language, including the
   Japanese text inside the EU packs. Control tags (window/sound/controller codes) are copied
@@ -107,7 +108,7 @@ folder).
   longer, and the rebuilt buffer is a guest-visible runtime allocation (part of the port's save
   states, like the game's own message data) so a restored reader's text pointers stay valid. The log
   line is
-  `[text] MSBT <addr> (<bytes>): <n> x "Wii U" -> "Switch", rebuilt to <bytes>`. The two Japanese
+  `[text] MSBT <addr> (<bytes>): <n> replacement(s) (Wii U GamePad->Switch screen, Wii U->Switch), rebuilt to <bytes>`. The two Japanese
   `.bflyt` defaults in `Pause_00`/`KeyboardTextArea_00` are layout data, not MSBT, and are not touched
   (they are normally replaced by the localized MSBT text); the port's own menu texts are separate
   (`runtime/src/platform/ui_text_switch.cpp`).

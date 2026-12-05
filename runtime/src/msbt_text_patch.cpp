@@ -9,7 +9,7 @@
 //
 // The game's 2D language packs are exactly where "Wii U" appears (message.msbt, message4.msbt,
 // Information/MenuMiiverse/Pause/SelectController/SequenceOption/SequenceWindow/KeyboardTextArea
-// _msbt.szs); the same rule runs for every language and for fan-translation packs.
+// _msbt.szs); the same rules run for every language and for fan-translation packs.
 #include "msbt_text_patch.h"
 
 #include <algorithm>
@@ -78,8 +78,9 @@ uint32_t patched_file(uint32_t file) {
     std::memcpy(mem::ptr(address), out.data(), out.size());
     g_patched.push_back({hash, uint32_t(out.size()), address});
     g_patched_bytes += uint32_t(out.size());
-    LOG("[text] MSBT %08X (%u bytes): %u x \"Wii U\" -> \"Switch\", rebuilt to %u bytes", file, declared,
-        replaced, uint32_t(out.size()));
+    LOG("[text] MSBT %08X (%u bytes): %u replacement(s) (Wii U GamePad->Switch screen, Wii U->Switch), "
+        "rebuilt to %u bytes",
+        file, declared, replaced, uint32_t(out.size()));
     return address;
 }
 #endif
