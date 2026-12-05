@@ -14,6 +14,21 @@ repository; their instructions are in the upstream README, kept as
 [docs/upstream-README.md](docs/upstream-README.md). How the recompilation works:
 [docs/how-it-works.md](docs/how-it-works.md).
 
+## Differences in this fork
+
+This fork is focused on both bug fixes, as quality-of-life features. Performance is still important, but not as much as in the upstream, as I can easily overclock my Switch OLED. I work on this project for myself first. Here are a few examples of changes:
+
+- Fixed occasional texture texture flickering.
+- Fixed Ambient Occlusion broken even on Wii U.
+- Resolved uneven frame times, fixed vsync implementation.
+- Reworked blur effect into a much more pleasant version.
+- Increased amount of options for shadows, including much needed proper filtering.
+- Added use of real Switch keyboard.
+- Added a background in cache loading screen.
+- Redo picto box fix.
+- Remake minimap mod soft filter.
+- Add controller deadzone and rumble options.
+
 ## What you need
 
 - **Your own legally obtained copy of the game**: the USA version (title `00050000-10143500`) or the
@@ -223,6 +238,7 @@ and comes back at the next start.
 - **Bloom** and **Distance blur:** the glow around the sky and bright places, and far places softly
   out of focus, as on the Wii U. Each its own option, on by default; turning both off gains about a
   tenth of a frame per second where the console is below 30 fps.
+- **Shadow options for maps, detail, and filtering** adjust shadow resolutions, their detail (and distance), and filtering that easies out the shimmering. All options cost performance, but in varied numbers.  
 - **Frame-rate counter** in the corner: off, frame rate, or frame rate and load.
 
 ### Performance
