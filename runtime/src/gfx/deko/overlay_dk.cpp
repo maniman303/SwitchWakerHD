@@ -1,9 +1,14 @@
 // The settings overlay's Dear ImGui draw data, drawn by the deko3d renderer over the picture in the
-// present pass (port of gfx/gl/overlay_gl.cpp). Textures (ImGui 1.92's protocol: the font atlas pages)
-// live in the image heap with a descriptor each (slots 1-63 of the image descriptor set) and are drawn
-// with sampler 0; vertices, indices, the transform and texture uploads go through the stream ring.
+// present pass (port of gfx/gl/overlay_gl.cpp). Textures (ImGui 1.92's protocol: the font atlas pages and
+// the code mods' HUD pictures) live in the image heap with a descriptor each (slots 1-63 of the image
+// descriptor set) and are drawn with a mipmapped, linear sampler (kOverlayMippedSamplerId): a mod picture can
+// be much larger than the HUD unit it is drawn in (the minimap's smoothed island picture in a 190-unit panel), and
+// minifying it without mips aliases. Vertices, indices, the transform and texture uploads go through the
+// stream ring.
 #include "dk.h"
+#include "dk_surfaces.h"
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
@@ -25,6 +30,39 @@ void destroy_texture(uint32_t slot) {
     if (slot < kFirstSlot || slot >= kSlots || !g_tex[slot].used) return;
     image_free_later(g_tex[slot].mem);  // the GPU may still draw with it this frame
     g_tex[slot].used = false;
+}
+
+// the mip count deko3d gives an image of this size (max(1, size >> level))
+uint32_t mip_levels(uint32_t w, uint32_t h) {
+    uint32_t n = 1;
+    while (n < 15 && (w > 1 || h > 1)) {
+        w = std::max(1u, w >> 1);
+        h = std::max(1u, h >> 1);
+        ++n;
+    }
+    return n;
+}
+
+// half size: the alpha-weighted (premultiplied) 2x2 average of an RGBA level; an odd edge repeats its last texel
+void halve(const uint8_t* src, uint32_t sw, uint32_t sh, uint8_t* dst, uint32_t dw, uint32_t dh) {
+    for (uint32_t y = 0; y < dh; y++)
+        for (uint32_t x = 0; x < dw; x++) {
+            uint32_t sr = 0, sg = 0, sb = 0, sa = 0, pr = 0, pg = 0, pb = 0;
+            for (uint32_t j = 0; j < 2; j++)
+                for (uint32_t i = 0; i < 2; i++) {
+                    const uint32_t px = std::min(x * 2 + i, sw - 1), py = std::min(y * 2 + j, sh - 1);
+                    const uint8_t* p = &src[(size_t(py) * sw + px) * 4];
+                    const uint32_t a = p[3];
+                    sr += p[0] * a, sg += p[1] * a, sb += p[2] * a, sa += a;
+                    pr += p[0], pg += p[1], pb += p[2];
+                }
+            uint8_t* q = &dst[(size_t(y) * dw + x) * 4];
+            q[3] = uint8_t((sa + 2) / 4);
+            // a fully transparent texel keeps the (bled) colour around it, so a bilinear edge never pulls in black
+            q[0] = sa ? uint8_t((sr + sa / 2) / sa) : uint8_t((pr + 2) / 4);
+            q[1] = sa ? uint8_t((sg + sa / 2) / sa) : uint8_t((pg + 2) / 4);
+            q[2] = sa ? uint8_t((sb + sa / 2) / sa) : uint8_t((pb + 2) / 4);
+        }
 }
 
 // ImGui 1.92 texture protocol: create, update (the whole texture) and destroy font atlas pages
@@ -58,6 +96,7 @@ void update_texture(ImTextureData* tex) {
         m.format = DkImageFormat_RGBA8_Unorm;
         m.dimensions[0] = uint32_t(tex->Width);
         m.dimensions[1] = uint32_t(tex->Height);
+        m.mipLevels = mip_levels(m.dimensions[0], m.dimensions[1]);
         image_tile_size_fix(m, m.dimensions[1]);
         DkImageLayout layout;
         dkImageLayoutInitialize(&layout, &m);
@@ -70,19 +109,34 @@ void update_texture(ImTextureData* tex) {
         dkImageDescriptorInitialize(&d, &view, false, false);
         dkCmdBufPushData(R.cmd, image_descriptors() + slot * sizeof(DkImageDescriptor), &d, sizeof d);
         tex->SetTexID(ImTextureID(slot));
-        LOG("[overlay] deko3d texture %u: %dx%d", slot, tex->Width, tex->Height);
+        LOG("[overlay] deko3d texture %u: %dx%d, %u mip level(s)", slot, tex->Width, tex->Height, m.mipLevels);
     }
-    // the pixels through the stream ring, copied into the image by the GPU
-    const uint32_t bytes = uint32_t(tex->Width) * uint32_t(tex->Height) * 4;
-    StreamAlloc s = stream_alloc(bytes, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
-    if (!s) return;  // logged; tried again next frame (the status stays)
-    memcpy(s.cpu, tex->GetPixels(), bytes);
+    // the pixels and their mip chain through the stream ring, copied into the image by the GPU
+    const uint32_t levels = mip_levels(uint32_t(tex->Width), uint32_t(tex->Height));
+    uint32_t lw = uint32_t(tex->Width), lh = uint32_t(tex->Height);
+    const uint8_t* data = static_cast<const uint8_t*>(tex->GetPixels());
+    std::vector<uint8_t> mip[2];
     DkImageView view;
     dkImageViewDefaults(&view, &g_tex[slot].image);
-    const DkCopyBuf src = {s.gpu, 0, 0};
-    const DkImageRect rect = {0, 0, 0, uint32_t(tex->Width), uint32_t(tex->Height), 1};
-    dkCmdBufCopyBufferToImage(R.cmd, &src, &view, &rect, 0);
-    // the copy and the descriptor done before any draw samples the texture
+    for (uint32_t level = 0; level < levels; level++) {
+        const uint32_t bytes = lw * lh * 4;
+        StreamAlloc s = stream_alloc(bytes, DK_IMAGE_LINEAR_STRIDE_ALIGNMENT);
+        if (!s) return;  // logged; tried again next frame (the status stays)
+        memcpy(s.cpu, data, bytes);
+        DkImageView dst = view;
+        dst.mipLevelOffset = uint8_t(level), dst.mipLevelCount = 1;
+        const DkCopyBuf src = {s.gpu, 0, 0};
+        const DkImageRect rect = {0, 0, 0, lw, lh, 1};
+        dkCmdBufCopyBufferToImage(R.cmd, &src, &dst, &rect, 0);
+        if (level + 1 == levels) break;
+        const uint32_t nw = std::max(1u, lw >> 1), nh = std::max(1u, lh >> 1);
+        std::vector<uint8_t>& next = mip[level % 2];
+        next.resize(size_t(nw) * nh * 4);
+        halve(data, lw, lh, next.data(), nw, nh);
+        data = next.data();
+        lw = nw, lh = nh;
+    }
+    // the copies and the descriptor done before any draw samples the texture
     dkCmdBufBarrier(R.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     tex->SetStatus(ImTextureStatus_OK);
 }
@@ -175,7 +229,7 @@ void overlay_draw(ImDrawData* d, int ww, int wh) {
             const uint32_t slot = uint32_t(c.GetTexID());
             if (slot < kFirstSlot || slot >= kSlots || !g_tex[slot].used) continue;
             if (slot != bound) {
-                const DkResHandle h = dkMakeTextureHandle(slot, 0);
+                const DkResHandle h = dkMakeTextureHandle(slot, kOverlayMippedSamplerId);
                 dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, &h, 1);
                 bound = slot;
             }

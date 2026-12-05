@@ -351,10 +351,11 @@ def unpack(src, work):
 
 # the Switch's own defaults for some mods' options, over their manifests' (an option the manifest no longer declares,
 # or a value of another type or outside its range, is left to the manifest). hd-minimap (#121): "Smooth island maps"
-# off. The island maps are the game's 100 x 100 GamePad art; smoothed (enlarged 3x with sharpening and a hardened
-# outline) their edges came out stair-stepped on the console's 720p screen, while the art itself drawn with the
-# overlay's linear filtering keeps the soft outline the game gives it (compared on the console, 2026-11-08).
-SWITCH_DEFAULTS = {"hd-minimap": {"smooth": False}}
+# on. The island maps are the game's 100 x 100 GamePad art; the port answers the option's "@N" request with a NoHalo
+# upscale plus GIMP's median blur (circle radius 6, percentile 50), then reduces it to the size the HUD draws it at
+# (docs/pixel-art-upscaling.md). The old default was off because the previous resampler (Lanczos with sharpening)
+# looked worse than the raw art.
+SWITCH_DEFAULTS = {"hd-minimap": {"smooth": True}}
 
 
 def option_values(man, given):

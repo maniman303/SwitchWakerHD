@@ -57,18 +57,16 @@ void apply_material(Image& image, const Material& material);
 // (path separators, "..", over 64 bytes, characters other than A-Z a-z 0-9 _ ^ + - .).
 bool split_spec(const std::string& spec, std::string& layout, std::string& item, std::string& material);
 
-// Lanczos-3 enlargement by 2-4 (premultiplied alpha, clamped edges) with an unsharp mask on the colour and a
-// steeper alpha ramp, for drawing small soft game art large and crisp; the image as it is for another
-// factor or above 2048 x 2048.
-Image upscale(const Image& image, uint32_t factor);
-// As split_spec, also taking a trailing "@2".."@4" (an enlargement factor; 1 without it).
+// As split_spec, also taking a trailing "@2".."@4" (a request for the smoothed picture; 1 without it). The
+// port answers it with its NoHalo + median picture, not a factor-times enlargement (docs/pixel-art-upscaling.md).
 bool split_spec(const std::string& spec, std::string& layout, std::string& item, std::string& material, uint32_t& factor);
 
 // ---- the port ----
 // The game opened a file (fs.cpp): remember the host path of its 2D language pack.
 void note_open(const std::string& guest_path, const std::string& host_path);
-// "<Layout>/<texture>[#<material>][@<2-4>]" as RGBA (at most 2048 x 2048; "@N" enlarges it N times with
-// upscale()). False with a short reason.
+// "<Layout>/<texture>[#<material>][@<2-4>]" as RGBA (at most 2048 x 2048). The picture is the layout's own
+// texels with the game's material tint; "@N" asks for the port's smoothed picture (a NoHalo upscale plus a
+// median blur, sized to the HUD panel; docs/pixel-art-upscaling.md). False with a short reason.
 bool texture(const std::string& spec, Image& out, std::string& error);
 // "<Layout>/<texture>": whether the texture exists and its size, without decoding it.
 bool texture_size(const std::string& spec, uint32_t& width, uint32_t& height);

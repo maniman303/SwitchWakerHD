@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "game_layouts.h"
+#include "game_layouts_fork.h"
+#include "nohalo_median.h"
 #include "item_icons.h"
 #include "lyt_build.h"
 
@@ -162,27 +164,45 @@ static void text_style() {
     assert(!layout.find("Plain")->text.shadow);
 }
 
-static void enlarging() {
-    // a constant colour stays constant (the sharpening leaves flat areas alone), the size grows; a transparent
-    // texel's colour does not bleed
-    game_layouts::Image flat{4, 3, Bytes(4 * 3 * 4, 0), true};
-    for (size_t i = 0; i < flat.rgba.size(); i += 4) flat.rgba[i] = 200, flat.rgba[i + 1] = 100, flat.rgba[i + 2] = 50, flat.rgba[i + 3] = 255;
-    const game_layouts::Image big = game_layouts::upscale(flat, 3);
-    assert(big.width == 12 && big.height == 9 && big.srgb);
-    for (size_t i = 0; i < big.rgba.size(); i += 4)
-        assert(big.rgba[i] == 200 && big.rgba[i + 1] == 100 && big.rgba[i + 2] == 50 && big.rgba[i + 3] == 255);
-    game_layouts::Image half = flat;
-    for (size_t i = 0; i < half.rgba.size(); i += 4)
-        if ((i / 4) % 4 >= 2) half.rgba[i] = 0, half.rgba[i + 1] = 255, half.rgba[i + 2] = 0, half.rgba[i + 3] = 0;
-    const game_layouts::Image edge = game_layouts::upscale(half, 2);
-    for (size_t i = 0; i < edge.rgba.size(); i += 4)
-        if (edge.rgba[i + 3] > 8) assert(edge.rgba[i + 1] < 130);  // no green from the invisible half
-    assert(game_layouts::upscale(flat, 1).width == 4 && game_layouts::upscale(flat, 5).width == 4);
+static void spec_factors() {
+    // "@2".."@4" selects the mod's smoothed picture; the digit itself does not set the factor (the port's NoHalo
+    // + median path and the display-sized downscale do), it only marks the request as smoothed
     std::string l, it, m;
     uint32_t f = 0;
     assert(game_layouts::split_spec("BtnMapBalloon_00/r2c_b^t#P_DummyMapBig_00@3", l, it, m, f) && f == 3 && m == "P_DummyMapBig_00");
     assert(game_layouts::split_spec("Map_00/MapShip_00^t", l, it, m, f) && f == 1);
     assert(!game_layouts::split_spec("Map_00/MapShip_00^t@9", l, it, m, f));
+}
+
+static void nohalo_scaling() {
+    // the smoothed picture (nohalo_median.h): a NoHalo upscale, then GIMP's median blur (circle radius 6); the
+    // result is the requested size and an opaque picture stays opaque
+    game_layouts::Image in{4, 4, Bytes(4 * 4 * 4, 0), true};
+    for (uint32_t y = 0; y < 4; y++)
+        for (uint32_t x = 0; x < 4; x++) {
+            uint8_t* p = &in.rgba[(y * 4 + x) * 4];
+            p[0] = p[1] = p[2] = x < 2 ? 255 : 0, p[3] = 255;
+        }
+    const game_layouts::Image big = game_layouts::nohalo_median(in, 8);
+    assert(big.width == 8 && big.height == 8 && big.srgb);
+    for (size_t i = 0; i < big.rgba.size(); i += 4) assert(big.rgba[i + 3] == 255);
+    // a target that does not exceed the picture's long side leaves the size as it is
+    assert(game_layouts::nohalo_median(in, 4).width == 4 && game_layouts::nohalo_median(in, 4).height == 4);
+    // the median keeps a flat area flat and removes a lone outlier texel (the point of the recipe: smooth the
+    // staircase, not the artwork), while the two-tone step of a silhouette stays hard
+    game_layouts::Image flat{32, 32, Bytes(32 * 32 * 4, 0), true}, step = flat;
+    for (uint32_t y = 0; y < 32; y++)
+        for (uint32_t x = 0; x < 32; x++) {
+            uint8_t* p = &flat.rgba[(y * 32 + x) * 4];
+            p[0] = p[1] = p[2] = 100, p[3] = 255;
+            uint8_t* s = &step.rgba[(y * 32 + x) * 4];
+            s[0] = s[1] = s[2] = x < 16 ? 255 : 0, s[3] = 255;
+        }
+    flat.rgba[(16 * 32 + 16) * 4] = 250;  // one bright red texel
+    const game_layouts::Image smoothed = game_layouts::nohalo_median(flat, 64);
+    for (size_t i = 0; i < smoothed.rgba.size(); i += 4) assert(smoothed.rgba[i] < 150);
+    const game_layouts::Image edge = game_layouts::nohalo_median(step, 64);
+    assert(edge.rgba[(32 * 64 + 4) * 4] > 240 && edge.rgba[(32 * 64 + 59) * 4] < 15);
 }
 
 // a message file (MsgStdBn, big-endian UTF-16) with these labels and texts
@@ -259,7 +279,8 @@ static void messages() {
 int main() {
     messages();
     text_style();
-    enlarging();
+    spec_factors();
+    nohalo_scaling();
     exact_rgba8();
     bc_flat_blocks();
     bc4_modes();

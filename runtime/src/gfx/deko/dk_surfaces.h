@@ -62,12 +62,16 @@ void convert_row(Convert c, const uint8_t* src, uint8_t* dst, uint32_t count);
 
 // ---- descriptors (descriptors.cpp). The image and sampler descriptor sets of memory.cpp are bound once
 // per frame by begin_commands. Slot ranges: images 0..kReservedImageIds-1 and samplers
-// 0..kReservedSamplerIds-1 belong to the renderer's own passes (overlay_dk.cpp: images 1-63 and sampler 0;
-// the present pass: image 0 for the game's picture, image 64 for the GamePad screen, and samplers 1-2: linear
-// and nearest, clamped). The rest belong to this lane, which allocates and recycles them; nobody else writes
-// descriptors there.
+// 0..kReservedSamplerIds-1 belong to the renderer's own passes (overlay_dk.cpp: images 1-63 and sampler 3,
+// mipmapped linear; the present pass: image 0 for the game's picture, image 64 for the GamePad screen, and
+// samplers 1-2: linear and nearest, clamped). The rest belong to this lane, which allocates and recycles
+// them; nobody else writes descriptors there.
 constexpr uint32_t kReservedImageIds = 65, kReservedSamplerIds = 16;
 constexpr uint32_t kPresentImageId = 0, kPresentLinearSamplerId = 1, kPresentNearestSamplerId = 2;
+// the overlay's textures (the settings UI and the code mods' HUD pictures) carry a mip chain: a mod picture
+// can be much larger than the HUD unit it is drawn in (the minimap's smoothed island picture in a 190-unit panel), and
+// minifying it without mips aliases into a staircase
+constexpr uint32_t kOverlayMippedSamplerId = 3;
 constexpr uint32_t kGamepadImageId = 64;
 // a free image descriptor slot; fatal() naming the count when the 8192 slots are used up
 uint32_t image_descriptor_alloc();

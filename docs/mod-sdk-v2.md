@@ -693,11 +693,11 @@ player's installed 2D pack, in the language the game uses, while the game runs:
 - `wwhd_hud_texture(WWHD_HUD_GAME, "<Layout>/<texture>")` loads a texture of one of the game's layout
   archives as an owned HUD image (for example `"Map_00/MapShip_00^t"`). Add `#<material>`
   (`"BtnMapBalloon_00/r2c_b^t#P_DummyMapBig_00"`) to colour it with that material's black and white
-  colours, the way the game draws it. End the name with `@2`, `@3` or `@4`
-  (`"BtnMapBalloon_00/r2c_b^t#P_DummyMapBig_00@3"`) to get the picture enlarged that many times with
-  Lanczos-3 resampling (premultiplied alpha) and sharpened (an alpha-weighted unsharp mask on the colour,
-  a steeper alpha ramp at outlines), crisper than the HUD's own scaling when small soft art is drawn
-  large. Images count towards the usual per-mod limits; release them as usual.
+  colours, the way the game draws it. A trailing `@2`, `@3` or `@4` asks for the smoothed picture: a NoHalo
+  upscale to at least 500 px on the long side and GIMP's median blur (circle radius 6, percentile 50),
+  then a reduction to the size the HUD draws it at; the digit only selects the smoothed picture
+  ([pixel-art-upscaling.md](pixel-art-upscaling.md)). Images count towards the usual per-mod limits;
+  release them as usual.
 - `wwhd_game_pane_get("layout-pane:<Layout>/<pane>", &pane)` reads a pane of such a layout. It gives
   the centre and size in the layout's root coordinates, with +y up and the parents' translation and
   scale applied. It also gives the pane's own rotation and alpha, whether it and its parents are

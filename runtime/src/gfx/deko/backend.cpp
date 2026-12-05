@@ -1304,17 +1304,25 @@ void begin_commands() {
     dkCmdBufBindSamplerDescriptorSet(R.cmd, sampler_descriptors(), kSamplerDescriptors);
     static bool samplersWritten = false;
     if (!samplersWritten) {
-        // the renderer's samplers (dk_surfaces.h): 0 linear, clamped (the settings overlay's textures);
-        // 1 linear and 2 nearest, clamped (kPresentLinearSamplerId, kPresentNearestSamplerId: the present pass)
-        DkSamplerDescriptor d[3];
-        for (int i = 0; i < 3; i++) {
+        // the renderer's samplers (dk_surfaces.h): 0 linear, clamped; 1 linear and 2 nearest, clamped
+        // (kPresentLinearSamplerId, kPresentNearestSamplerId: the present pass); 3 linear with a linear mip
+        // filter, clamped (kOverlayMippedSamplerId: the overlay's mipmapped textures)
+        DkSamplerDescriptor d[4];
+        for (int i = 0; i < 4; i++) {
             DkSampler s;
             dkSamplerDefaults(&s);
             s.minFilter = s.magFilter = i == 2 ? DkFilter_Nearest : DkFilter_Linear;
+            s.mipFilter = i == int(kOverlayMippedSamplerId) ? DkMipFilter_Linear : DkMipFilter_None;
+            // The HUD's pictures are pre-scaled to the size they are drawn at (the mods' smoothed minimap pictures,
+            // game_layouts_fork.cpp), so this sampler mostly runs at LOD 0; the negative bias keeps the last, small
+            // reductions (the compact panel from the expanded picture's texture) from picking a lower, softer mip.
+            s.lodBias = i == int(kOverlayMippedSamplerId) ? -0.5f : 0.0f;
+            s.maxAnisotropy = i == int(kOverlayMippedSamplerId) ? 16.0f : 1.0f;
             s.wrapMode[0] = s.wrapMode[1] = s.wrapMode[2] = DkWrapMode_ClampToEdge;
             dkSamplerDescriptorInitialize(&d[i], &s);
         }
-        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2, "sampler slots");
+        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2 && kOverlayMippedSamplerId == 3,
+                      "sampler slots");
         dkCmdBufPushData(R.cmd, sampler_descriptors(), d, sizeof d);
         dkCmdBufBarrier(R.cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
         samplersWritten = true;

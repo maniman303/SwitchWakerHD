@@ -18,6 +18,7 @@ build recompiles the game from the player's own dump.
 | `runtime/third_party/fmt/` | [{fmt}](https://github.com/fmtlib/fmt) | MIT |
 | `runtime/third_party/xxhash/` | [xxHash](https://github.com/Cyan4973/xxHash) (Yann Collet) | BSD-2-Clause |
 | `runtime/third_party/metal-cpp/` | [metal-cpp](https://developer.apple.com/metal/cpp/) (Apple; macOS builds only) | Apache-2.0 |
+| `runtime/src/mods/nohalo_median.cpp` | Nohalo subdivision ported from [GEGL](https://gitlab.gnome.org/GNOME/gegl)'s nohalo sampler (N. Robidoux; LGPL-3.0-or-later); the median follows GEGL's `gegl:median-blur` | project's (MPL-2.0); the Nohalo part is LGPL-3.0-or-later |
 | `tools/wudextract/zarchive.cpp` | Written from the format of [ZArchive](https://github.com/Exzap/ZArchive) (Exzap); nothing of it is vendored | project's (MPL-2.0); format: MIT No Attribution |
 | `runtime/src/platform/saltynx_switch.cpp` | Written from the shared-memory block and IPC of [SaltyNX](https://github.com/masagrator/SaltyNX) and how [Status Monitor Overlay](https://github.com/masagrator/Status-Monitor-Overlay) reads it (masagrator), and the approach of [NFSMW-NX](https://github.com/StevensND/nfsmw-nx)'s `docs/console-overlays.md` (Stevens); nothing of them is vendored | project's (MPL-2.0); SaltyNX states no license, NFSMW-NX is GPL-3.0 (its template was not used) |
 | `tools/switch/forwarder/nx-hbloader-forwarder.patch` | Patch to nx-hbloader | same as nx-hbloader (ISC) |
@@ -41,6 +42,7 @@ The Switch build links lz4 1.9.3 from the devkitPro portlibs (the library is BSD
 
 ## Binaries
 
-Builds link only code under the licenses above (MPL-2.0, permissive licenses), no GPL code. A
-build contains the game's code recompiled from the player's dump and is for the player's own use
-only.
+Builds link only code under the licenses above: MPL-2.0, permissive licenses, and the LGPL-3.0-or-later
+Nohalo subdivision (`runtime/src/mods/nohalo_median.cpp`, from GEGL; the minimap's smoothed island
+pictures). The LGPL part stays under its own license; this project's files remain under the MPL-2.0. A build contains the game's code recompiled from the player's dump and is for the
+player's own use only.

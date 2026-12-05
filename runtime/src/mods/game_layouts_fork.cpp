@@ -1,13 +1,15 @@
 // SwitchWakerHD (this fork, issue #121): see game_layouts_fork.h.
 #include "game_layouts_fork.h"
 
+#include "../overlay/hud_scale.h"
+#include "nohalo_median.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <list>
 #include <map>
-#include <stdexcept>
 
 namespace game_layouts::fork {
 namespace {
@@ -24,113 +26,113 @@ std::string cstr(const Bytes& d, size_t o) {
 struct PackEntry { uint64_t offset = 0; uint32_t size = 0; };
 std::string g_index_path;                 // the pack g_index belongs to
 std::map<std::string, PackEntry> g_index;
-struct Picture { std::string spec; Image image; };
+struct Picture { std::string key; Image image; };
 std::list<Picture> g_pictures;            // most recently used first
 size_t g_picture_bytes = 0;
 constexpr size_t kMaxPictureBytes = 4u << 20;
 }  // namespace
 
-Image upscale(const Image& in, uint32_t factor) {
-    if (factor < 2 || factor > 4 || !in.width || !in.height) return in;
-    const uint32_t w = in.width * factor, h = in.height * factor;
-    if (w > 2048 || h > 2048) return in;
-    auto lanczos = [](double x) {
-        x = std::fabs(x);
-        if (x < 1e-9) return 1.0;
-        if (x >= 3) return 0.0;
-        const double px = 3.14159265358979323846 * x;
-        return 3 * std::sin(px) * std::sin(px / 3) / (px * px);
-    };
-    // the six Lanczos-3 taps depend only on an output texel's phase (i % factor): computed once per phase and
-    // normalised, instead of two sin() per tap and texel
-    struct Taps { int first; float wgt[6]; };
-    Taps taps[4];
-    for (uint32_t ph = 0; ph < factor; ph++) {
-        const double off = (ph + 0.5) / factor - 0.5;  // the centre's offset from the source texel i / factor
-        const int base = int(std::floor(off)) - 2;
-        double wgt[6], sum = 0;
-        for (int j = 0; j < 6; j++) sum += wgt[j] = lanczos(off - (base + j));
-        taps[ph].first = base;
-        for (int j = 0; j < 6; j++) taps[ph].wgt[j] = float(wgt[j] / sum);
-    }
-    // premultiplied, linear floats; edges clamped
-    std::vector<float> src(size_t(in.width) * in.height * 4);
+namespace {
+double lanczos3(double x) {
+    x = std::fabs(x);
+    if (x < 1e-9) return 1.0;
+    if (x >= 3.0) return 0.0;
+    const double px = 3.14159265358979323846 * x;
+    return 3.0 * std::sin(px) * std::sin(px / 3.0) / (px * px);
+}
+
+// A high-quality downscale to `target` pixels on the long side (premultiplied Lanczos-3, the support widened by the
+// ratio so the filter actually low-passes). The GPU's trilinear mip selection is what made the 500 px picture soft
+// when the HUD draws it at ~190-450 px: at a 2.6x reduction it samples the 125/250 px mips, below the display size.
+Image lanczos_downscale(const Image& in, uint32_t target) {
+    const uint32_t w = in.width, h = in.height, longest = std::max(w, h);
+    if (!w || !h || target < 2 || target >= longest) return in;
+    const double ratio = double(longest) / double(target);  // > 1
+    const uint32_t dw = std::max(1u, uint32_t(std::lround(w / ratio)));
+    const uint32_t dh = std::max(1u, uint32_t(std::lround(h / ratio)));
+    std::vector<float> src(size_t(w) * h * 4), wide(size_t(dw) * h * 4), out(size_t(dw) * dh * 4);
     for (size_t i = 0; i < src.size(); i += 4) {
         const float a = in.rgba[i + 3] / 255.0f;
-        for (int c = 0; c < 3; c++) src[i + c] = in.rgba[i + c] / 255.0f * a;
-        src[i + 3] = a;
+        src[i] = in.rgba[i] / 255.0f * a, src[i + 1] = in.rgba[i + 1] / 255.0f * a;
+        src[i + 2] = in.rgba[i + 2] / 255.0f * a, src[i + 3] = a;
     }
-    auto pass = [&](const std::vector<float>& from, uint32_t fw, uint32_t fh, bool horizontal) {
-        const uint32_t tw = horizontal ? fw * factor : fw, th = horizontal ? fh : fh * factor;
-        const int n = int(horizontal ? fw : fh);
-        std::vector<float> to(size_t(tw) * th * 4, 0.0f);
-        const uint32_t outer = horizontal ? th : tw, inner = horizontal ? tw : th;
-        for (uint32_t i = 0; i < inner; i++) {
-            const Taps& t = taps[i % factor];
-            const int first = int(i / factor) + t.first;
-            size_t at[6];
-            for (int j = 0; j < 6; j++) {
-                const size_t kk = size_t(std::clamp(first + j, 0, n - 1));
-                at[j] = horizontal ? kk * 4 : kk * fw * 4;
+    const double support = 3.0 * ratio;
+    // one axis (horizontal when horiz): n -> m
+    auto axis = [&](const float* from, uint32_t n, uint32_t m, uint32_t lines, float* to, bool horiz) {
+        const double step = double(n) / double(m);
+        for (uint32_t line = 0; line < lines; line++)
+            for (uint32_t i = 0; i < m; i++) {
+                const double centre = (i + 0.5) * step - 0.5;
+                const int first = int(std::ceil(centre - support)), last = int(std::floor(centre + support));
+                double sum = 0.0, acc[4] = {0, 0, 0, 0};
+                for (int k = first; k <= last; k++) {
+                    const double weight = lanczos3((k - centre) / ratio);
+                    if (weight == 0.0) continue;
+                    const uint32_t kk = uint32_t(std::clamp(k, 0, int(n) - 1));
+                    const float* p = horiz ? &from[(size_t(line) * n + kk) * 4] : &from[(size_t(kk) * lines + line) * 4];
+                    for (int c = 0; c < 4; c++) acc[c] += weight * p[c];
+                    sum += weight;
+                }
+                float* q = horiz ? &to[(size_t(line) * m + i) * 4] : &to[(size_t(i) * lines + line) * 4];
+                if (sum == 0.0) {
+                    for (int c = 0; c < 4; c++) q[c] = 0.0f;
+                } else {
+                    for (int c = 0; c < 4; c++) q[c] = float(acc[c] / sum);
+                }
             }
-            for (uint32_t o = 0; o < outer; o++) {
-                const size_t line = horizontal ? size_t(o) * fw * 4 : size_t(o) * 4;
-                float acc[4] = {0, 0, 0, 0};
-                for (int j = 0; j < 6; j++)
-                    for (int c = 0; c < 4; c++) acc[c] += t.wgt[j] * from[line + at[j] + c];
-                const size_t out = horizontal ? (size_t(o) * tw + i) * 4 : (size_t(i) * tw + o) * 4;
-                for (int c = 0; c < 4; c++) to[out + c] = acc[c];
-            }
-        }
-        return to;
     };
-    const std::vector<float> wide = pass(src, in.width, in.height, true);
-    const std::vector<float> full = pass(wide, w, in.height, false);
-    // straight colour again, then sharpened as an enlargement needs: an unsharp mask on the colour (blur:
-    // two box passes of the factor's radius, amount 1.2) and a steeper alpha ramp (x1.8 about one half) for
-    // crisp outlines, as the soft source edges would otherwise stay blurred at the larger size
-    std::vector<float> rgb(size_t(w) * h * 3), alpha(size_t(w) * h);
-    for (size_t p = 0; p < alpha.size(); p++) {
-        const float a = std::clamp(full[p * 4 + 3], 0.0f, 1.0f);
-        alpha[p] = a;
-        for (int c = 0; c < 3; c++) rgb[p * 3 + c] = a > 1e-4f ? std::clamp(full[p * 4 + c] / a, 0.0f, 1.0f) : 0.0f;
+    axis(src.data(), w, dw, h, wide.data(), true);
+    axis(wide.data(), h, dh, dw, out.data(), false);
+    Image result;
+    result.width = dw, result.height = dh, result.srgb = in.srgb;
+    result.rgba.resize(size_t(dw) * dh * 4);
+    for (size_t i = 0; i < out.size(); i += 4) {
+        const float a = std::clamp(out[i + 3], 0.0f, 1.0f);
+        for (int c = 0; c < 3; c++)
+            result.rgba[i + c] = uint8_t(std::lround(std::clamp(a > 1e-4f ? out[i + c] / a : 0.0f, 0.0f, 1.0f) * 255.0f));
+        result.rgba[i + 3] = uint8_t(std::lround(a * 255.0f));
     }
-    // the blur is alpha-weighted (premultiplied colour and alpha blurred, then divided), so invisible
-    // texels never pull the colour at an outline
-    std::vector<float> blur(size_t(w) * h * 4), tmp(blur.size());
-    for (size_t p = 0; p < alpha.size(); p++) {
-        for (int c = 0; c < 3; c++) blur[p * 4 + c] = rgb[p * 3 + c] * alpha[p];
-        blur[p * 4 + 3] = alpha[p];
-    }
-    const int r = int(factor);
-    const float inv = 1.0f / float(2 * r + 1);
-    // a box of 2r+1 texels with clamped edges, as a running sum along one line (stride: texels between neighbours)
-    auto box = [&](const float* from, float* to, int count, size_t stride) {
-        for (int c = 0; c < 4; c++) {
-            float sum = 0;
-            for (int k = -r; k <= r; k++) sum += from[size_t(std::clamp(k, 0, count - 1)) * stride * 4 + c];
-            for (int x = 0; x < count; x++) {
-                to[size_t(x) * stride * 4 + c] = sum * inv;
-                sum += from[size_t(std::min(x + r + 1, count - 1)) * stride * 4 + c] -
-                       from[size_t(std::max(x - r, 0)) * stride * 4 + c];
+    // the premultiplied filter loses the colour under fully transparent texels (it becomes 0); bleed the visible
+    // colour back in, or a straight-alpha bilinear edge would darken again (game_layouts.cpp bleeds before the upscale)
+    std::vector<uint8_t> prev = result.rgba;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t y = 0; y < dh; y++)
+            for (uint32_t x = 0; x < dw; x++) {
+                uint8_t* d = &result.rgba[(size_t(y) * dw + x) * 4];
+                if (d[3]) continue;
+                uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+                for (int j = -1; j <= 1; j++)
+                    for (int i = -1; i <= 1; i++) {
+                        if (!i && !j) continue;
+                        const int nx = std::clamp(int(x) + i, 0, int(dw) - 1);
+                        const int ny = std::clamp(int(y) + j, 0, int(dh) - 1);
+                        const uint8_t* s = &prev[(size_t(ny) * dw + nx) * 4];
+                        const uint32_t a = s[3];
+                        sr += s[0] * a, sg += s[1] * a, sb += s[2] * a, sa += a;
+                    }
+                if (sa) {
+                    d[0] = uint8_t((sr + sa / 2) / sa), d[1] = uint8_t((sg + sa / 2) / sa);
+                    d[2] = uint8_t((sb + sa / 2) / sa);
+                }
             }
-        }
-    };
-    for (int round = 0; round < 2; round++) {
-        for (uint32_t y = 0; y < h; y++) box(&blur[size_t(y) * w * 4], &tmp[size_t(y) * w * 4], int(w), 1);
-        for (uint32_t x = 0; x < w; x++) box(&tmp[size_t(x) * 4], &blur[size_t(x) * 4], int(h), w);
+        prev = result.rgba;
     }
-    Image out;
-    out.width = w, out.height = h, out.srgb = in.srgb;
-    out.rgba.resize(size_t(w) * h * 4);
-    for (size_t p = 0; p < alpha.size(); p++) {
-        for (int c = 0; c < 3; c++) {
-            const float b = blur[p * 4 + 3] > 1e-4f ? blur[p * 4 + c] / blur[p * 4 + 3] : rgb[p * 3 + c];
-            const float v = rgb[p * 3 + c] + 1.2f * (rgb[p * 3 + c] - b);
-            out.rgba[p * 4 + c] = uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
-        }
-        out.rgba[p * 4 + 3] = uint8_t(std::lround(std::clamp((alpha[p] - 0.5f) * 1.8f + 0.5f, 0.0f, 1.0f) * 255.0f));
-    }
+    return result;
+}
+}  // namespace
+
+Image upscale_smoothed(const Image& in) {
+    const uint32_t longest = std::max(in.width, in.height);
+    if (!longest || !in.rgba.size() || longest >= 500) return in;
+    // The HUD draws the expanded minimap panel at 300 of its 1280 HUD units, the compact one at 190. Match the picture
+    // to those physical pixels: the target (at least 500 when the window is unknown) is what NoHalo enlarges toward,
+    // then a real Lanczos filter reduces it to the panel's size. What is left for the GPU is a small reduction at
+    // most, not the 2.6x mip-skipping that made a 500 px picture soft in a 190 px panel.
+    const float tv = overlay::hud_scale::tv_pixels_wide.load(std::memory_order_relaxed);
+    const uint32_t panel = tv > 0 ? std::clamp(uint32_t(std::lround(300.0f * tv / 1280.0f)), 96u, 1000u) : 0u;
+    const uint32_t need = std::max(500u, panel);
+    Image out = nohalo_median(in, need);
+    if (panel && panel < out.width) out = lanczos_downscale(out, panel);
     return out;
 }
 
@@ -190,9 +192,9 @@ bool pack_member(const std::string& pack_path, const std::string& name, Bytes& o
     return true;
 }
 
-bool cached(const std::string& spec, Image& out) {
+bool cached(const std::string& key, Image& out) {
     for (auto p = g_pictures.begin(); p != g_pictures.end(); ++p)
-        if (p->spec == spec) {
+        if (p->key == key) {
             g_pictures.splice(g_pictures.begin(), g_pictures, p);
             out = p->image;
             return true;
@@ -200,9 +202,9 @@ bool cached(const std::string& spec, Image& out) {
     return false;
 }
 
-void remember(const std::string& spec, const Image& image) {
+void remember(const std::string& key, const Image& image) {
     if (image.rgba.size() > kMaxPictureBytes / 4) return;
-    g_pictures.push_front({spec, image});
+    g_pictures.push_front({key, image});
     g_picture_bytes += image.rgba.size();
     while (g_picture_bytes > kMaxPictureBytes) {
         g_picture_bytes -= g_pictures.back().image.rgba.size();

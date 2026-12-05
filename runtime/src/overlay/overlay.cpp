@@ -18,6 +18,7 @@
 #include "gfx/shader_prebuild.h"
 #include "../audio_out.h"
 #include "guest_hud.h"
+#include "hud_scale.h"
 #include "setup_test.h"
 #include "setup_flow.h"
 #include "mods_tab.h"
@@ -4474,6 +4475,9 @@ void set_android_screen_dpi(float dpi) { g_android_dpi = dpi; }
 void set_density(float d) { g_density = d > 0.5f ? d : 1.0f; }
 
 ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
+    // (hud_scale) the code mods' smoothed pictures are sized to the display even before any HUD frame has
+    // drawn; guesthud::frame() replaces this with the exact TV region when it runs
+    hud_scale::tv_pixels_wide.store(pw, std::memory_order_relaxed);
     static TestSwitch test = parse_test();
     static bool prefs_read = false;
     if (!prefs_read) {

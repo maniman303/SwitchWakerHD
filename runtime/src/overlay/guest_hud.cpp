@@ -1,6 +1,7 @@
 #include "guest_hud.h"
 #include "../file_select_quit.h"
 #include "../mods/guest_hud.h"
+#include "hud_scale.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <cstring>
@@ -81,6 +82,8 @@ bool image_texture(uint64_t id) {
 void set_regions(float tx,float ty,float tw,float th,bool tv_shown,float x,float y,float width,float height,bool visible) {
     file_select_quit::set_tv_region(tx,ty,tw,th,tv_shown);
     tv_x=x;tv_y=y;tv_width=width;tv_height=height;tv_visible=visible;
+    // the mods' smoothed pictures are downscaled to the size the HUD draws them at (hud_scale.h)
+    hud_scale::tv_pixels_wide.store(tv_shown?width:0,std::memory_order_relaxed);
     if(visible&&height>0&&active())store().note_pixels(0,height/720.f);
 }
 void backend_destroyed() {
@@ -93,6 +96,15 @@ void backend_destroyed() {
 }
 bool active() {return !textures.empty()||store().active();}
 void frame() {
+    // The size the mods' smoothed pictures are downscaled to (hud_scale.h): with no region set (the Switch's own
+    // backend) the TV HUD spans the drawable, which is what frame() draws it across below. Set even while inactive:
+    // a mod's first island picture is requested in the logic step before the first HUD frame that draws it.
+    {
+        const auto& io = ImGui::GetIO();
+        const float sx = io.DisplayFramebufferScale.x > 0 ? io.DisplayFramebufferScale.x : 1;
+        hud_scale::tv_pixels_wide.store(tv_visible ? (tv_width > 0 ? tv_width : io.DisplaySize.x * sx) : 0.0f,
+                                        std::memory_order_relaxed);
+    }
     // The port overlay may be open without any guest HUD. Avoid snapshots,
     // allocations and ImGui work then; active() also covers retiring textures.
     if(!active())return;

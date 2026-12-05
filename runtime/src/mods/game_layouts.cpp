@@ -13,7 +13,7 @@
 
 #include "item_icons.h"
 #include "lyt_build.h"
-#include "game_layouts_fork.h"  // (this fork, #121) the faster pack, enlargement and picture cache
+#include "game_layouts_fork.h"  // (this fork, #121) the faster pack index and picture cache
 #include "msbt_text.h"
 
 namespace game_layouts {
@@ -289,95 +289,6 @@ void apply_material(Image& image, const Material& m) {
     image.srgb = true;
 }
 
-Image upscale(const Image& in, uint32_t factor) {
-    if (factor < 2 || factor > 4 || !in.width || !in.height) return in;
-    const uint32_t w = in.width * factor, h = in.height * factor;
-    if (w > 2048 || h > 2048) return in;
-    auto lanczos = [](double x) {
-        x = std::fabs(x);
-        if (x < 1e-9) return 1.0;
-        if (x >= 3) return 0.0;
-        const double px = 3.14159265358979323846 * x;
-        return 3 * std::sin(px) * std::sin(px / 3) / (px * px);
-    };
-    // premultiplied, linear floats; edges clamped
-    std::vector<float> src(size_t(in.width) * in.height * 4);
-    for (size_t i = 0; i < src.size(); i += 4) {
-        const float a = in.rgba[i + 3] / 255.0f;
-        for (int c = 0; c < 3; c++) src[i + c] = in.rgba[i + c] / 255.0f * a;
-        src[i + 3] = a;
-    }
-    auto pass = [&](const std::vector<float>& from, uint32_t fw, uint32_t fh, bool horizontal) {
-        const uint32_t tw = horizontal ? fw * factor : fw, th = horizontal ? fh : fh * factor;
-        const uint32_t n = horizontal ? fw : fh;
-        std::vector<float> to(size_t(tw) * th * 4, 0.0f);
-        const uint32_t outer = horizontal ? th : tw, inner = horizontal ? tw : th;
-        for (uint32_t o = 0; o < outer; o++)
-            for (uint32_t i = 0; i < inner; i++) {
-                const double centre = (i + 0.5) / factor - 0.5;
-                const int first = int(std::floor(centre)) - 2;
-                double acc[4] = {0, 0, 0, 0}, sum = 0;
-                for (int k = first; k < first + 6; k++) {
-                    const double wgt = lanczos(centre - k);
-                    const uint32_t kk = uint32_t(std::clamp(k, 0, int(n) - 1));
-                    const size_t at = horizontal ? (size_t(o) * fw + kk) * 4 : (size_t(kk) * fw + o) * 4;
-                    for (int c = 0; c < 4; c++) acc[c] += wgt * from[at + c];
-                    sum += wgt;
-                }
-                const size_t out = horizontal ? (size_t(o) * tw + i) * 4 : (size_t(i) * tw + o) * 4;
-                for (int c = 0; c < 4; c++) to[out + c] = float(acc[c] / sum);
-            }
-        return to;
-    };
-    const std::vector<float> wide = pass(src, in.width, in.height, true);
-    const std::vector<float> full = pass(wide, w, in.height, false);
-    // straight colour again, then sharpened as an enlargement needs: an unsharp mask on the colour (blur:
-    // two box passes of the factor's radius, amount 1.2) and a steeper alpha ramp (x1.8 about one half) for
-    // crisp outlines, as the soft source edges would otherwise stay blurred at the larger size
-    std::vector<float> rgb(size_t(w) * h * 3), alpha(size_t(w) * h);
-    for (size_t p = 0; p < alpha.size(); p++) {
-        const float a = std::clamp(full[p * 4 + 3], 0.0f, 1.0f);
-        alpha[p] = a;
-        for (int c = 0; c < 3; c++) rgb[p * 3 + c] = a > 1e-4f ? std::clamp(full[p * 4 + c] / a, 0.0f, 1.0f) : 0.0f;
-    }
-    // the blur is alpha-weighted (premultiplied colour and alpha blurred, then divided), so invisible
-    // texels never pull the colour at an outline
-    std::vector<float> blur(size_t(w) * h * 4), tmp(blur.size());
-    for (size_t p = 0; p < alpha.size(); p++) {
-        for (int c = 0; c < 3; c++) blur[p * 4 + c] = rgb[p * 3 + c] * alpha[p];
-        blur[p * 4 + 3] = alpha[p];
-    }
-    const int r = int(factor);
-    for (int round = 0; round < 2; round++) {
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                for (int c = 0; c < 4; c++) {
-                    float sum = 0;
-                    for (int k = -r; k <= r; k++) sum += blur[(size_t(y) * w + uint32_t(std::clamp(int(x) + k, 0, int(w) - 1))) * 4 + c];
-                    tmp[(size_t(y) * w + x) * 4 + c] = sum / float(2 * r + 1);
-                }
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                for (int c = 0; c < 4; c++) {
-                    float sum = 0;
-                    for (int k = -r; k <= r; k++) sum += tmp[(size_t(std::clamp(int(y) + k, 0, int(h) - 1)) * w + x) * 4 + c];
-                    blur[(size_t(y) * w + x) * 4 + c] = sum / float(2 * r + 1);
-                }
-    }
-    Image out;
-    out.width = w, out.height = h, out.srgb = in.srgb;
-    out.rgba.resize(size_t(w) * h * 4);
-    for (size_t p = 0; p < alpha.size(); p++) {
-        for (int c = 0; c < 3; c++) {
-            const float b = blur[p * 4 + 3] > 1e-4f ? blur[p * 4 + c] / blur[p * 4 + 3] : rgb[p * 3 + c];
-            const float v = rgb[p * 3 + c] + 1.2f * (rgb[p * 3 + c] - b);
-            out.rgba[p * 4 + c] = uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
-        }
-        out.rgba[p * 4 + 3] = uint8_t(std::lround(std::clamp((alpha[p] - 0.5f) * 1.8f + 0.5f, 0.0f, 1.0f) * 255.0f));
-    }
-    return out;
-}
-
 bool split_spec(const std::string& spec, std::string& layout, std::string& item, std::string& material, uint32_t& factor) {
     factor = 1;
     std::string rest = spec;
@@ -468,6 +379,43 @@ void note_open(const std::string& guest_path, const std::string& host_path) {
     fork::clear();  // (this fork, #121)
 }
 
+// Straight alpha: the invisible texels' colour (the material's black, or the pack's) would darken the bilinear edge
+// and the overlay's mips. Bleed the visible colour into them (two 3x3 passes) so the silhouette has no dark rim.
+static void bleed_transparent(Image& image) {
+    const uint32_t w = image.width, h = image.height;
+    if (!w || !h) return;
+    bool any = false;
+    for (size_t i = 3; i < image.rgba.size(); i += 4)
+        if (!image.rgba[i]) {
+            any = true;
+            break;
+        }
+    if (!any) return;
+    std::vector<uint8_t> prev = image.rgba;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                uint8_t* d = &image.rgba[(size_t(y) * w + x) * 4];
+                if (d[3]) continue;
+                uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+                for (int j = -1; j <= 1; j++)
+                    for (int i = -1; i <= 1; i++) {
+                        if (!i && !j) continue;
+                        const int nx = std::clamp(int(x) + i, 0, int(w) - 1);
+                        const int ny = std::clamp(int(y) + j, 0, int(h) - 1);
+                        const uint8_t* s = &prev[(size_t(ny) * w + nx) * 4];
+                        const uint32_t a = s[3];
+                        sr += s[0] * a, sg += s[1] * a, sb += s[2] * a, sa += a;
+                    }
+                if (sa) {
+                    d[0] = uint8_t((sr + sa / 2) / sa), d[1] = uint8_t((sg + sa / 2) / sa);
+                    d[2] = uint8_t((sb + sa / 2) / sa);
+                }
+            }
+        prev = image.rgba;
+    }
+}
+
 bool texture(const std::string& spec, Image& out, std::string& error) {
     std::string layout, item, material;
     uint32_t factor = 1;
@@ -475,8 +423,12 @@ bool texture(const std::string& spec, Image& out, std::string& error) {
         error = "invalid layout texture name";
         return false;
     }
+    // (this fork, #121) The Cemu pack this minimap ports never resampled its pictures (docs/minimap-hd-cemu-mod.md).
+    // The mod's own "@2".."@4" asks for its smoothed picture: NoHalo + median (nohalo_median.h,
+    // docs/pixel-art-upscaling.md) to at least 500 px on the long side, then the display-sized reduction.
+    const std::string key = layout + "/" + item + (material.empty() ? "" : "#" + material) + (factor > 1 ? "@smooth" : "");
     std::lock_guard lock(g_mu);
-    if (fork::cached(spec, out)) return true;  // (this fork, #121) made before
+    if (fork::cached(key, out)) return true;  // (this fork, #121) made before
     Archive* a = archive(layout, error);
     if (!a) return false;
     const auto it = a->files.find("timg/" + item + ".bflim");
@@ -494,12 +446,13 @@ bool texture(const std::string& spec, Image& out, std::string& error) {
             }
             apply_material(out, m->second);
         }
-        out = fork::upscale(out, factor);  // (this fork, #121) the same picture, faster
     } catch (const std::exception& e) {
         error = e.what();
         return false;
     }
-    fork::remember(spec, out);  // (this fork, #121)
+    bleed_transparent(out);
+    if (factor > 1) out = fork::upscale_smoothed(out);
+    fork::remember(key, out);  // (this fork, #121)
     return true;
 }
 

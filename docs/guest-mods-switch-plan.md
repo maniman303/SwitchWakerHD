@@ -160,25 +160,34 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   | lava (dungeon plan) | 85 | 188-204 | 71-74 | 33.2 |
 
   At most ~0.36 ms of a 33 ms main thread (~1%, about 0.3 fps where the main thread is the limit). The largest single
-  step after a state load was 110-285 ms in the HUD callback: the island map's enlargement (below, fixed); in the
+  step after a state load was 110-285 ms in the HUD callback: the island map's old 3x enlargement (replaced below); in the
   recordings themselves no step went over 1 ms.
 - **Stutters (the owner's report: "a stutter until it's drawn", and when the game starts).** Timed on the console
   (`[layouts-timing]`, a throwaway patch in game_layouts.cpp), all on the game's main thread in the port's layout-art
   loader, none in the mod: the first use read the whole 12 MB 2D pack through an `istreambuf_iterator` and copied every
   member (2313 ms, at the file select, for the port's own file-select quit button art); each island map's 3x Lanczos
   enlargement took 236-238 ms, again every time the mod showed the map (it releases the picture when hidden). Fixed in
-  `game_layouts.cpp` (marked fork changes): only the pack's index is read (then each member from the file), the six
-  Lanczos taps are computed once per phase and the sharpening blur is a running sum (the same picture within one level
-  of rounding: 193 of 6.5 million bytes differ, by 1), and the finished pictures are kept (up to 4 MiB). On the console:
-  pack index 1.3 ms, the file-select art ~65 ms in all, an island map 35.9 ms the first time (one 94 ms frame) and
-  0.2 ms after; textures from the real EU pack are byte-identical to before except the enlarged ones.
+  `game_layouts.cpp` (marked fork changes): only the pack's index is read (then each member from the file) and the
+  finished pictures are kept (up to 4 MiB). On the console: pack index 1.3 ms, the file-select art ~65 ms in all.
 - **Picture quality (the owner's report: "so low res").** Every island picture in the 2D pack is 100 x 100
   (`rXX_b`, the GamePad's `rXX_Full`, the treasure charts' `rXX_col_N`); dungeon plans are larger (up to 780 x 780).
-  Compared on the console at Windfall: a smaller panel (150, 130) hid the steps but was too small for the owner; the
-  mod's "Smooth island maps" (the port's 3x Lanczos with sharpening and a steeper alpha ramp) is what made the outline
-  stair-stepped. The overlay draws mod pictures with a linear, clamped sampler (deko3d sampler 0), so with the option
-  off the art keeps the game's soft outline: `guest_mods.py` writes `smooth: false` into hd-minimap's `options.json`
-  (`SWITCH_DEFAULTS`; `--mod-option` still wins), sizes as the manifest (190 / 300).
+  The Cemu pack this minimap ports does not resample these pictures at all: it moves the native map slot (206 x 206
+  layout units of a 1280 x 720 HUD) into the TV HUD and the game draws its own texels, so its island map is a soft
+  100 x 100 picture magnified by the HUD's plain sampler (see [minimap-hd-cemu-mod.md](minimap-hd-cemu-mod.md)). The
+  port's "Smooth island maps" option (3x Lanczos with sharpening and a steeper alpha ramp) was an addition of the
+  code-mod port, not of the pack, and its synthetic detail is what looked "sharp but blobby". The smoothed picture is
+  now the owner's GIMP recipe (**NoHalo upscale + median blur**, `runtime/src/mods/nohalo_median.cpp`,
+  [pixel-art-upscaling.md](pixel-art-upscaling.md)): NoHalo (Nohalo level 1, ported from GEGL/Robidoux, LGPL-3.0)
+  enlarges to at least 500 px on the long side, then a median filter (circle radius 6, percentile 50, alpha 50,
+  GEGL's semantics) rounds the staircase without inventing edges; the port then **downscales it to the panel's
+  physical size** with a Lanczos-3 filter (300/1280 of the TV picture's width, `overlay::hud_scale`; 300 px at a
+  1280-wide window, 450 at 1920) - the overlay's trilinear mips were sampling the 500 px picture at 125/250 px in a
+  ~190 px panel, which is the softness the owner saw. The layout art's transparent texels are bled with the visible
+  colour first, and the overlay's mip sampler uses a -0.5 LOD bias for the compact panel's remaining reduction. A
+  picture already 500 px or longer on its long side is left exactly as it is. `guest_mods.py` writes `smooth: true`
+  (`SWITCH_DEFAULTS`; `--mod-option` still wins), so the minimap uses it by default; the mod releases the picture when
+  hidden, the port's picture cache keeps it (up to 4 MiB). A sharper island map still needs new art: these filters
+  remove the pixel staircase but cannot invent detail the 100 x 100 source does not have.
 - **Always built in, a switch in the game (the owner's choice).** The installers offer only the HD minimap (the
   GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in switched off
   (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled` is `0`); there is no installer box

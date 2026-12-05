@@ -884,7 +884,8 @@ add_test(NAME item_icons COMMAND item_icons_test)
 # Link pose icons on the touch buttons (runtime/src/mods/link_poses.cpp, controls plan P8): the pose table,
 # the rasteriser and the outline; with WWHD_GAME_DIR set it also renders every pose from the player's files
 add_executable(link_poses_test runtime/tools/link_poses_test.cpp runtime/src/mods/link_poses.cpp runtime/src/mods/game_layouts.cpp runtime/src/mods/game_layouts_fork.cpp
-               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp)
+               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp
+               runtime/src/mods/nohalo_median.cpp)
 target_include_directories(link_poses_test PRIVATE runtime/include runtime/src runtime/src/mods)
 target_compile_options(link_poses_test PRIVATE -UNDEBUG)
 target_link_libraries(link_poses_test PRIVATE ZLIB::ZLIB)
@@ -892,7 +893,8 @@ add_test(NAME link_poses COMMAND link_poses_test)
 # Link's colour masks (runtime/src/mods/link_masks.h): classification, endpoint labels, tint and the cache format on
 # synthetic textures made in the test; with WWHD_GAME_DIR set it also makes the masks of the player's own Link
 add_executable(link_masks_test runtime/tools/link_masks_test.cpp runtime/src/mods/link_masks.cpp runtime/src/mods/game_layouts.cpp
-               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp)
+               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp
+               runtime/src/mods/nohalo_median.cpp)
 target_include_directories(link_masks_test PRIVATE runtime/include runtime/src runtime/src/mods)
 target_compile_options(link_masks_test PRIVATE -UNDEBUG)
 target_link_libraries(link_masks_test PRIVATE ZLIB::ZLIB)
@@ -901,7 +903,8 @@ add_test(NAME link_masks COMMAND link_masks_test)
 # save file's look (load, change, save, new game, preview), the colour page's input, the irises' endpoint labels
 add_executable(link_appearance_test runtime/tools/link_appearance_test.cpp runtime/src/mods/link_appearance.cpp
                runtime/src/mods/link_appearance_store.cpp runtime/src/mods/link_masks.cpp runtime/src/mods/game_layouts.cpp
-               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp)
+               runtime/src/mods/item_icons.cpp runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp
+               runtime/src/mods/nohalo_median.cpp)
 target_include_directories(link_appearance_test PRIVATE runtime/include runtime/src runtime/src/mods)
 target_compile_options(link_appearance_test PRIVATE -UNDEBUG)
 target_link_libraries(link_appearance_test PRIVATE ZLIB::ZLIB)
@@ -947,7 +950,8 @@ add_test(NAME item_icons_live COMMAND item_icons_live_test)
 # the game's layout art for guest mods (runtime/src/mods/game_layouts.cpp): textures and panes read back
 # from archives written by lyt_build
 add_executable(game_layouts_test runtime/tools/game_layouts_test.cpp runtime/src/mods/game_layouts.cpp runtime/src/mods/game_layouts_fork.cpp runtime/src/mods/item_icons.cpp
-               runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp)
+               runtime/src/mods/lyt_build.cpp runtime/src/mods/guest_png.cpp runtime/src/mods/mod_archive.cpp
+               runtime/src/mods/nohalo_median.cpp)
 target_include_directories(game_layouts_test PRIVATE runtime/include runtime/src runtime/src/mods)
 target_compile_options(game_layouts_test PRIVATE -UNDEBUG)
 target_link_libraries(game_layouts_test PRIVATE ZLIB::ZLIB)
