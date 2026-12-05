@@ -18,6 +18,19 @@ Everything the port needs lives in this repository:
 If a change seems to need a line in `decomp/`, stop and find the port-side place instead; if there is
 none, say so instead of touching the submodule.
 
+## `mods/ZeldaWWHDMods/` (vendored hd-minimap)
+
+The **HD minimap** code mod's repository, [ZeldaWWHDRecomp/ZeldaWWHDMods](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDMods),
+is a **git submodule** pinned to one commit (currently `eb7d727`, hd-minimap 0.2.7). `--guest-mod hd-minimap`
+(`tools/switch/make_sd.py`, `tools/switch/guest_mods.py`, the installers) builds it in **from `mods/ZeldaWWHDMods/hd-minimap`**,
+compiling its `src/mod.c` to `mod.elf` with a PowerPC clang + lld (`WWHD_PPC_CLANG`/`WWHD_PPC_LLD`, or the pinned
+toolchain's zig) instead of downloading its release zip. **The mod is always built for the same game region as the
+game**: `make_sd.py` passes `guest_mods.py --build <USA|EU>` = the recompiler's `game_builds.identify` region, and
+verifies it (`guest_mods.py --build` defaults to USA, so a standalone `guest_mods.py hd-minimap` needs `--build`).
+**Never edit anything in `mods/ZeldaWWHDMods/`** — changes
+go to its own repository and are picked up by moving the submodule to another commit, reviewed as exactly that.
+A fresh checkout needs `git submodule update --init --recursive` (build pipelines check it out).
+
 ## Reaching the Switch: the debug server
 
 The console runs a TCP debug server (port 6543) when **Debug server (network)** is ticked in the settings

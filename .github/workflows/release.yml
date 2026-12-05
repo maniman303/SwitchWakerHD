@@ -102,6 +102,8 @@ jobs:
     steps:
       # tools/release/find_dry_run.py and the tag (tag runs only)
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
         if: startsWith(github.ref, 'refs/tags/v')
 
       - id: v
@@ -194,6 +196,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Fetch pinned optional shader template
         env:
@@ -371,6 +375,8 @@ jobs:
       TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Fetch pinned optional shader template
         env:
@@ -617,6 +623,8 @@ jobs:
       PY_PIN: ${{ matrix.python }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Fetch pinned optional shader template
         env:
@@ -922,6 +930,8 @@ jobs:
       APK: dist/WindWakerHD-${{ needs.version.outputs.version }}-android-${{ matrix.name }}.apk
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - name: Fetch pinned optional shader template
         env:
@@ -1077,6 +1087,8 @@ jobs:
         abi: [arm64-v8a, x86_64]
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
       - uses: ./.github/actions/apt-timeouts  # apt timeouts and retries
       - timeout-minutes: 15  # a stalled mirror fails fast instead of hanging until GitHub's 6 h limit
         run: |
@@ -1096,6 +1108,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -1143,6 +1157,8 @@ jobs:
       CERT_SHA256: 7ff6d35e4e45115ee49365ef5b40c0eb83eaf76cc11ce967f2645c504f58b213
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/download-artifact@v5
         with:
@@ -1214,6 +1230,8 @@ jobs:
       VT_API_KEY: ${{ secrets.VT_API_KEY }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/download-artifact@v5
         with:
@@ -1255,6 +1273,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/download-artifact@v5
         with:
@@ -1313,6 +1333,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/download-artifact@v5
         with:

@@ -133,7 +133,7 @@ D (installer build; a Windows run by the user).
 
 ## The HD minimap (issue #121, 2026-11-08)
 
-`hd-minimap` 0.2.5 from the catalogue (upstream's code-mod port of Chironeyes' Minimap HD Cemu pack, [GameBanana](https://gamebanana.com/mods/727687), MIT; credited in INSTALL.md and the mod's page in the Mods tab): no setup step,
+`hd-minimap` 0.2.5 (this copy: `mods/ZeldaWWHDMods/hd-minimap`, vendored as a git submodule instead of downloading its catalogue release; `src/mod.c` compiled to `mod.elf`, a PowerPC clang + lld or the pinned toolchain's zig) from upstream's code-mod port of Chironeyes' Minimap HD Cemu pack, [GameBanana](https://gamebanana.com/mods/727687), MIT; credited in INSTALL.md and the mod's page in the Mods tab): no setup step,
 no GameCube disc; it draws the HD game's own GamePad map art through the layout-art services (`WWHD_HUD_GAME`,
 `layout-pane:` / `layout-texture:`, game_layouts.cpp) and the map/HUD bridge (docs/mod-sdk-map-hud.md).
 
@@ -184,8 +184,8 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled` is `0`); there is no installer box
   for it (the owner, 2026-12-01): the game's menu turns it on. The Mods tab's row and page have a working switch
   (`guestbuiltin::set_enabled`); a switched-off mod is not loaded at the next start (its hook checks stay in the game
-  code: nothing runs). No `enabled` file is on (installs from before). If the mod's step fails (the catalogue
-  unreachable), the installer builds the game again without it. A release whose `make_sd.py` has no `--guest-mod-off`
+  code: nothing runs). No `enabled` file is on (installs from before). If the mod's step fails (the vendored
+  submodule not checked out, the PowerPC compiler missing), the installer builds the game again without it. A release whose `make_sd.py` has no `--guest-mod-off`
   gets none.
 - **The package inside the NRO (the owner's choice).** Copying only `wwhd.nro` is enough: `guest_mods.py` writes each
   mod's package files (the manifest, the image folders, the top-level licence/notice files: the HD minimap's images

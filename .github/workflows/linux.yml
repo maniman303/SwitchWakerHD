@@ -24,6 +24,8 @@ jobs:
       CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: ./.github/actions/apt-timeouts  # apt timeouts and retries
       - name: Install dependencies

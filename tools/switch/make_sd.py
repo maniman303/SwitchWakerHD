@@ -36,8 +36,9 @@ usage:
            --no-pgo                           a normal build, without the profile
            --jobs N                           parallel compiles (each needs ~1.5 GB of memory)
            --guest-mod PACKAGE                a code mod (Mod SDK v2) built into the NRO: its id in the mod catalogue
-                                              (downloaded, e.g. gc-minimap), its .zip or its folder; repeat for
-                                              more (tools/switch/guest_mods.py)
+                                              (downloaded, e.g. gc-minimap), its .zip or its folder, or a vendored
+                                              submodule mod (hd-minimap, built from mods/ZeldaWWHDMods, not
+                                              downloaded); repeat for more (tools/switch/guest_mods.py)
            --gc-game PATH                     your GameCube Wind Waker (.iso/.gcm/.rvz or extracted), for mods
                                               whose setup reads it (the GameCube sea minimap)
            --mod-option ID.KEY=VALUE          a mod's option (e.g. gc-minimap.size=260); repeat for more
@@ -142,6 +143,48 @@ def guest_mod_id(package):
     except (OSError, KeyError, ValueError):
         pass
     return package
+
+
+def verify_guest_mods_region(mods_dir, region, gen):
+    """the vendored code mods were built for the same game region as the recompiled game, and every hook they
+    ask for actually landed in this build's generated code; fail rather than ship an NRO whose mod then reports
+    'hook target ... is not a game function' (tools/switch/guest_mods.py, recomp.py)"""
+    try:
+        with open(os.path.join(mods_dir, "guest-mods.json")) as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        return  # no mods, or nothing to check
+    if info.get("build") != region:
+        fail("code mods were built for %s but the game is %s; rebuild --guest-mod for this game (guest_mods.py "
+             "--build %s)" % (info.get("build"), region, region))
+    hooks = os.path.join(mods_dir, "hooks.txt")
+    try:
+        with open(hooks) as f:
+            want = [int(l.split()[0], 16) for l in f if l.strip() and not l.strip().startswith("#")]
+    except (OSError, ValueError):
+        return
+    if not want:
+        return
+    try:
+        with open(os.path.join(gen, "table.c"), errors="replace") as f:
+            table = f.read()
+    except OSError:
+        return
+    # guestmod maps canonical hook addresses to this build's address; the generated game must carry a check there
+    sys.path.insert(0, os.path.join(ROOT, "tools", "recomp"))
+    from builds import by_name  # noqa: E402
+    built = by_name(region)
+    try:
+        funcs = open(os.path.join(gen, "funcs.h"), errors="replace").read().upper()
+    except OSError:
+        funcs = ""
+    hay = (table + funcs).upper()
+    for target in want:
+        mapped = built.code(target) if built is not None else target
+        forms = {"0x%08X" % target, "%08X" % target, "0x%08X" % mapped, "%08X" % mapped}
+        if not any(f.upper() in hay for f in forms):
+            fail("hook target %08X is not in this build's generated game code (%s); rebuild --guest-mod for this "
+                 "game region (guest_mods.py --build %s) and recompile build/gen" % (target, region, region))
 
 
 def release_template():
@@ -486,6 +529,8 @@ def main():
     shutil.rmtree(gen, ignore_errors=True)
     run([sys.executable, "-I", os.path.join(ROOT, "tools", "recomp", "recomp.py"), os.path.join(game, "code", "cking.rpx"), gen],
         env=renv)
+    if args.guest_mod:  # code mods match the game's region: same --build as guest_mods, checks landed in build/gen
+        verify_guest_mods_region(mods_dir, build.name, gen)
 
     step(4, "building the Switch homebrew (10-20 minutes the first time)")
     env = dict(os.environ)

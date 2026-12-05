@@ -124,7 +124,9 @@ Outputs: `version`, `semver`, `tag_state` (`absent` | `same-commit`).
 
 - `cmake/version.txt` is filled by `export-subst` with `git describe --tags`; archived before the tag exists, the
   zip says `v1.3.0+N-gabc` and every build from it carries the wrong version (checklist A2);
-- `tools/switch/package_release.sh` must run in a full checkout: it runs `git archive --prefix=SwitchWakerHD-<tag>/`,
+- `tools/switch/package_release.sh` must run in a full checkout with submodules (`git submodule update --init
+  --recursive`): it runs `git archive --prefix=SwitchWakerHD-<tag>/`, adds the vendored `mods/ZeldaWWHDMods`
+  submodule's contents (`git archive` omits submodules; `tools/switch/zip_merge.py`, hd-minimap is built in),
   passes `tools/release/guard.py` (no game code/files/caches/keys) and sets `TZ=Etc/GMT+12` so timestamps are in the
   past wherever it is unpacked.
 

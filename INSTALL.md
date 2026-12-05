@@ -243,7 +243,7 @@ build/sd/switch/wwhd/
 
 ### Optional: code mods (the minimaps)
 
-Two minimaps from the mod catalogue can be built into the game. The installers build in the HD minimap; the GameCube
+Two minimaps can be built into the game. The installers build in the HD minimap; the GameCube
 sea minimap is built only with `make_sd.py` by hand. Use one of them: they use the same corner of the screen.
 
 **The HD minimap** (`hd-minimap`, based on **Minimap HD by Chironeyes**, the Cemu mod on
@@ -258,6 +258,10 @@ python3 tools/switch/make_sd.py --game-dir /path/to/10143500 --guest-mod hd-mini
 ```
 
 (add `--guest-mod-off hd-minimap` to build it in switched off.)
+
+The minimap's source is vendored in this repository as a git submodule, `mods/ZeldaWWHDMods/hd-minimap`, and built in
+from there (compiled with a PowerPC clang + lld, or the pinned toolchain's zig); it is not downloaded. From a source
+checkout, check it out with `git submodule update --init --recursive`.
 
 - **On or off** in the game: hold **Minus** > **Mods** > **Built-in**, its switch at the top (*HD minimap*); it
   applies when you start the game again. Switched off it is not loaded at all.

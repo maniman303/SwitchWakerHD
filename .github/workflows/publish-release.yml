@@ -142,6 +142,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          submodules: recursive
           ref: ${{ github.sha }}
       - uses: actions/setup-dotnet@v6
         with:
@@ -192,6 +193,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          submodules: recursive
           ref: ${{ github.sha }}
       - uses: actions/setup-dotnet@v6
         with:
@@ -232,6 +234,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          submodules: recursive
           ref: ${{ github.sha }}
       - uses: actions/setup-dotnet@v6
         with:
@@ -285,6 +288,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          submodules: recursive
           ref: ${{ github.sha }}
           fetch-depth: 0   # git archive/describe of the tag need the history and the tags
 

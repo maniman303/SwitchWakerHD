@@ -7,6 +7,9 @@
 #   installer/build-mac.sh [version]      (needs the .NET 8 SDK; sips and iconutil come with macOS)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+# vendored hd-minimap source (mods/ZeldaWWHDMods, a git submodule): the installer builds the minimap in, no download
+if command -v git >/dev/null && [ -e "$repo/.git" ]; then git -C "$repo" submodule update --init --recursive -- mods/ZeldaWWHDMods || true; fi
 version=${1:-1.0.0}
 version=${version#v}
 out=$here/bin

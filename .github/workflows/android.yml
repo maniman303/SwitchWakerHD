@@ -29,6 +29,8 @@ jobs:
       SDK_BUILD_TOOLS: build-tools;35.0.0
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/setup-java@v5
         with:

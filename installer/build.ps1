@@ -5,6 +5,17 @@
 $ErrorActionPreference = 'Stop'
 $OutputDir  = Join-Path $PSScriptRoot "bin"
 
+# Vendored hd-minimap source (mods/ZeldaWWHDMods, a git submodule): the installer builds the minimap in from it,
+# no download. Ensure it is checked out; the app finds this repo (installer/bin -> repo root).
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$submodule = Join-Path $repoRoot 'mods\ZeldaWWHDMods'
+if ((Get-Command git -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath (Join-Path $repoRoot '.git'))) {
+    git -C $repoRoot submodule update --init --recursive -- mods/ZeldaWWHDMods
+}
+if (-not (Test-Path -LiteralPath (Join-Path $submodule 'hd-minimap\manifest.json') -PathType Leaf)) {
+    Write-Warning "hd-minimap source not found at $submodule\hd-minimap; the installer cannot build the minimap in (git submodule update --init --recursive)."
+}
+
 Write-Host ""
 Write-Host "  SwitchWakerHD - Installer builder (.NET Framework 4.8)" -ForegroundColor Cyan
 Write-Host ""

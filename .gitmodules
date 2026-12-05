@@ -1,3 +1,6 @@
 [submodule "decomp"]
 	path = decomp
 	url = https://github.com/ZeldaWWHDDecomp/wwhd.git
+[submodule "mods/ZeldaWWHDMods"]
+	path = mods/ZeldaWWHDMods
+	url = https://github.com/ZeldaWWHDRecomp/ZeldaWWHDMods.git

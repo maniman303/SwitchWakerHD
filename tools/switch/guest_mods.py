@@ -20,8 +20,11 @@ usage: guest_mods.py PACKAGE [PACKAGE ...] [--out build/guest-mods] [--data DIR]
        guest_mods.py --check PACKAGE [...] [--gc-game PATH]    only what would stop the build (make_sd.py runs it
                                                                first): the packages, the GameCube disc, its Python
 
-PACKAGE is a mod's .zip from the catalogue or its folder (manifest.json with kind "guest" and its mod.elf), or a
-catalogue id (e.g. gc-minimap): its .zip is downloaded from the mod catalogue (CATALOGUE) and its SHA-256 checked.
+PACKAGE is a mod's .zip from the catalogue or its folder (manifest.json with kind "guest" and its mod.elf), a
+catalogue id (e.g. gc-minimap): its .zip is downloaded from the mod catalogue (CATALOGUE) and its SHA-256 checked,
+or a bundled-submodule mod (BUNDLED_MODS, e.g. hd-minimap): its source folder in mods/ZeldaWWHDMods is built into a
+package here (its mod.elf compiled with a PowerPC clang + lld, WWHD_PPC_CLANG / WWHD_PPC_LLD or the pinned
+toolchain's zig), never downloaded.
 --gc-game is your GameCube Wind Waker (.iso, .gcm, .rvz or an extracted folder) for mods whose setup reads it.
 A Zstandard .rvz (Dolphin's default) needs Python 3.14 or newer for the mods' readers (standard-library
 compression.zstd): an older Python here looks for one (setup_python).
@@ -29,10 +32,12 @@ After this, the game code must be translated again with the hook list (make_sd.p
   WWHD_RECOMP_MOD_HOOKS_ONLY=build/guest-mods/hooks.txt python3 tools/recomp/recomp.py cking.rpx build/gen
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -60,6 +65,17 @@ GQR_WRITE = re.compile(r"c->gqr\[\d\]\s*=(?!=)")
 # the mod catalogue (upstream's, as the Mods tab's mods_tab.h kDefaultCatalogue)
 CATALOGUE = "https://raw.githubusercontent.com/ZeldaWWHDRecomp/ZeldaWWHDMods/main/index.json"
 CATALOGUE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+
+# mods vendored as a git submodule instead of downloading them from the catalogue: the repo
+# (mods/ZeldaWWHDMods, https://github.com/ZeldaWWHDRecomp/ZeldaWWHDMods) pinned at its hd-minimap release;
+# the mod's folder is built into a package here (its mod.elf compiled from source, ppc_toolchain), never fetched
+MODS_SUBMODULE = os.path.join(ROOT, "mods", "ZeldaWWHDMods")
+BUNDLED_MODS = {"hd-minimap": os.path.join(MODS_SUBMODULE, "hd-minimap")}
+# guest SDK headers (wwhd_guest.h, wwhd/*.h) a source package's mod.c is compiled against
+GUEST_INCLUDE = os.path.join(ROOT, "runtime", "guest", "include")
+# a package that carries no built ELF: the mod's source is compiled (as its repo's packager does)
+PP_CLANG_FLAGS = ["--target=powerpc-unknown-eabi", "-mcpu=750", "-mstackrealign", "-O2", "-ffreestanding",
+                  "-fno-builtin", "-nostdlib", "-fno-jump-tables", "-ffunction-sections", "-fdata-sections"]
 
 
 class Fail(Exception):
@@ -131,18 +147,182 @@ def from_catalogue(mod_id, cache):
 
 
 def resolve(packages, data):
-    """The packages as paths: a catalogue id (no such file or folder) becomes its downloaded .zip."""
+    """The packages as paths: a bundled-submodule mod (BUNDLED_MODS, no such file or folder) as it is in the
+    checkout, else a catalogue id (no such file or folder) becomes its downloaded .zip."""
     cache = os.path.join(os.path.abspath(data), "downloads")
     out = []
     for p in packages:
-        if not os.path.exists(p) and CATALOGUE_ID.fullmatch(p):
-            p = from_catalogue(p, cache)
+        if not os.path.exists(p):
+            if p in BUNDLED_MODS:
+                p = BUNDLED_MODS[p]
+                if not os.path.isdir(p):
+                    raise Fail("%s: the vendored mod is not checked out (git submodule update --init --recursive %s)"
+                               % (p, os.path.relpath(MODS_SUBMODULE, ROOT)))
+            elif CATALOGUE_ID.fullmatch(p):
+                p = from_catalogue(p, cache)
         out.append(p)
     return out
 
 
 def c_name(mod_id):
     return re.sub(r"[^a-z0-9_]", "_", mod_id)
+
+
+def _split_cmd(s):
+    """an env value as an argv list (shlex; on Windows backslashes are kept, quotes around a token stripped)"""
+    if os.name == "nt":
+        parts = shlex.split(s, posix=False)
+        return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in parts]
+    return shlex.split(s)
+
+
+def _probe_clang(clang):
+    """whether clang builds for PowerPC (a clang without the target refuses); 'int x;' to the null device"""
+    try:
+        p = subprocess.run(clang + PP_CLANG_FLAGS[:2] + ["-mstackrealign", "-x", "c", "-c", "-o", os.devnull, "-"],
+                           input=b"int x;", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0
+
+
+def find_pinned_zig():
+    """the pinned toolchain's zig (tools/toolchain/fetch.py; make_sd.py's build/toolchain, WWHD_TOOLCHAIN_DIR,
+    the installer's work folder; layout <dest>/<id>/zig/zig), or None"""
+    exe = "zig.exe" if os.name == "nt" else "zig"
+    roots = []
+    if os.environ.get("WWHD_TOOLCHAIN_DIR"):
+        roots.append(os.environ["WWHD_TOOLCHAIN_DIR"])
+    roots.append(os.path.join(ROOT, "build", "toolchain"))
+    for root in roots:
+        patterns = [os.path.join(root, exe), os.path.join(root, "zig", exe),
+                    os.path.join(root, "*", "zig", exe), os.path.join(root, "*", "*", "zig", exe)]
+        for pattern in patterns:
+            for hit in sorted(glob.glob(pattern)):
+                if os.path.isfile(hit):
+                    return hit
+    return None
+
+
+def ppc_toolchain():
+    """(clang argv, lld argv) building PowerPC EABI for a source package: a PowerPC-capable clang and lld
+    (WWHD_PPC_CLANG / WWHD_PPC_LLD, clang + ld.lld on PATH, else the pinned toolchain's zig: `zig clang`,
+    `zig ld.lld`; the pinned toolchain is fetched when there is none, tools/toolchain/fetch.py)"""
+    clangs = []
+    llds = []
+    if os.environ.get("WWHD_PPC_CLANG"):
+        clangs.append(_split_cmd(os.environ["WWHD_PPC_CLANG"]))
+    if os.environ.get("WWHD_PPC_LLD"):
+        llds.append(_split_cmd(os.environ["WWHD_PPC_LLD"]))
+    found = shutil.which("clang")
+    if found:
+        clangs.append([found])
+    found = shutil.which("ld.lld")
+    if found:
+        llds.append([found])
+    zig = find_pinned_zig()
+    if zig:
+        clangs.append([zig, "clang"])
+        llds.append([zig, "ld.lld"])
+    clang = next((c for c in clangs if _probe_clang(c)), None)
+    if clang is None or not llds:
+        zig = zig or _fetch_pinned_zig()
+        if zig:
+            clang = clang or [zig, "clang"]
+            if not llds:
+                llds.append([zig, "ld.lld"])
+    if clang is None:
+        raise Fail("a code mod's source needs a PowerPC clang + lld (set WWHD_PPC_CLANG / WWHD_PPC_LLD, install "
+                   "clang + lld, or let the pinned toolchain be fetched: tools/toolchain/fetch.py)")
+    if not llds:
+        raise Fail("a code mod's source needs a PowerPC clang + lld (ld.lld; set WWHD_PPC_LLD)")
+    return clang, llds[0]
+
+
+def _fetch_pinned_zig():
+    """fetch the pinned toolchain (it carries zig; make_sd.py does too) and return its zig, or None"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import build_switch  # noqa: E402
+        dkp = build_switch.pinned_toolchain(None)
+    except (Exception, SystemExit):  # noqa: BLE001  (offline, no pinned toolchain for this platform: the caller says)
+        return None
+    zig = os.path.join(os.path.dirname(dkp), "zig", "zig.exe" if os.name == "nt" else "zig")
+    return zig if os.path.isfile(zig) else None
+
+
+def materialize(src, work, ppc):
+    """unpack() a package, and for a source package (no built ELF) build its mod.elf (ppc_toolchain) in a copy
+    under work (the checkout is left untouched); a package that already carries its ELF is returned as it is"""
+    pkg = unpack(src, work)
+    man_path = os.path.join(pkg, "manifest.json")
+    with open(man_path, encoding="utf-8") as f:
+        man = json.load(f)
+    elf_name = man.get("guest", {}).get("elf", "mod.elf")
+    if os.path.isfile(os.path.join(pkg, elf_name)):
+        return pkg
+    # a source package: copy it, then build its ELF (as the mod repository's packager does)
+    dst = os.path.join(work, re.sub(r"[^A-Za-z0-9_.-]", "_", man.get("id", os.path.basename(pkg))) + "-src")
+    shutil.rmtree(dst, ignore_errors=True)
+    if os.path.abspath(dst) != os.path.abspath(pkg):
+        shutil.copytree(pkg, dst, symlinks=False)
+        pkg = dst
+    source = os.path.join(pkg, "src", "mod.c")
+    if not os.path.isfile(source):
+        source = os.path.join(pkg, "mod.c")
+    if not os.path.isfile(source):
+        raise Fail("%s: no built %s and no source (src/mod.c or mod.c)" % (man_path, elf_name))
+    clang, lld = ppc()
+    obj = os.path.join(pkg, os.path.splitext(os.path.basename(source))[0] + ".o")
+    out_elf = os.path.join(pkg, elf_name)
+    os.makedirs(os.path.dirname(out_elf) or pkg, exist_ok=True)
+    cmd = clang + PP_CLANG_FLAGS + ["-I", os.path.dirname(source), "-I", GUEST_INCLUDE, "-c", source, "-o", obj]
+    try:
+        subprocess.run(cmd, check=True)
+        subprocess.run(lld + ["-m", "elf32ppc", "-r", obj, "-o", out_elf], check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Fail("%s: building the mod's %s failed: %s" % (man.get("id", pkg), elf_name, e)) from e
+    finally:
+        try:
+            os.remove(obj)
+        except OSError:
+            pass
+    generate_art(pkg)  # the repo's packager adds generated artwork (e.g. hd-minimap's assets/floor-arrow.png)
+    return pkg
+
+
+def generate_art(pkg):
+    """the package's reviewed original-art generator (`art_generator`, else a `generate_art.py` at its top, as the
+    mod repository's packager runs it): stdlib-only `generate()` returning {name.png: bytes}; written under assets/
+    (no collision with shipped files; never into a package already carrying its built ELF)"""
+    gen = None
+    with open(os.path.join(pkg, "manifest.json"), encoding="utf-8") as f:
+        declared = json.load(f).get("art_generator")
+    for cand in (declared, "generate_art.py"):
+        if isinstance(cand, str) and cand == "generate_art.py" and os.path.isfile(os.path.join(pkg, cand)):
+            gen = os.path.join(pkg, cand)
+            break
+    if gen is None:
+        return
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("wwhd_reviewed_original_art", gen)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    art = module.generate()
+    if not isinstance(art, dict) or len(art) > 64:
+        raise Fail("%s: invalid original-art inventory" % gen)
+    assets = os.path.join(pkg, "assets")
+    os.makedirs(assets, exist_ok=True)
+    for name, data in art.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}\.png", name):
+            raise Fail("%s: unsafe original-art filename %r" % (gen, name))
+        if not isinstance(data, bytes) or not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 1 << 20:
+            raise Fail("%s: invalid or oversized original PNG %r" % (gen, name))
+        target = os.path.join(assets, name)
+        if os.path.exists(target):
+            raise Fail("%s: generated art collides with packaged path %s" % (gen, name))
+        with open(target, "wb") as f:
+            f.write(data)
 
 
 def unpack(src, work):
@@ -358,7 +538,7 @@ def build(args):
     base = guestmod.REGION_START
     mods, hooks = [], {}
     for src in args.package:
-        pkg = unpack(src, work)
+        pkg = materialize(src, work, ppc_toolchain)
         man, elf = build_guest_mod.package_elf(pkg)
         mid = man["id"]
         if any(m["id"] == mid for m in mods):
