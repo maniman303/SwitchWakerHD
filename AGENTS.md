@@ -29,6 +29,10 @@ game**: `make_sd.py` passes `guest_mods.py --build <USA|EU>` = the recompiler's 
 verifies it (`guest_mods.py --build` defaults to USA, so a standalone `guest_mods.py hd-minimap` needs `--build`).
 **Never edit anything in `mods/ZeldaWWHDMods/`** — changes
 go to its own repository and are picked up by moving the submodule to another commit, reviewed as exactly that.
+A change this port needs before the mod ships it is a **build override**: a patch under
+`tools/switch/guest-mod-overrides/<id>/`, applied by `guest_mods.py` to its build copy (never the checkout); see
+[tools/switch/guest-mod-overrides/README.md](tools/switch/guest-mod-overrides/README.md). Remove an override when
+the mod carries it.
 A fresh checkout needs `git submodule update --init --recursive` (build pipelines check it out).
 
 ## Reaching the Switch: the debug server

@@ -1,0 +1,54 @@
+diff --git a/manifest.json b/manifest.json
+index 48b1926..dd78b50 100644
+--- a/manifest.json
++++ b/manifest.json
+@@ -2,7 +2,7 @@
+   "format_version": 1,
+   "id": "hd-minimap",
+   "name": "HD minimap",
+-  "version": "0.2.7",
++  "version": "0.2.8",
+   "game_id": "wwhd",
+   "kind": "guest",
+   "guest": {
+@@ -49,6 +49,12 @@
+       "max": 600,
+       "step": 1
+     },
++    {
++      "id": "start_hidden",
++      "name": "Don't show on start",
++      "type": "bool",
++      "default": true
++    },
+     {
+       "id": "start_expanded",
+       "name": "Start expanded",
+diff --git a/src/mod.c b/src/mod.c
+index d06c8f2..d20c61f 100644
+--- a/src/mod.c
++++ b/src/mod.c
+@@ -83,7 +83,7 @@ enum { MODE_NONE, MODE_SEA, MODE_DUNGEON };
+ 
+ static struct {
+     float x, side_compact, side_expanded, bottom, opacity, faded, bg_opacity;
+-    int fade, background, wind, dungeons, debug, zoom_turns, turn_camera, parchment, smooth, native_build;
++    int fade, background, wind, dungeons, debug, zoom_turns, turn_camera, parchment, smooth, start_hidden, native_build;
+     u32 key_toggle, key_size, key_view, key_chart;
+ } opt;
+ 
+@@ -305,11 +305,14 @@ static void configure(void) {
+     }
+     opt.parchment = wwhd_config_bool("parchment", 0);
+     opt.smooth = wwhd_config_bool("smooth", 1);
++    opt.start_hidden = wwhd_config_bool("start_hidden", 1);
+     opt.key_toggle = key_option("key_toggle", "left");
+     opt.key_size = key_option("key_size", "right");
+     opt.key_view = key_option("key_view", "down");
+     opt.key_chart = key_option("key_chart", "l3");
+     ui.expanded = wwhd_config_bool("start_expanded", 0);
++    ui.hidden = opt.start_hidden;
++    foot_choice.hidden = dungeon_choice.hidden = ui.hidden;
+     foot_choice.expanded = dungeon_choice.expanded = ui.expanded;
+     panel_size = (hdm_tween){opt.side_compact, opt.side_compact, opt.side_compact, 0, 0};
+     panel_bottom = (hdm_tween){opt.bottom, opt.bottom, opt.bottom, 0, 0};

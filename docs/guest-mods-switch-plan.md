@@ -187,7 +187,10 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   picture already 500 px or longer on its long side is left exactly as it is. `guest_mods.py` writes `smooth: true`
   (`SWITCH_DEFAULTS`; `--mod-option` still wins), so the minimap uses it by default; the mod releases the picture when
   hidden, the port's picture cache keeps it (up to 4 MiB). A sharper island map still needs new art: these filters
-  remove the pixel staircase but cannot invent detail the 100 x 100 source does not have.
+  remove the pixel staircase but cannot invent detail the 100 x 100 source does not have. The port adds
+  **Don't show on start** (on by default) to the vendored mod as a build overlay
+  (`tools/switch/guest-mod-overrides/hd-minimap`, applied by `guest_mods.py` to its build copy; hd-minimap 0.2.8):
+  after a game load the minimap stays hidden until the player presses Show / hide (D-pad left on foot by default).
 - **Always built in, a switch in the game (the owner's choice).** The installers offer only the HD minimap (the
   GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in switched off
   (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled` is `0`); there is no installer box

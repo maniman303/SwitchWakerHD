@@ -71,6 +71,10 @@ CATALOGUE_ID = re.compile(r"[a-z0-9][a-z0-9_.-]*")
 # the mod's folder is built into a package here (its mod.elf compiled from source, ppc_toolchain), never fetched
 MODS_SUBMODULE = os.path.join(ROOT, "mods", "ZeldaWWHDMods")
 BUNDLED_MODS = {"hd-minimap": os.path.join(MODS_SUBMODULE, "hd-minimap")}
+# This port's own changes to a bundled mod (never edits to the submodule): per mod id, git patches applied to the
+# build copy under build/guest-mods/work (docs/guest-mods-switch-plan.md). Each patch's paths are relative to the
+# mod folder. Empty or absent: the mod is built as it is.
+GUEST_MOD_OVERRIDES = os.path.join(ROOT, "tools", "switch", "guest-mod-overrides")
 # guest SDK headers (wwhd_guest.h, wwhd/*.h) a source package's mod.c is compiled against
 GUEST_INCLUDE = os.path.join(ROOT, "runtime", "guest", "include")
 # a package that carries no built ELF: the mod's source is compiled (as its repo's packager does)
@@ -251,6 +255,37 @@ def _fetch_pinned_zig():
     return zig if os.path.isfile(zig) else None
 
 
+def apply_overrides(pkg, mod_id):
+    """This port's patches for a bundled mod, applied to its build copy (never the submodule checkout):
+    GUEST_MOD_OVERRIDES/<id>/*.patch, paths relative to the mod folder (git apply -p1)."""
+    if not mod_id or mod_id in (".", "..") or "/" in mod_id or "\\" in mod_id:
+        return
+    directory = os.path.join(GUEST_MOD_OVERRIDES, mod_id)
+    if not os.path.isdir(directory):
+        return
+    # The build copy lives under build/, i.e. inside this repository: git apply from a subdirectory would take the
+    # patch paths as relative to the repository root and skip them. Run it at the root with --directory=<the copy>.
+    try:
+        rel = os.path.relpath(pkg, ROOT)
+        inside = not rel.startswith(".." + os.sep) and rel != ".."
+    except ValueError:  # another drive on Windows
+        inside = False
+    for name in sorted(n for n in os.listdir(directory) if n.endswith(".patch")):
+        patch = os.path.abspath(os.path.join(directory, name))
+        cmd = ["git", "apply", "-p1", "--whitespace=nowarn"]
+        if inside:
+            cmd.append("--directory=" + rel.replace(os.sep, "/"))
+        cmd.append(patch)
+        try:
+            p = subprocess.run(cmd, cwd=ROOT if inside else pkg, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as e:
+            raise Fail("%s: the port's override %s needs git: %s" % (mod_id, name, e)) from e
+        if p.returncode:
+            raise Fail("%s: the port's override %s no longer applies (the pinned submodule changed?): %s"
+                       % (mod_id, name, p.stderr.decode(errors="replace").strip() or p.returncode))
+        print("  %s: applying the port's override %s" % (mod_id, name), flush=True)
+
+
 def materialize(src, work, ppc):
     """unpack() a package, and for a source package (no built ELF) build its mod.elf (ppc_toolchain) in a copy
     under work (the checkout is left untouched); a package that already carries its ELF is returned as it is"""
@@ -263,10 +298,15 @@ def materialize(src, work, ppc):
         return pkg
     # a source package: copy it, then build its ELF (as the mod repository's packager does)
     dst = os.path.join(work, re.sub(r"[^A-Za-z0-9_.-]", "_", man.get("id", os.path.basename(pkg))) + "-src")
+    bundled = os.path.abspath(src) == os.path.abspath(BUNDLED_MODS.get(man.get("id"), ""))
     shutil.rmtree(dst, ignore_errors=True)
     if os.path.abspath(dst) != os.path.abspath(pkg):
         shutil.copytree(pkg, dst, symlinks=False)
         pkg = dst
+    if bundled:
+        apply_overrides(pkg, man.get("id", ""))
+        with open(os.path.join(pkg, "manifest.json"), encoding="utf-8") as f:
+            man = json.load(f)
     source = os.path.join(pkg, "src", "mod.c")
     if not os.path.isfile(source):
         source = os.path.join(pkg, "mod.c")
