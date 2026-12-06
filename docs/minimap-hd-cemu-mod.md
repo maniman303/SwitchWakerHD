@@ -156,3 +156,12 @@ Pack contents: `_resourceBlob` holds `Main_00.bflyt`, `Shortcut_00.bflyt`, `TreM
 `MenuMap_00.bflyt`, the project textures and the `WindArrowID_00+r.bflim` /
 `MapItemIcon_02^l.bflim` placeholders. Layout picture sizes are from `BtnMapBalloon_00`'s `pan1` /
 `pic1` records (the port reads the same records in `runtime/src/mods/game_layouts.cpp`).
+
+See also [map-screen-island-art.md](map-screen-island-art.md): the pause-menu sea chart's island
+pictures, the 7000 / 1000 / 200 chart scales, the `_b` versus `_Full` variants, the 9 islands with a
+full-zoom relief drawing, and why the whole `7000 x 7000` chart cannot feed the "Smooth island maps"
+path (it is a layout of paper cells and 11 32 x 32 icons, not a 49-island texture).
+
+For the single-island cell itself, see [map-cell-image-sdk.md](map-cell-image-sdk.md): a generic
+`wwhd_hud_layout_image` service that composes the balloon's paper and island panes (and the full
+pane's cloth) into one extended-minimap-sized picture, plus how the minimap would use it.

@@ -1,5 +1,13 @@
 # Notes for agents
 
+## Submodules: never edit or change them without clear user approval
+
+**Never edit or change any submodule in this repository** (`decomp/`, `mods/ZeldaWWHDMods/`, or any other
+submodule) **without explicit, clear approval from the user.** A submodule is its own repository: a change
+there belongs in that repository and is picked up here as a pin bump, reviewed as exactly that; a port-side
+change is a build override under `tools/switch/guest-mod-overrides/`. When in doubt, stop and ask the user
+before touching a submodule.
+
 ## Never edit `decomp/`
 
 `decomp/` is a **git submodule** (the decompilation), pinned to one commit of its own repository. Nothing in
