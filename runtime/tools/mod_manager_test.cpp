@@ -95,6 +95,12 @@ void set_relaxed_pick(bool b) { relaxed_pick_on=b; }
 static float relaxed_pick_strength = 5.f;
 float relaxed_pick_effect() { return relaxed_pick_strength; }
 void set_relaxed_pick_effect(float v) { relaxed_pick_strength = v; }
+static bool parry_window_on = false;
+static float parry_window_lead = 0.5f;
+bool parry_window() { return parry_window_on; }
+void set_parry_window(bool b) { parry_window_on = b; }
+float parry_lead() { return parry_window_lead; }
+void set_parry_lead(float v) { if (v >= 0.f && v <= 1.f) parry_window_lead = v; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }
@@ -142,7 +148,7 @@ int main() {
     for(const auto& entry:entries()) env(entry.startup_env,nullptr);
     env("WWHD_MOD_CAMERA_SPEED",nullptr);env("WWHD_MOD_MOUSE_SENS",nullptr);
     env("WWHD_MOD_MOVE_FACTOR",nullptr);env("WWHD_MOD_MOVE_SWIM",nullptr);env("WWHD_MOD_MOVE_STAMINA",nullptr);
-    assert(entries().size()==29);  // with camera-directed-items (#203), quick-use (#196), leaf-rise, instant-text, no-text-pauses, game-progress, achievements, classic-wind-waker, fix-game-bugs, better-tree-cuts and relaxed-picking
+    assert(entries().size()==30);  // with camera-directed-items (#203), quick-use (#196), leaf-rise, instant-text, no-text-pauses, game-progress, achievements, classic-wind-waker, fix-game-bugs, better-tree-cuts, relaxed-picking and parry-window
     // Fix original game bugs (#336): on by default, saved like the others, the start-up switch wins
     assert(find("fix-game-bugs") && std::string(find("fix-game-bugs")->category)=="Game" && find("fix-game-bugs")->default_enabled);
     assert(mods::fix_game_bugs());
@@ -181,6 +187,24 @@ int main() {
     mods::set_relaxed_pick_effect(5.f);
     load_saved(); assert(mods::relaxed_pick_effect() == 5.f);
     preferences.erase("mod.relaxed-picking.effect");
+    // Earlier parry prompt: off by default, the lead saved round-trip and clamped
+    assert(find("parry-window") && std::string(find("parry-window")->category)=="Gameplay" &&
+           !find("parry-window")->default_enabled && !mods::parry_window());
+    assert(set_enabled("parry-window",true) && mods::parry_window() &&
+           preferences["mod.parry-window.enabled"]=="1");
+    mods::set_parry_window(false);
+    load_saved(); assert(mods::parry_window());
+    assert(set_enabled("parry-window",false) && !mods::parry_window() &&
+           preferences["mod.parry-window.enabled"]=="0");
+    preferences.erase("mod.parry-window.enabled");
+    env("WWHD_MOD_PARRY_LEAD", nullptr);
+    preferences["mod.parry-window.lead"] = "0.8";
+    mods::set_parry_lead(0.5f);
+    load_saved(); assert(mods::parry_lead() == 0.8f);
+    preferences["mod.parry-window.lead"] = "1.5";
+    mods::set_parry_lead(0.5f);
+    load_saved(); assert(mods::parry_lead() == 0.5f);
+    preferences.erase("mod.parry-window.lead");
     // Classic Wind Waker (Speedrun, #405; the real switch of mods/speedrun.cpp): off by default, saved, back after a
     // restart, the start-up switch wins
     assert(find("classic-wind-waker") && std::string(find("classic-wind-waker")->category)=="Speedrun");

@@ -120,6 +120,13 @@ void set_relaxed_pick(bool on);
 // 0..10 strength: 0 off, 5 the default hold and reach, 10 twice both
 float relaxed_pick_effect();
 void set_relaxed_pick_effect(float value);
+// Earlier parry prompt (parry_window.cpp): starts the enemy's parry opening (the flashing A prompt and
+// the A press that parries) up to a second sooner, keeping its original end; off or 0 = the original
+// timing. The value is the lead in seconds; the timeline enemies' animation rate is measured.
+bool parry_window();
+void set_parry_window(bool on);
+float parry_lead();
+void set_parry_lead(float seconds);
 // Radial screen blur (radial_blur.cpp, Switch/deko3d only): replaces the game's previous-frame blur with a
 // current-frame radial blur; the guest hook posts the rate, the deko3d HUD switch consumes it.
 bool radial_blur();

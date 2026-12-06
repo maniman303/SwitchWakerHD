@@ -1,0 +1,18 @@
+# Earlier parry prompt (runtime/src/mods/parry_window.cpp; Mods > Built-in, off by default).
+# See docs/parry-prompt-mod.md. "@ADDR" runs site_ADDR(c) just before the canonical instruction at
+# ADDR, so it can change what that instruction uses.
+#
+# Timeline enemies: the two player comparisons (lower bound only; the end stays). The lead is scaled by
+# the enemy's animation rate, measured from mBtNowFrame.
+@023EC448  # daPy_lk_c::setSpecialBattle: fcmpu (mBtStartFrame - 1.5), mBtNowFrame
+@023E545C  # daPy_lk_c::changeSpecialBattle: fcmpu mBtStartFrame, mBtNowFrame
+#
+# Boolean-window enemies: open their own window earlier; the frames are the 30 Hz counters they use.
+@021CC378  # daMo2_Execute (Moblin): after now=5 in the non-zero timer path
+@021CC3E0  # daMo2_Execute (Moblin): after now=100 in the zero timer path (the early range is opened here)
+@0210F014  # daCC_Execute (ChuChu): mAttackFrame > REG_F(8,7) lower-bound compare
+@0214F068  # daGM_Execute (Mothula), first window path: mAttackFrame > mAttackStartFrame compare
+@0214F0C4  # daGM_Execute (Mothula), second window path: the same compare
+@021DAC84  # daMt_Execute (Magtail): mAttackFrame >= mAttackStartFrame lower-bound compare
+@02139590  # daFganon spinattack: the mSwingHitFrame timer-set compare (r9 = mSwingHitFrame)
+@0213CDF4  # daFganon spinattack2: the same timer-set compare

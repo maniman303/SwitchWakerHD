@@ -277,6 +277,7 @@ cuts blur* (and the Switch's *Radial screen blur*) start on.
 | Quick doors | Doors open and close four times faster |
 | Fast scene changes | Quicker fades and transitions; gameplay keeps its normal speed |
 | Relaxed pick ups | Pressing A a moment after the *Pick Up* or *Open* prompt has gone still picks the object up, opens it or climbs into the boat instead of rolling; the prompt also stays up a moment longer |
+| Earlier parry prompt | The enemy's parry opening (the flashing A prompt) starts up to a second sooner, and A pressed then parries too; the opening still ends when it did |
 
 **Cheats:** all items; the Master Sword and Mirror Shield; 20 hearts, double magic and 5,000
 rupees; infinite health, magic, arrows and bombs. Save in game to keep what they give you. The

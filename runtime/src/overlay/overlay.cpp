@@ -2214,6 +2214,20 @@ void builtin_options(const std::string& id) {
                            "more forgiving; lower ones are closer to the original timing."));
         if (const char* override = std::getenv("WWHD_MOD_RELAXED_PICK_EFFECT"))
             note(menu_i18n::tr("WWHD_MOD_RELAXED_PICK_EFFECT=%s overrides the saved strength at startup."), override);
+    } else if (id == "parry-window") {
+        option_slider(menu_i18n::tr("Earlier by"), mods::parry_lead(), 0.f, 1.f, "%.1f s",
+                      mods::set_parry_lead,
+                      [](float value) {
+                          const float snap = std::round(value * 10.f) * 0.1f;
+                          mods::set_parry_lead(snap);
+                          hostui::set("mod.parry-window.lead", std::to_string(snap));
+                          mods::packages::remember_option("parry-window.lead", double(snap));
+                      });
+        help(menu_i18n::tr("How much sooner the parry prompt appears and A can parry, in seconds. 0.5 is the "
+                           "default; 0 is the original timing. The opening still ends when it did, and the enemy must "
+                           "still be in reach; bosses whose opening starts at a guard reaction (Ganondorf) keep theirs."));
+        if (const char* override = std::getenv("WWHD_MOD_PARRY_LEAD"))
+            note(menu_i18n::tr("WWHD_MOD_PARRY_LEAD=%s overrides the saved lead at startup."), override);
     } else if (id == "direct-camera") {
         option_slider(menu_i18n::tr("Camera speed"), mods::camera_speed(), .5f, 2.f, "%.2fx", mods::set_camera_speed,
             [](float speed) { game_settings::set_camera_speed(speed); });  // as the item menu's settings page (game_settings.h)

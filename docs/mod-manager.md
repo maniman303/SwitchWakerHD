@@ -167,6 +167,17 @@ off (the mod stays on), **5** is the default, **10** keeps it twice as long and 
 twice the reach. Off (the switch, or `WWHD_MOD_RELAXED_PICK=0` at start) restores the original timing
 exactly. The analysis behind it is in [prompt-action-mismatch.md](prompt-action-mismatch.md).
 
+### Earlier parry prompt
+
+**Earlier parry prompt** is off by default; switch it on in **Mods > Built-in**. While locked onto an
+enemy, the game shows the flashing A prompt for a parry opening for a short window. The mod starts that
+window up to a second sooner, and A pressed then performs the same parry; the window still ends when it
+did. Its **Earlier by** slider is the lead in seconds: **0.5** is the default, **0** restores the original
+timing, and **1.0** is the earliest. The game still requires the enemy in reach, and bosses whose opening
+starts at a guard reaction (Ganondorf) keep their original timing. Off (the switch, or
+`WWHD_MOD_PARRY_WINDOW=0` at start) is the game's own code exactly. See
+[parry-prompt-mod.md](parry-prompt-mod.md).
+
 ### Quick-use locked items
 
 In **Mods > Built-in**, switch on **Quick-use locked items** (off by default).

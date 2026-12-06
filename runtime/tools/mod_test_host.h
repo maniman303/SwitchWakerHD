@@ -99,6 +99,12 @@ void set_relaxed_pick(bool b) { relaxed_pick_on=b; }
 static float relaxed_pick_strength = 5.f;
 float relaxed_pick_effect() { return relaxed_pick_strength; }
 void set_relaxed_pick_effect(float v) { relaxed_pick_strength = v; }
+static bool parry_window_on = false;
+static float parry_window_lead = 0.5f;
+bool parry_window() { return parry_window_on; }
+void set_parry_window(bool b) { parry_window_on = b; }
+float parry_lead() { return parry_window_lead; }
+void set_parry_lead(float v) { if (v >= 0.f && v <= 1.f) parry_window_lead = v; }
 bool quick_use() { return state[6]; } void set_quick_use(bool b) { state[6]=b; }
 static float quick_speed = 1.f;
 float quick_use_speed() { return quick_speed; }

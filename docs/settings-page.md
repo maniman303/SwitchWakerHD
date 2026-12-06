@@ -80,6 +80,10 @@ same values.
   - *Relaxed pick ups* (off by default): pressing A a moment after the Pick Up or Open prompt has gone
     while you run past something still picks it up or opens it instead of rolling; the prompt also
     stays up a little longer. See [prompt-action-mismatch.md](prompt-action-mismatch.md).
+  - *Earlier parry prompt* (off by default): the enemy's parry opening (the flashing A prompt) starts up
+    to a second sooner, and A pressed then parries too. Its **Earlier by** slider is the lead in seconds
+    (0.5 by default, 0 = the original timing); the opening still ends when it did. See
+    [parry-prompt-mod.md](parry-prompt-mod.md).
 - **Mods:** options of your enabled mods that their authors put on the page. An option that only
   applies at the next start says so.
 

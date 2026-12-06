@@ -120,6 +120,11 @@ const Entry catalogue[] = {
      "into the boat instead of making Link roll. The prompt also stays up a moment longer, so it is easier to see and "
      "react to. Off: the original timing, where it can be gone before you press A.",
      "WWHD_MOD_RELAXED_PICK", relaxed_pick, set_relaxed_pick, false, false},
+    {"parry-window", "Earlier parry prompt", "Gameplay",
+     "The enemy's parry opening (the flashing A prompt by the command guide) starts up to a second sooner, and A "
+     "pressed then parries too. The opening still ends when it did, and the enemy still has to be in reach. Off or "
+     "0 s: the original timing.",
+     "WWHD_MOD_PARRY_WINDOW", parry_window, set_parry_window, false, false},
 #ifdef __SWITCH__
     {"radial-screen-blur", "Radial screen blur", "Gameplay",
      "Replaces the game's previous-frame blur (tree cuts, the Swift Sail, boss attacks) with a current-frame "
@@ -227,6 +232,7 @@ void load_saved() {
                [](float value) { if (std::floor(value) == value) set_targeting_letterbox_mode(int(value)); });
     number("mod.lock-on.range", "WWHD_MOD_LOCK_ON_RANGE", 1.f, 3.f, set_lock_on_range);
     number("mod.relaxed-picking.effect", "WWHD_MOD_RELAXED_PICK_EFFECT", 0.f, 10.f, set_relaxed_pick_effect);
+    number("mod.parry-window.lead", "WWHD_MOD_PARRY_LEAD", 0.f, 1.f, set_parry_lead);
     number("mod.leaf-rise.height", "WWHD_MOD_LEAF_HEIGHT", 25.f, 400.f, set_leaf_rise_height);
 #ifdef __SWITCH__
     number("mod.radial-screen-blur.strength", "WWHD_MOD_RADIAL_BLUR_STRENGTH", 0.f, 10.f, set_radial_blur_strength);

@@ -1396,3 +1396,33 @@
  "WWHD_MOD_RELAXED_PICK_EFFECT=%s sostituisce l'intensità salvata all'avvio.",
  "WWHD_MOD_RELAXED_PICK_EFFECT=%s überschreibt beim Start die gespeicherte Stärke.",
  "WWHD_MOD_RELAXED_PICK_EFFECT=%s remplace l'intensité enregistrée au démarrage."},
+// ---- built-in mods: Earlier parry prompt (mods/parry_window.cpp, overlay.cpp builtin_options)
+{"Earlier by", "Antelación", "Antecedência",
+ "Anticipo",
+ "Früher um",
+ "Avance"},
+{"How much sooner the parry prompt appears and A can parry, in seconds. 0.5 is the default; 0 is the "
+ "original timing. The opening still ends when it did, and the enemy must still be in reach; bosses whose "
+ "opening starts at a guard reaction (Ganondorf) keep theirs.",
+ "Cuánto antes aparece el aviso de parada y se puede usar A para contraatacar, en segundos. 0,5 es el "
+ "valor por defecto; 0 es el tiempo original. La apertura termina cuando lo hacía, el enemigo sigue "
+ "teniendo que estar al alcance y los jefes cuya apertura empieza con una reacción de guardia (Ganondorf) "
+ "mantienen la suya.",
+ "Quanto antes o aviso de aparo aparece e o A pode aparar, em segundos. 0,5 é o padrão; 0 é o tempo "
+ "original. A abertura ainda termina quando terminava, o inimigo ainda tem de estar ao alcance e os "
+ "chefes cuja abertura começa numa reação de guarda (Ganondorf) mantêm a deles.",
+ "Di quanto prima compare l'avviso di parata e A può parare, in secondi. 0,5 è il valore predefinito; 0 è "
+ "il tempo originale. L'apertura finisce ancora quando finiva, il nemico deve essere ancora a portata e i "
+ "boss la cui apertura inizia con una reazione di guardia (Ganondorf) mantengono la loro.",
+ "Wie viel früher die Paraden-Anzeige erscheint und A parieren kann, in Sekunden. 0,5 ist der Standard; 0 "
+ "ist das ursprüngliche Timing. Die Öffnung endet weiterhin wie zuvor, der Gegner muss in Reichweite sein, "
+ "und Bosse, deren Öffnung mit einer Abwehrreaktion beginnt (Ganondorf), behalten ihre.",
+ "De combien plus tôt l'invite de parade apparaît et A peut parer, en secondes. 0,5 est la valeur par "
+ "défaut ; 0 est le moment d'origine. L'ouverture se termine toujours comme avant, l'ennemi doit rester à "
+ "portée, et les boss dont l'ouverture commence par une réaction de garde (Ganondorf) gardent la leur."},
+{"WWHD_MOD_PARRY_LEAD=%s overrides the saved lead at startup.",
+ "WWHD_MOD_PARRY_LEAD=%s anula la antelación guardada al iniciar.",
+ "WWHD_MOD_PARRY_LEAD=%s substitui a antecedência guardada ao iniciar.",
+ "WWHD_MOD_PARRY_LEAD=%s sostituisce l'anticipo salvato all'avvio.",
+ "WWHD_MOD_PARRY_LEAD=%s überschreibt beim Start den gespeicherten Vorlauf.",
+ "WWHD_MOD_PARRY_LEAD=%s remplace l'avance enregistrée au démarrage."},
