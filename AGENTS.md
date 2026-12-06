@@ -29,10 +29,11 @@ none, say so instead of touching the submodule.
 ## `mods/ZeldaWWHDMods/` (vendored hd-minimap)
 
 The **HD minimap** code mod's repository, [ZeldaWWHDRecomp/ZeldaWWHDMods](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDMods),
-is a **git submodule** pinned to one commit (currently `eb7d727`, hd-minimap 0.2.7). `--guest-mod hd-minimap`
-(`tools/switch/make_sd.py`, `tools/switch/guest_mods.py`, the installers) builds it in **from `mods/ZeldaWWHDMods/hd-minimap`**,
-compiling its `src/mod.c` to `mod.elf` with a PowerPC clang + lld (`WWHD_PPC_CLANG`/`WWHD_PPC_LLD`, or the pinned
-toolchain's zig) instead of downloading its release zip. **The mod is always built for the same game region as the
+is a **git submodule** pinned to one commit (currently `eb7d727`, hd-minimap 0.2.7). `make_sd.py` always builds it in
+**from `mods/ZeldaWWHDMods/hd-minimap`** (extra `--guest-mod` values are for other mods), compiling its `src/mod.c` to
+`mod.elf` with a PowerPC clang + lld (`WWHD_PPC_CLANG`/`WWHD_PPC_LLD`, or the pinned toolchain's zig) instead of
+downloading its release zip. It is switched off by default; `--guest-mod hd-minimap` keeps the old explicit meaning
+(on unless `--guest-mod-off hd-minimap` is also given). **The mod is always built for the same game region as the
 game**: `make_sd.py` passes `guest_mods.py --build <USA|EU>` = the recompiler's `game_builds.identify` region, and
 verifies it (`guest_mods.py --build` defaults to USA, so a standalone `guest_mods.py hd-minimap` needs `--build`).
 **Never edit anything in `mods/ZeldaWWHDMods/`** — changes
@@ -75,14 +76,15 @@ build needs). The players' build, with the HD minimap built in switched off:
 $py = 'C:\Users\maniman303\SwitchWakerHD-Build\python\python.exe'
 $env:WWHD_TOOLCHAIN_DIR = 'C:\Users\maniman303\SwitchWakerHD-Build\toolchain\699a0b2aa752'  # toolchain\<id>, the folder with toolchain.json
 & $py -I tools\switch\make_sd.py --toolchain pinned --game-dir "<extracted game>" `
-      --guest-mod hd-minimap --guest-mod-off hd-minimap --no-shaders
+      --no-shaders
 ```
 
-It runs `build_switch.py` for the NRO (`build/switch-dk`, Ninja, so it is incremental) and also writes
+The HD minimap is always built in, switched off; `--guest-mod hd-minimap` is not needed. It runs
+`build_switch.py` for the NRO (`build/switch-dk`, Ninja, so it is incremental) and also writes
 `build/sd`; `build_switch.py` alone builds only the NRO from the existing `build/gen`. The guest mods' hooks are
 in that generated code: a `build/gen` translated without `WWHD_RECOMP_MOD_HOOKS_ONLY=build/guest-mods/hooks.txt`
 gives an NRO whose Mods tab answers "not running: not loaded: the game code has no mod hooks (see wwhd.log)" —
-`make_sd.py --guest-mod` translates it with them, a recompiler run does not. Judge by the last line
+`make_sd.py` translates it with them, a recompiler run does not. Judge by the last line
 (`built build\switch-dk\wwhd.nro`) and `$LASTEXITCODE`: PowerShell shows gcc's warnings on stderr as errors.
 
 ## Debug

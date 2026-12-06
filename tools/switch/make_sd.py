@@ -11,8 +11,8 @@ your computer, from your own legally dumped copy (The Wind Waker HD, version 0: 
   3. translates the game's PowerPC code to C (tools/recomp/recomp.py -> build/gen/);
   4. builds the Switch homebrew with the pinned devkitPro toolchain (tools/switch/build_switch.py ->
      build/switch-dk/wwhd.nro; docs/pinned-toolchain-plan.md);
-  5. writes OUT/switch/wwhd/ (wwhd.nro, game/, with --guest-mod mods/, with --ptbr translation/): copy OUT's contents to the root
-     of the SD card.
+  5. writes OUT/switch/wwhd/ (wwhd.nro, game/, with the code mods, with --ptbr translation/): copy OUT's contents to
+     the root of the SD card. The HD minimap is always built in (switched off by default).
 
 usage:
   make_sd.py --image GAME.wux [--out DIR]     disc key: GAME.key next to the image (16 bytes or 32 hex digits);
@@ -35,15 +35,15 @@ usage:
   docs/pgo-release-plan.md); none there, or offline: a normal build.
            --no-pgo                           a normal build, without the profile
            --jobs N                           parallel compiles (each needs ~1.5 GB of memory)
-           --guest-mod PACKAGE                a code mod (Mod SDK v2) built into the NRO: its id in the mod catalogue
-                                              (downloaded, e.g. gc-minimap), its .zip or its folder, or a vendored
-                                              submodule mod (hd-minimap, built from mods/ZeldaWWHDMods, not
-                                              downloaded); repeat for more (tools/switch/guest_mods.py)
+           --guest-mod PACKAGE                an additional code mod (Mod SDK v2) built into the NRO: its id in the mod
+                                              catalogue (downloaded, e.g. gc-minimap), its .zip or its folder, or a
+                                              vendored submodule mod; repeat for more (tools/switch/guest_mods.py).
+                                              The HD minimap is always built in; this flag is not needed for it.
            --gc-game PATH                     your GameCube Wind Waker (.iso/.gcm/.rvz or extracted), for mods
                                               whose setup reads it (the GameCube sea minimap)
            --mod-option ID.KEY=VALUE          a mod's option (e.g. gc-minimap.size=260); repeat for more
-           --guest-mod-off ID                 a --guest-mod built in switched off: the player turns it on in the
-                                              game's menu (Mods > Built-in) when they want it (issue #121)
+           --guest-mod-off ID                 an additional --guest-mod built in switched off: the player turns it on
+                                              in the game's menu (Mods > Built-in). The HD minimap is off by default.
            --ptbr DOWNLOAD                    Brazilian Portuguese: Triforce-Heroes' fan translation as downloaded
                                               from their page (the .rar, its extracted folder or its .pack), rebuilt
                                               on your own English pack (tools/switch/ptbr_pack.py) into
@@ -128,6 +128,24 @@ def release_tag():
             line = ""
     m = re.match(r"v\d+\.\d+\.\d+", line)
     return m.group(0) if m else ""
+
+
+# The code mod that is always built into the NRO (the submodule mods/ZeldaWWHDMods/hd-minimap, built
+# from source). It is switched off by default, as the installers have always built it; an explicit
+# --guest-mod hd-minimap keeps the old meaning (on unless --guest-mod-off hd-minimap is also given).
+DEFAULT_GUEST_MODS = ("hd-minimap",)
+
+
+def effective_guest_mods(args):
+    """The mods actually built in: the default HD minimap plus the --guest-mod values, without a duplicate,
+    and the ones switched off (the minimap off by default unless it was named explicitly)."""
+    extra = list(args.guest_mod)
+    extra_ids = {guest_mod_id(p) for p in extra}
+    mods = ([] if "hd-minimap" in extra_ids else list(DEFAULT_GUEST_MODS)) + extra
+    off = list(args.guest_mod_off)
+    if "hd-minimap" in {guest_mod_id(p) for p in mods} and "hd-minimap" not in extra_ids and "hd-minimap" not in off:
+        off.insert(0, "hd-minimap")
+    return mods, off
 
 
 def guest_mod_id(package):
@@ -440,18 +458,18 @@ def main():
             fail("Docker or Podman is needed (the Switch toolchain runs in the devkitpro/devkita64 image), or "
                  "a native devkitPro with the Switch libraries: see INSTALL.md, \"Windows: devkitPro\"")
 
-    # a mod's .zip or folder, or a catalogue id (guest_mods.py downloads it)
-    mods = [os.path.abspath(p) if os.path.exists(p) else p for p in args.guest_mod]
-    if args.guest_mod:  # what would stop the mods' step, found before the slow ones (the disc, its Python)
-        run([sys.executable, "-I", os.path.join(ROOT, "tools", "switch", "guest_mods.py"), "--check"] +
-            mods +
-            (["--gc-game", os.path.abspath(args.gc_game)] if args.gc_game else []))
-    elif args.mod_option or args.gc_game or args.guest_mod_off:
-        fail("--mod-option, --gc-game and --guest-mod-off go with --guest-mod")
-    if args.guest_mod_off:  # (#121) each one a --guest-mod, checked before the slow steps
-        unknown = sorted(set(args.guest_mod_off) - {guest_mod_id(p) for p in args.guest_mod})
+    # a mod's .zip or folder, or a catalogue id (guest_mods.py downloads it); the HD minimap is always
+    # built in, so --guest-mod is only for additional mods
+    mods, off = effective_guest_mods(args)
+    mods = [os.path.abspath(p) if os.path.exists(p) else p for p in mods]
+    run([sys.executable, "-I", os.path.join(ROOT, "tools", "switch", "guest_mods.py"), "--check"] +
+        mods +
+        (["--gc-game", os.path.abspath(args.gc_game)] if args.gc_game else []))
+    if off:  # (#121) each one a built-in mod, checked before the slow steps
+        known = {guest_mod_id(p) for p in mods}
+        unknown = sorted(set(off) - known)
         if unknown:
-            fail("--guest-mod-off %s: not among the --guest-mod mods" % ", ".join(unknown))
+            fail("--guest-mod-off %s: not among the built-in mods (%s)" % (", ".join(unknown), ", ".join(sorted(known))))
     if args.ptbr:  # the translation's download, checked before the slow steps (the wrong file picked, say)
         args.ptbr = os.path.abspath(args.ptbr)
         ptbr(["--check", args.ptbr])
@@ -508,29 +526,26 @@ def main():
         ptbr(["--translation", args.ptbr, "--base", base, "--out", ptbr_pack])
 
     step(3, "translating the game code to C (about a minute)")
-    # code mods built into the NRO (docs/guest-mods-switch-plan.md): prepared and translated first, since the game
-    # code gets their check in the functions they hook; without --guest-mod an earlier set is removed
+    # code mods built into the NRO (docs/guest-mods-switch-plan.md): the HD minimap is always one of them;
+    # --guest-mod adds more. The game code gets their check in the functions they hook.
     mods_dir = os.path.join(ROOT, "build", "guest-mods")
     tool = [sys.executable, "-I", os.path.join(ROOT, "tools", "switch", "guest_mods.py"), "--out", mods_dir]
     # the players' options (the Switch's hook skip list), shared with the PGO training build (#130)
     import players_gen
     renv = players_gen.players_env()
-    if args.guest_mod:
-        run(tool + mods + ["--build", build.name] +
-            (["--gc-game", os.path.abspath(args.gc_game)] if args.gc_game else []) +
-            sum((["--option", o] for o in args.mod_option), []) +
-            sum((["--off", m] for m in args.guest_mod_off), []))
-        renv["WWHD_RECOMP_MOD_HOOKS_ONLY"] = os.path.join(mods_dir, "hooks.txt")
-    else:
-        run(tool + ["--clear"])
+    shutil.rmtree(mods_dir, ignore_errors=True)  # no stubs from an earlier set remain in the NRO
+    run(tool + mods + ["--build", build.name] +
+        (["--gc-game", os.path.abspath(args.gc_game)] if args.gc_game else []) +
+        sum((["--option", o] for o in args.mod_option), []) +
+        sum((["--off", m] for m in off), []))
+    renv["WWHD_RECOMP_MOD_HOOKS_ONLY"] = os.path.join(mods_dir, "hooks.txt")
     gen = os.path.join(ROOT, "build", "gen")
     if os.path.islink(gen):
         fail("build/gen is a symbolic link: remove it (or run from a checkout without one)")
     shutil.rmtree(gen, ignore_errors=True)
     run([sys.executable, "-I", os.path.join(ROOT, "tools", "recomp", "recomp.py"), os.path.join(game, "code", "cking.rpx"), gen],
         env=renv)
-    if args.guest_mod:  # code mods match the game's region: same --build as guest_mods, checks landed in build/gen
-        verify_guest_mods_region(mods_dir, build.name, gen)
+    verify_guest_mods_region(mods_dir, build.name, gen)
 
     step(4, "building the Switch homebrew (10-20 minutes the first time)")
     env = dict(os.environ)
@@ -583,14 +598,14 @@ def main():
     shutil.copyfile(nro, os.path.join(wwhd, "wwhd.nro"))
     if dksh:
         shutil.copyfile(dksh, os.path.join(wwhd, "shadercache_dksh.bin"))
-    if args.guest_mod:  # (#121) the code mods' package files and settings are in the NRO (the game writes the settings
-        # to sdmc:/switch/wwhd/mods/<id>-options.json); only a mod's prepared data goes to mods/<id>/data/
-        with open(os.path.join(mods_dir, "guest-mods.json")) as f:
-            for m in json.load(f)["mods"]:
-                if os.path.isdir(m["data"]) and os.listdir(m["data"]):
-                    dst = os.path.join(wwhd, "mods", m["id"], "data")
-                    shutil.rmtree(dst, ignore_errors=True)
-                    shutil.copytree(m["data"], dst)
+    # (#121) the code mods' package files and settings are in the NRO (the game writes the settings
+    # to sdmc:/switch/wwhd/mods/<id>-options.json); only a mod's prepared data goes to mods/<id>/data/
+    with open(os.path.join(mods_dir, "guest-mods.json")) as f:
+        for m in json.load(f)["mods"]:
+            if os.path.isdir(m["data"]) and os.listdir(m["data"]):
+                dst = os.path.join(wwhd, "mods", m["id"], "data")
+                shutil.rmtree(dst, ignore_errors=True)
+                shutil.copytree(m["data"], dst)
     ptbr_dst = os.path.join(wwhd, "translation", "pt-BR")  # read by runtime/src/fan_translation.cpp
     if ptbr_pack:
         shutil.rmtree(ptbr_dst, ignore_errors=True)

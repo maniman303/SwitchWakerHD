@@ -243,7 +243,7 @@ build/sd/switch/wwhd/
 
 ### Optional: code mods (the minimaps)
 
-Two minimaps can be built into the game. The installers build in the HD minimap; the GameCube
+Two minimaps can be built into the game. The installers and `make_sd.py` build in the HD minimap; the GameCube
 sea minimap is built only with `make_sd.py` by hand. Use one of them: they use the same corner of the screen.
 
 **The HD minimap** (`hd-minimap`, based on **Minimap HD by Chironeyes**, the Cemu mod on
@@ -251,13 +251,15 @@ sea minimap is built only with `make_sd.py` by hand. Use one of them: they use t
 you are in, the floor plan of a dungeon once you have its map, and while sailing (D-pad down) a treasure chart you own.
 It reads the maps from your own game while it runs, so it needs nothing besides your Wind Waker HD. The
 [Easy Installer](#windows-easy-installer-recommended) always builds it into the game: tick *Turn it on now* to have it
-from the first start; otherwise it is there switched off. With `make_sd.py`:
+from the first start; otherwise it is there switched off. `make_sd.py` always builds it in too, switched off by
+default:
 
 ```sh
-python3 tools/switch/make_sd.py --game-dir /path/to/10143500 --guest-mod hd-minimap
+python3 tools/switch/make_sd.py --game-dir /path/to/10143500
 ```
 
-(add `--guest-mod-off hd-minimap` to build it in switched off.)
+`--guest-mod hd-minimap` is no longer needed; if given, it keeps the old meaning (built in switched on unless
+`--guest-mod-off hd-minimap` is also given).
 
 The minimap's source is vendored in this repository as a git submodule, `mods/ZeldaWWHDMods/hd-minimap`, and built in
 from there (compiled with a PowerPC clang + lld, or the pinned toolchain's zig); it is not downloaded. From a source
@@ -307,8 +309,9 @@ The Switch cannot build code mods (Mod SDK v2, "guest" mods) itself, so they go 
   Windows: `%LOCALAPPDATA%\SwitchWakerHD\guest-mods`, Linux: `~/.local/share/SwitchWakerHD/guest-mods`), and
   copied to `build/sd/switch/wwhd/mods/gc-minimap/data/`: copy that folder to the SD card with `wwhd.nro`.
 - A code mod's code, images and default settings are inside `wwhd.nro`; its settings on the console are
-  `switch/wwhd/mods/<id>-options.json` (kept by new builds). To add or remove a mod, run `make_sd.py` again (without
-  `--guest-mod`: no mods) and copy `wwhd.nro` again.
+  `switch/wwhd/mods/<id>-options.json` (kept by new builds). The HD minimap is always built in; `--guest-mod` adds
+  other mods. To remove an added mod, run `make_sd.py` again without its `--guest-mod` and copy `wwhd.nro` again
+  (the HD minimap stays).
 - Mods that replace game functions are not supported on the Switch; `make_sd.py` says so.
 
 ### Optional: Brazilian Portuguese (fan translation)

@@ -192,13 +192,14 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   (`tools/switch/guest-mod-overrides/hd-minimap`, applied by `guest_mods.py` to its build copy; hd-minimap 0.2.8):
   after a game load the minimap stays hidden until the player presses Show / hide (D-pad left on foot by default).
 - **Always built in, a switch in the game (the owner's choice).** The installers offer only the HD minimap (the
-  GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in switched off
-  (`make_sd.py --guest-mod-off ID`, `guest_mods.py --off ID`: `mods/<id>/enabled` is `0`); there is no installer box
-  for it (the owner, 2026-12-01): the game's menu turns it on. The Mods tab's row and page have a working switch
-  (`guestbuiltin::set_enabled`); a switched-off mod is not loaded at the next start (its hook checks stay in the game
-  code: nothing runs). No `enabled` file is on (installs from before). If the mod's step fails (the vendored
-  submodule not checked out, the PowerPC compiler missing), the installer builds the game again without it. A release whose `make_sd.py` has no `--guest-mod-off`
-  gets none.
+  GameCube card is gone; `make_sd.py --guest-mod gc-minimap` still works by hand) and always build it in switched off.
+  `make_sd.py` now always builds it in too, switched off by default; `--guest-mod hd-minimap` is only needed to ask
+  for it switched on (unless `--guest-mod-off hd-minimap` is also given). (`guest_mods.py --off ID`:
+  `mods/<id>/enabled` is `0`.) There is no installer box for it (the owner, 2026-12-01): the game's menu turns it on.
+  The Mods tab's row and page have a working switch (`guestbuiltin::set_enabled`); a switched-off mod is not loaded at
+  the next start (its hook checks stay in the game code: nothing runs). No `enabled` file is on (installs from before).
+  If the mod's step fails (the vendored submodule not checked out, the PowerPC compiler missing), the installer builds
+  the game again without it. A release whose `make_sd.py` has no `--guest-mod-off` gets none.
 - **The package inside the NRO (the owner's choice).** Copying only `wwhd.nro` is enough: `guest_mods.py` writes each
   mod's package files (the manifest, the image folders, the top-level licence/notice files: the HD minimap's images
   are Chironeyes' MIT artwork, whose notice must travel with them) and its default settings into `mod_<id>.c`
@@ -209,8 +210,8 @@ no GameCube disc; it draws the HD game's own GamePad map art through the layout-
   choices; options the file lacks take the NRO's defaults. Only a setup's output still goes to the SD card
   (`mods/<id>/data/`, gc-minimap's maps). The mod's page shows "Artwork: (c) 2026 Chironeyes, MIT".
 - **Installers.** No box: the game page has no HD minimap option, and every build (install, update, a dev build)
-  passes `--guest-mod hd-minimap --guest-mod-off hd-minimap`, so it is always there and always off until the player
-  turns it on in the game.
+  passes `--guest-mod hd-minimap --guest-mod-off hd-minimap` (or relies on `make_sd.py`'s default), so it is always
+  there and always off until the player turns it on in the game.
 - **With gc-minimap.** Both hook daPy_Execute's return (chained) and get consecutive guest regions, but both default
   to the bottom-left corner (gc-minimap 0.3.1: x 6, y 18, size 225; hd-minimap: x 12, y 20, size 190) and both draw
   on the sea and in dungeons: on together they overlap unless one is moved in the options.
