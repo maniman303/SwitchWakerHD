@@ -691,7 +691,7 @@ void upload_surface(Surface* s) {
     const uint64_t phase = R.frame + ((uint32_t(s->addr) * 0x9E3779B1u) >> 20);
     bool full = s->dirty || !s->dataSize || (phase & 255) == 0;
     if (!full && R.frame - s->changedFrame >= 64 && (phase & 3) != 0) return;
-    ScopedTime timer{R.perf.uploadNs};
+    ScopedTime timer{R.perf.uploadNs, fprof::kRenderOther};
     uint64_t sparse = sparse_hash(s);
     if (!full && sparse == s->sparseHash) return;
     auto& g = layout(s);
@@ -915,6 +915,8 @@ bool resample(Surface* s, SurfaceImage& from, SurfaceImage& to) {
     return true;
 }
 }  // namespace
+
+bool is_shadow_target(const Surface* s) { return s && is_shadow_map(s); }
 
 bool fit_scale(Surface* s, bool keepContents, bool force) {
     if (!s || !s->renderTarget || !s->img.valid) return true;
@@ -1989,7 +1991,7 @@ void clear_done(Surface* s, bool depthCleared = false, uint32_t lastSlice = 0) {
 }  // namespace
 
 void clear_color(const uint32_t*, uint32_t cb, const float rgba[4]) {
-    ScopedTime timer{R.perf.clearNs};
+    ScopedTime timer{R.perf.clearNs, fprof::kRenderOther};
     R.perf.clears++;
     R.counts.clears++;
     uint32_t first, num;
@@ -2040,7 +2042,7 @@ void clear_color(const uint32_t*, uint32_t cb, const float rgba[4]) {
 }
 
 void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t stencil, uint32_t flags) {
-    ScopedTime timer{R.perf.clearNs};
+    ScopedTime timer{R.perf.clearNs, fprof::kRenderOther};
     R.perf.clears++;
     R.counts.clears++;
     uint32_t first, num;
@@ -2100,7 +2102,7 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
 }
 
 void copy_surface(uint32_t srcAddr, uint32_t srcMip, uint32_t srcSlice, uint32_t dstAddr, uint32_t dstMip, uint32_t dstSlice) {
-    ScopedTime timer{R.perf.surfaceCopyNs};
+    ScopedTime timer{R.perf.surfaceCopyNs, fprof::kRenderOther};
     R.perf.surfaceCopies++;
     R.counts.copies++;
     auto* s = reinterpret_cast<GX2Surface*>(mem::ptr(srcAddr));
@@ -2212,7 +2214,7 @@ void copy_surface(uint32_t srcAddr, uint32_t srcMip, uint32_t srcSlice, uint32_t
 
 // ---------------------------------------------------------------- the TV picture
 void copy_to_scan(uint32_t cb, uint32_t target) {
-    ScopedTime timer{R.perf.scanNs};
+    ScopedTime timer{R.perf.scanNs, fprof::kRenderOther};
     R.perf.scans++;
     R.counts.scans++;
     Surface* src = surface_from_color_buffer(cb);
@@ -2389,7 +2391,7 @@ struct GuestRanges {
 }  // namespace
 
 void invalidate(uint32_t flags, uint32_t addr, uint32_t size) {
-    ScopedTime timer{R.perf.invalidateNs};
+    ScopedTime timer{R.perf.invalidateNs, fprof::kRenderOther};
     R.perf.invalidates++;
     R.counts.invalidates++;
     if (flags & 0x5) R.streamGen++;  // attribute buffers or uniform blocks

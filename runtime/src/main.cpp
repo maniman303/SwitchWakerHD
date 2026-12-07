@@ -47,6 +47,7 @@
 #endif
 #include "overlay/hostui.h"
 #include "render_prof.h"
+#include "frame_profile.h"
 #include "background_shaders.h"
 #include "mods/cemu_pack.h"
 #include "mods/content.h"
@@ -647,6 +648,7 @@ int main(int argc, char** argv) {
         // Settings > Graphics > Detailed performance profiling (render_prof.h; WWHD_PROFILE wins)
         std::string saved;
         rprof::start(hostui::get(rprof::kSettingKey, saved) && saved == "1");
+        fprof::start();  // the frame profile (frame_profile.h; WWHD_FRAME_PROFILE, the Dev tab's switch)
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)
         // Settings > Graphics > Shader compile: off (default) / fast (background_shaders.h;

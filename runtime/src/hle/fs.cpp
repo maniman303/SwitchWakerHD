@@ -30,6 +30,7 @@
 #include <unordered_map>
 
 #include "../runtime.h"
+#include "../frame_profile.h"
 #include "../write_watch.h"
 #include "../mods/content.h"
 #include "../mods/mod_stages_files.h"
@@ -416,6 +417,7 @@ HLE(coreinit, FSReadFile) {
     }
     size_t n;
     {
+        fprof::Scope fprofRead(fprof::kAssetLoad);
         HostFsCall call;  // the calling thread waits for the disc; others on its core run
         // the kernel writes guest memory here: write-protected texture pages would fail the read
         // (EFAULT) instead of faulting into the write tracker (write_watch.h)

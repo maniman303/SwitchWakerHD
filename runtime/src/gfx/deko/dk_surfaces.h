@@ -254,6 +254,8 @@ Surface* find_or_create_surface(const SurfaceDesc& d, bool forRendering);
 // srgbView: the registers ask for the surface's sRGB twin format (srgb_twins): its views take that format
 Surface* color_target(const uint32_t* regs, int i, uint32_t* slice, bool* srgbView = nullptr);
 Surface* depth_target(const uint32_t* regs, uint32_t* slice);
+// the 1024x1024 depth shadow maps (frame_profile.h's shadow draws)
+bool is_shadow_target(const Surface* s);
 Surface* surface_from_color_buffer(uint32_t addr, uint32_t* firstSlice = nullptr, uint32_t* numSlices = nullptr);
 Surface* surface_from_depth_buffer(uint32_t addr, uint32_t* firstSlice = nullptr, uint32_t* numSlices = nullptr);
 // the surface a texture unit's 7 SQ_TEX_RESOURCE words describe (created and uploaded when new); unique:

@@ -32,6 +32,7 @@
 #include "../overlay/release_gate.h"
 #include "../overlay/hostui.h"
 #include "../overlay/overlay.h"
+#include "../frame_profile.h"
 #include "../render_prof.h"
 #include "../report_header.h"
 #include "../rumble.h"
@@ -777,6 +778,21 @@ void tab_developer() {
         if (check("Log the game threads' CPU use", threads::sched_stats(), &v)) threads::set_sched_stats(v);
         help("Every 5 s the log says each game thread's share of its core ([sched] lines).\n"
              "Applies at once. Not saved: off at the next start.");
+    }
+    {
+        // (frame_profile.h) one [fprof] line every 120 frames: ms/frame per part, aggregated in memory
+        bool v;
+        if (check("Frame profile", fprof::enabled(), &v)) fprof::set_enabled(v);
+        help("Every 120 frames the log gets one [fprof] line: ms/frame for the game's logic, the processes'\n"
+             "execute (physics), asset loading, the shadow pass and the game's waits; the renderer's base\n"
+             "shapes, shading, shadow draws, other work, present path, GPU wait and command wait; and the\n"
+             "GPU's own time per pass kind (draw, clear, copy, present, post, idle). Aggregated in memory\n"
+             "only: no per-frame trace file. Applies at once. Not saved: off at the next start\n"
+             "(WWHD_FRAME_PROFILE=1 turns it on at start).");
+        if (fprof::enabled()) {
+            const std::string report = fprof::latest_report();
+            note("%s", report.empty() ? "The first report comes after 120 frames." : report.c_str());
+        }
     }
     {
         bool v;

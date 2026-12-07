@@ -52,6 +52,7 @@
 #include "gfx/shadow_fit.h"
 #include "mods/mods.h"
 #include "runtime.h"
+#include "frame_profile.h"
 #ifdef WWHD_DECOMP_FAST
 #include "cheapib/cheapib_s2.h"  // (stage 2: material animations noted on the logic pass)
 #endif
@@ -3675,7 +3676,10 @@ extern "C" void hook_02736C10(Cpu* c) {
     g_shadow_distance = render::shadow_distance();
     g_shadow_split_valid = false;
     g_shadow_split_count = 0;
-    f_02736C10_orig(c);
+    {
+        fprof::Scope fprofShadow(fprof::kShadow);
+        f_02736C10_orig(c);
+    }
     g_shadow_distance = saved_distance;
     g_in_shadow_pass = saved_in;
     g_shadow_split_valid = false;

@@ -33,6 +33,7 @@
 #include "guest_addr.h"
 #include "runtime.h"
 #include "interp.h"
+#include "frame_profile.h"
 #include "resmgr_fit.h"
 #include "mods/guest_heap_query.h"
 
@@ -129,6 +130,7 @@ extern "C" void hook_0260C74C(Cpu* c) {
 #else
     if (!every_frame && interp::frame_is_hold()) return;
 #endif
+    fprof::Scope fprofLoad(fprof::kAssetLoad);
     f_0260C74C_orig(c);
 }
 

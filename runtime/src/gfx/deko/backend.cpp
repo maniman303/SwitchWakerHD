@@ -9,6 +9,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 
 #include "batch_dk.h"
 #include "dk.h"
+#include "frame_profile.h"
 #include "dk_capture.h"
 #include "dk_draw.h"
 #include "render_prof.h"
@@ -833,6 +834,16 @@ struct GpuPasses {
         memcpy(&t, query_memory().cpu + size_t(slot) * 16 + 8, 8);
         return t;
     }
+    // the frame profile's part for a pass (frame_profile.h): the kind the label starts with
+    static fprof::Part part_of(const std::string& label) {
+        if (label == "frame start") return fprof::kGpuIdle;
+        if (!label.compare(0, 4, "draw")) return fprof::kGpuDraw;
+        if (!label.compare(0, 5, "clear")) return fprof::kGpuClear;
+        if (!label.compare(0, 4, "copy")) return fprof::kGpuCopy;
+        if (!label.compare(0, 7, "present")) return fprof::kGpuPresent;
+        if (!label.compare(0, 4, "fxaa") || !label.compare(0, 6, "radial")) return fprof::kGpuPost;
+        return fprof::kGpuOther;
+    }
     void collect() {  // the previous sampled frame's results
         if (marks.size() < 2) {
             marks.clear();
@@ -852,8 +863,11 @@ struct GpuPasses {
         const double k = gpuClock.factor / 1e6;
         for (size_t i = 0; i + 1 < marks.size(); i++) {
             Total& x = totals[marks[i].label];
-            x.ms += double(t[i + 1] - t[i]) * k;
+            const double ms = double(t[i + 1] - t[i]) * k;
+            x.ms += ms;
             x.draws += marks[i + 1].draws - marks[i].draws;
+            // one sampled frame in 30 stands for the frames since: ms/frame when the window divides by its frames
+            fprof::add(part_of(marks[i].label), uint64_t(ms * 1e6));
         }
         lastIdleMs = double(t[1] - t[0]) * k;
         idleSumMs += lastIdleMs;
@@ -1294,7 +1308,7 @@ void begin_commands() {
     check_queue("the frame fence", frame);
     g_times.behind += !frame_done(R.frame);  // the previous frame's commands are still running
     frame_begin(frame);
-    g_times.fenceNs += now_ns() - t0;
+    g_times.fenceNs += now_ns() - t0;  // (the fence wait itself is in memory.cpp's frame_begin: kGpuWait)
     // conservative (plan section 6.3): the texture, uniform and descriptor caches forget what the CPU
     // rewrote in this slot's stream slice four frames ago; and the previous frame's present pass, which may
     // sample the game's TV buffer itself (present_source), finishes before this frame's clears and draws
@@ -1353,7 +1367,9 @@ void submit_commands(const char* why) {
     }
     R.perf.flushes++;
     if (!strcmp(why, "draws")) R.perf.midFrameSubmits++;
-    R.perf.flushNs += now_ns() - t0;
+    const uint64_t flushNs = now_ns() - t0;
+    R.perf.flushNs += flushNs;
+    fprof::add(fprof::kRenderOther, flushNs);
     lastWork = R.drawCount + R.counts.clears + R.counts.copies + R.counts.scans + R.perf.uploads +
                R.perf.feedbackCopies + R.perf.writebacks + R.perf.flushes;
     if (g_traceFrame) trace_event("submit (%s)", why);
@@ -1536,6 +1552,8 @@ void present() {
     // (this fork) the frame rate for the console's overlays (SaltyNX's block; the game's picture is 720p x the scale)
     saltynx::frame(uint32_t(1280.0f * res_scale() + 0.5f), uint32_t(720.0f * res_scale() + 0.5f), g_winW, g_winH);
     const uint64_t t4 = now_ns();
+    // (frame_profile.h) the present path: the swapchain image's acquire, the present pass, submit and present
+    fprof::add(fprof::kPresent, t4 - t1);
     if (capture) LOG("[dk] capture frame %llu: recorded in %.2f ms, submitted and presented in %.2f ms", (unsigned long long)frame,
                      double(t3 - t2) / 1e6, double(t4 - t3) / 1e6);
     // the frame's pictures to PNG files (both sticks, WWHD_DUMP_*): waits for the GPU, copies its images back

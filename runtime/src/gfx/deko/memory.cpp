@@ -214,10 +214,15 @@ void frame_begin(uint64_t frame) {
     Slot& s = g_slots[g_slot];
     if (s.fenced) {
         Stage stage("deko3d: waiting for the GPU (frame fence)");
-        const uint64_t waitStart = rprof::enabled() ? rprof::now_ns() : 0;
-        struct WaitLap {  // the render thread blocked on the GPU (render_prof.h)
+        const uint64_t waitStart = rprof::enabled() || fprof::enabled() ? rprof::now_ns() : 0;
+        struct WaitLap {  // the render thread blocked on the GPU (render_prof.h) / the frame profile (frame_profile.h)
             uint64_t t;
-            ~WaitLap() { if (t) rprof::add_wait(rprof::kWaitGpu, rprof::now_ns() - t); }
+            ~WaitLap() {
+                if (!t) return;
+                const uint64_t d = rprof::now_ns() - t;
+                if (rprof::enabled()) rprof::add_wait(rprof::kWaitGpu, d);
+                fprof::add(fprof::kGpuWait, d);
+            }
         } lap{waitStart};
         for (int waited = 0;; waited++) {
             const DkResult r = dkFenceWait(&s.fence, 2'000'000'000ll);

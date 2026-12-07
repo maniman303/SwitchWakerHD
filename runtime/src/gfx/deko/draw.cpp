@@ -8,6 +8,7 @@
 // bindings and state that differ from what the command buffer already has (StateCache, reset by
 // forget_state), the vertex streams and the draw itself.
 #include "dk_draw.h"
+#include "frame_profile.h"
 #include "render_prof.h"
 
 #include <algorithm>
@@ -346,10 +347,11 @@ struct ResourcePerf {
 struct Lap {
     bool on;
     uint64_t at;
-    void operator()(uint64_t& total) {
+    void operator()(uint64_t& total, fprof::Part part) {
         if (!on) return;
-        const uint64_t now = now_ns();
-        total += (now - at) * kDrawTimeSample;
+        const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
+        total += d;
+        fprof::add(part, d);  // (frame_profile.h: the sampled draw scaled to per-frame time)
         at = now;
     }
     void sub(uint64_t& part) {
@@ -357,6 +359,7 @@ struct Lap {
         const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
         part += d;
         R.perf.resourceNs += d;
+        fprof::add(fprof::kShading, d);
         at = now;
     }
 };
@@ -399,7 +402,7 @@ const bool g_runsTime = deko_batch::time_on();
 uint64_t g_detectNs = 0, g_detectCalls = 0, g_noteNs = 0, g_noteCalls = 0;
 uint64_t g_packNs = 0, g_packCalls = 0, g_drawNs = 0, g_drawCalls = 0;  // (6.5's direct replay, one piece)
 struct RunsTimer {
-    bool on = g_runsTime;
+    bool on = g_runsTime || fprof::enabled();  // the frame profile times the replayed pieces too
     uint64_t start = on ? now_ns() : 0;
     uint64_t* const total;
     uint64_t* const calls;
@@ -407,8 +410,12 @@ struct RunsTimer {
     void stop() {
         if (!on) return;
         on = false;
-        *total += now_ns() - start;
-        ++*calls;
+        const uint64_t d = now_ns() - start;
+        if (g_runsTime) {
+            *total += d;
+            ++*calls;
+        }
+        fprof::add(fprof::kBaseShape, d);
     }
     ~RunsTimer() { stop(); }
 };
@@ -2105,7 +2112,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         prefetch_shader(ps);
     }
     vs->drawnFrame = ps->drawnFrame = uint32_t(R.frame);  // (this fork, memory round 2) evict_idle_variants
-    lap(R.perf.lookupNs);
+    lap(R.perf.lookupNs, fprof::kShading);
 
     // (WWHD_DK_RUNS) plan the replayed pieces; a decline here draws nothing and leaves consumed() false
     ReplayPlan replay;
@@ -2148,7 +2155,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     const bool indexed = indices.format >= 0;
     const uint64_t maxVertex = indexed ? uint64_t(indices.maxIndex) + baseVertex : uint64_t(baseVertex) + count - 1;
     const uint64_t firstVertex = indexed ? uint64_t(indices.minIndex) + baseVertex : uint64_t(baseVertex);
-    lap(R.perf.indexNs);
+    lap(R.perf.indexNs, fprof::kBaseShape);
 
     if (prefetch) {  // (their lines have had the index stage to arrive) what they point to, and the units' surfaces
         prefetch_shader_caches(vs);
@@ -2922,7 +2929,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         g_res.stateFixedNs += (vertexStart - fixedStart) * kDrawTimeSample;
         g_res.stateVertexNs += (now_ns() - vertexStart) * kDrawTimeSample;
     }
-    lap(R.perf.stateNs);
+    lap(R.perf.stateNs, fprof::kShading);
 
     rprof::mark(rprof::kVertex);
     // ---- draw
@@ -2962,7 +2969,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         dkCmdBufDrawIndexed(R.cmd, mode, indices.count, instances, 0, int32_t(baseVertex) - int32_t(trim), 0);
     } else
         dkCmdBufDraw(R.cmd, mode, count, instances, baseVertex - trim, 0);
-    lap(R.perf.submitNs);
+    lap(R.perf.submitNs, fprof::kBaseShape);
     rprof::mark(rprof::kRecord);
 
     if (run) {
@@ -2990,6 +2997,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         tally(depth);
     }
     const uint32_t drawIndex = g_frameDraws++;
+    // (frame_profile.h) a draw into a shadow map is also the shadow pass's rendering cost
+    if (timed && fprof::enabled() && depth && is_shadow_target(depth))
+        fprof::add(fprof::kShadowDraw, (now_ns() - drawStart) * kDrawTimeSample);
     if (g_capture) capture_note_draw(drawIndex, colors, slices, depth, depthSlice);
     if (gamepadDraw && timed) R.perf.gamepadDrawNs += (now_ns() - drawStart) * kDrawTimeSample;
     if (g_traceFrame) {

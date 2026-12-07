@@ -60,6 +60,7 @@ namespace interp {class NativeResumeBoundaryIssuer {public:static void after_ser
 #include "guest_addr.h"
 #include "render_prof.h"
 #include "perf_metrics.h"
+#include "frame_profile.h"
 #include "runtime.h"
 #include "savestate.h"
 #include "game_hooks.h"
@@ -2441,6 +2442,7 @@ bool frame_is_hold() { return interp_on() && g_hold_next; }
 }  // namespace interp
 extern "C" void hook_0203593C(Cpu* c) {
     using namespace interp;
+    fprof::Scope fprofPass(fprof::kLogic);  // the whole main-thread pass (frame_profile.h)
     CHEAPIB(pass_entry());
     DRAWOFF(pass_entry());
 #if WWHD_DECOMP
@@ -3054,7 +3056,10 @@ extern "C" void hook_025DE788(Cpu* c) {
 #if WWHD_DECOMP
         if (t60::sub_step()) {  // true 60's sub-step: the converted processes execute (fpcEx_Execute's rate gate)
             g_in_execute = true;
-            f_025DE788_orig(c);
+            {
+                fprof::Scope fprofExec60(fprof::kPhysics);
+                f_025DE788_orig(c);
+            }
             g_in_execute = false;
         }
 #endif
@@ -3066,7 +3071,10 @@ extern "C" void hook_025DE788(Cpu* c) {
     if(!interp::g_hold_frame)guestmods::maphud::begin_logic(c,1.0/30.0);  // one 30 Hz logic step
     if (!interp::g_hold_frame) mods::instant_text_step();  // instant text (mods/instant_text.cpp)
     dsweep::before_execute(c);  // the setup's actor sweep (WWHD_DSWEEP): its actors do not run their logic
-    f_025DE788_orig(c);
+    {
+        fprof::Scope fprofExec(fprof::kPhysics);
+        f_025DE788_orig(c);
+    }
     dsweep::after_execute(c);
     if (!interp::g_hold_frame) mods::instant_text_step();
     mods::after_execute(c, execute_fn);  // quick doors / fast scene changes: extra steps (full passes only)

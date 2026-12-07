@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "gx2/gx2.h"
+#include "frame_profile.h"
 
 struct ImDrawData;
 
@@ -220,8 +221,14 @@ struct Stage {
 };
 struct ScopedTime {
     uint64_t& total;
+    const int part;  // a fprof::Part to add it to too, or -1
     uint64_t start = now_ns();
-    ~ScopedTime() { total += now_ns() - start; }
+    explicit ScopedTime(uint64_t& t, int p = -1) : total(t), part(p) {}
+    ~ScopedTime() {
+        const uint64_t d = now_ns() - start;
+        total += d;
+        if (part >= 0) fprof::add(fprof::Part(part), d);
+    }
 };
 // The per-draw timers time one draw in kDrawTimeSample and count it that many times (as gfx/gl)
 constexpr uint64_t kDrawTimeSample = 16;
