@@ -1185,6 +1185,7 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
     const PresentUbo p{{1.0f, 1.0f, 1.0f, 1.0f}, {0, 0, 0, linear ? 2 : 1}};  // identity grade, no encoding/FSR, FXAA
     memcpy(u.cpu, &p, sizeof p);
     if (g_traceFrame) trace_event("fxaa %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
+    fprof::RenderTag fprofTag(fprof::kTagPost);
     gpu_pass_mark("fxaa", nullptr, nullptr);
     forget_state();  // the game's next draw binds its targets and state again
     // the scene complete and the texture cache current before it is sampled
@@ -1218,6 +1219,7 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
 bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst) {
     if (!g_presentOk || !g_radialOk || !src.valid || !dst.valid) return false;
     if (g_traceFrame) trace_event("radial blur downsample %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
+    fprof::RenderTag fprofTag(fprof::kTagPost);
     gpu_pass_mark("radial down", nullptr, nullptr);
     forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
@@ -1267,6 +1269,7 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     if (g_traceFrame)
         trace_event("radial blur %ux%u + %ux%u -> %ux%u, strength %.2f", sharp.pw, sharp.ph, blur.pw, blur.ph, dst.pw,
                     dst.ph, double(p.params[0]));
+    fprof::RenderTag fprofTag(fprof::kTagPost);
     gpu_pass_mark("radial blur", nullptr, nullptr);
     forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
@@ -1366,6 +1369,7 @@ void submit_commands(const char* why) {
         dkQueueFlush(R.queue);
     }
     R.perf.flushes++;
+    fprof::count(fprof::kCountSubmits);  // (frame_profile.h)
     if (!strcmp(why, "draws")) R.perf.midFrameSubmits++;
     const uint64_t flushNs = now_ns() - t0;
     R.perf.flushNs += flushNs;
@@ -1417,6 +1421,7 @@ void present() {
     g_times.presents++;
     const bool gpuBehind = !frame_done(R.frame);  // the GPU is still on the previous frame (dynamic resolution)
     begin_commands();  // (already open when a GX2 command recorded in this frame)
+    fprof::RenderTag fprofPresent(fprof::kTagPresent);  // (frame_profile.h) the present pass and what it records
     {
         uint32_t ww, wh;
         window_wanted(ww, wh);
@@ -1535,7 +1540,10 @@ void present() {
     draw_fps();
     // the settings overlay (Minus held, overlay/overlay.h), over the picture and the FPS counter
     // (the window's real size: the UI grows with it, overlay.cpp)
-    if (ImDrawData* ui = overlay::frame(float(g_winW), float(g_winH), overlay_renderer_init)) overlay_draw(ui, int(g_winW), int(g_winH));
+    if (ImDrawData* ui = overlay::frame(float(g_winW), float(g_winH), overlay_renderer_init)) {
+        fprof::RenderTag fprofOverlay(fprof::kTagOverlay);
+        overlay_draw(ui, int(g_winW), int(g_winH));
+    }
     // (this fork) Eden's deferred start-up bar: over the first frames, for the same second
     boot_splash_present(R.cmd, color, g_winW, g_winH);
     gpuPasses.frame_end();

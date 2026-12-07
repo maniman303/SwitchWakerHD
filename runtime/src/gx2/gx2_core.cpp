@@ -1008,6 +1008,12 @@ static void render_sync(int site = kSyncShutdown) {
             const uint64_t waitedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count());
             sync_stat(site, waited);
             fprof::add(fprof::kMainWait, waitedNs);  // (frame_profile.h)
+            fprof::wait_site(site == kSyncDrawDone ? fprof::kWaitDrawDone
+                             : site == kSyncCopySurface ? fprof::kWaitCopySurface
+                             : site == kSyncFlip || site == kSyncVsyncFlip ? fprof::kWaitFlip
+                             : site == kSyncVsyncUncapped ? fprof::kWaitVsync
+                             : site == kSyncSaveState ? fprof::kWaitSaveState : fprof::kWaitOther,
+                             waitedNs);
 #ifdef WWHD_VK_SMOOTH
             if (gfxvk::frame_breakdown::enabled()) {  // (gfx/vulkan/frame_breakdown.h)
                 const auto end = std::chrono::steady_clock::now();
@@ -1060,6 +1066,7 @@ void drawoff_wait(uint64_t id) {
     const uint64_t waitedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count());
     sync_stat(kSyncDrawDone, waited);
     fprof::add(fprof::kMainWait, waitedNs);
+    fprof::wait_site(fprof::kWaitDrawDone, waitedNs);
 #ifdef WWHD_VK_SMOOTH
     if (gfxvk::frame_breakdown::enabled()) {  // (gfx/vulkan/frame_breakdown.h)
         const auto end = std::chrono::steady_clock::now();
@@ -1410,6 +1417,9 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
 #endif
     switch (op) {
     case OP_DEBUG_CONTEXT: g_draw_context.store(n ? p[0] : 0, std::memory_order_relaxed); return;
+    case OP_PROFILE_TAG:  // (frame_profile.h) the pass tag of the commands that follow
+        if (n) fprof::execute_tag(fprof::Tag(p[0]));
+        return;
     case OP_SUBMITTED_UNIFORMS:
 #ifdef WWHD_DECOMP_FAST
         // drawoff c2 (drawoff/drawoff.h): words 2-3 the call's vertex copies; 5 words: a bind's copy outside lists
@@ -1458,7 +1468,7 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     rprof::op_end(kind, started);
     if (op == OP_SWAP) {
         rprof::frame_end(n >= 2 && p[1]);  // applies a change of the profiling setting
-        fprof::frame_end();               // (frame_profile.h: the frame profile's window)
+        fprof::frame_end(n >= 2 && p[1]);  // (frame_profile.h: the frame profile's window)
         g_classify = rprof::enabled();
     }
 }
@@ -2648,7 +2658,7 @@ HLE(gx2, GX2GetSwapStatus) {
 }
 HLE(gx2, GX2SetSwapInterval) { g_swap_interval.store(std::max<uint32>(arg(c, 0), 1), std::memory_order_relaxed); }
 HLE(gx2, GX2WaitForVsync) {
-    fprof::Scope fprofVsync(fprof::kMainWait);  // (frame_profile.h: the flip / display wait)
+    fprof::Scope fprofVsync(fprof::kMainWait, fprof::kWaitVsync);  // (frame_profile.h: the flip / display wait)
 #ifdef WWHD_VK_SMOOTH
     struct VsyncRow {  // (gfx/vulkan/frame_breakdown.h)
         int64_t start = gfxvk::frame_breakdown::enabled() ? int64_t(gfxvk::frame_breakdown::now_ns()) : 0;

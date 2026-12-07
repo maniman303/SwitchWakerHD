@@ -67,6 +67,9 @@ enum Op : uint32_t {
     // (this fork, issue #58) a layout's root pane is drawn (aspect.cpp Pane::Draw) while edge smoothing is on: the
     // game begins its HUD / 2D layer in the target bound now (backend hud_mark); no payload. OP_LAYOUT_ROOT counts too
     OP_HUD_MARK,
+    // (this fork) frame profile (frame_profile.h): the pass the commands that follow belong to, payload: fprof::Tag.
+    // Set at pass boundaries (shadow pass, the play scene's draw, the HUD, present); counters are split by it
+    OP_PROFILE_TAG,
     OP_COUNT,
     // native draw packets (native_draw.h): emitted and executed only by WWHD_NATIVE_DRAW=ON builds (decomp build, fast
     // mode); declared in every build, after OP_COUNT, so that no other value or OP_COUNT changes. Recorded like any command:

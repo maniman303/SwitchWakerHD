@@ -704,6 +704,7 @@ void upload_surface(Surface* s) {
     s->sparseHash = sparse;
     if (!s->dirty && hash == s->contentHash) return;
     R.perf.uploads++;
+    fprof::count(fprof::kCountUploads);  // (frame_profile.h)
     before_write(s);
     // a scaled render target (its first contents, or a CPU copy into it): the guest data at the guest size,
     // then resampled to the internal resolution (gfx/gl)
@@ -720,6 +721,7 @@ void upload_surface(Surface* s) {
         const DkImageRect rect = {0, 0, 0, lg.w, lg.h, lg.slices};
         dkCmdBufCopyBufferToImage(R.cmd, &src, &v, &rect, 0);
         R.perf.uploadBytes += lg.bytes;
+        fprof::count(fprof::kCountUploadBytes, lg.bytes);
     }
     upload_end();
     depth_changed(s);
@@ -1994,6 +1996,7 @@ void clear_color(const uint32_t*, uint32_t cb, const float rgba[4]) {
     ScopedTime timer{R.perf.clearNs, fprof::kRenderOther};
     R.perf.clears++;
     R.counts.clears++;
+    fprof::count(fprof::kCountClears);
     uint32_t first, num;
     auto* s = surface_from_color_buffer(cb, &first, &num);
     if (!s || s->fmt.depth || s->fmt.compressed || !s->img.valid) return;
@@ -2045,6 +2048,7 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
     ScopedTime timer{R.perf.clearNs, fprof::kRenderOther};
     R.perf.clears++;
     R.counts.clears++;
+    fprof::count(fprof::kCountClears);
     uint32_t first, num;
     auto* s = surface_from_depth_buffer(db, &first, &num);
     if (!s || !s->img.valid || !s->fmt.depth) return;
@@ -2104,6 +2108,7 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
 void copy_surface(uint32_t srcAddr, uint32_t srcMip, uint32_t srcSlice, uint32_t dstAddr, uint32_t dstMip, uint32_t dstSlice) {
     ScopedTime timer{R.perf.surfaceCopyNs, fprof::kRenderOther};
     R.perf.surfaceCopies++;
+    fprof::count(fprof::kCountCopies);
     R.counts.copies++;
     auto* s = reinterpret_cast<GX2Surface*>(mem::ptr(srcAddr));
     auto* d = reinterpret_cast<GX2Surface*>(mem::ptr(dstAddr));
@@ -2216,6 +2221,7 @@ void copy_surface(uint32_t srcAddr, uint32_t srcMip, uint32_t srcSlice, uint32_t
 void copy_to_scan(uint32_t cb, uint32_t target) {
     ScopedTime timer{R.perf.scanNs, fprof::kRenderOther};
     R.perf.scans++;
+    fprof::count(fprof::kCountScans);
     R.counts.scans++;
     Surface* src = surface_from_color_buffer(cb);
     // (this fork, #58) the picture shown, finished: FXAA here when this frame's HUD mark did not come
@@ -2393,6 +2399,7 @@ struct GuestRanges {
 void invalidate(uint32_t flags, uint32_t addr, uint32_t size) {
     ScopedTime timer{R.perf.invalidateNs, fprof::kRenderOther};
     R.perf.invalidates++;
+    fprof::count(fprof::kCountInvalidates);
     R.counts.invalidates++;
     if (flags & 0x5) R.streamGen++;  // attribute buffers or uniform blocks
     if (!(flags & 2) || size >= 0x10000000) return;

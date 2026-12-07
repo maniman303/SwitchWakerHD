@@ -1372,6 +1372,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         return sh;
     }
     ScopedTime timer{R.perf.shaderNs};
+    fprof::count(fprof::kCountShaderTranslations);  // (frame_profile.h)
     if (shader_manifest::enabled()) {  // (this fork) docs/shader-cache-from-dump-plan.md: new in this session
         uint32_t fetchAddress = 0, fetchSize = 0;
         bool compact = false;

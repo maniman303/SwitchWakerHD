@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "../build_info.h"
+#include "../frame_profile.h"
 #include "../gfx/shadow_distance.h"
 #include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
@@ -444,6 +445,17 @@ debugsrv::Reply profile(const debugsrv::Args& a) {
     return why.empty() ? debugsrv::ok("profile: sampling") : debugsrv::err("profile: " + why);
 }
 
+// "fprof [dump]": the frame profile's latest report; dump writes its last 600 frames at the next swap
+debugsrv::Reply fprof_cmd(const debugsrv::Args& a) {
+    if (!a.empty() && a[0] == "dump") {
+        fprof::request_history_dump();
+        return debugsrv::ok(std::string("writing the frame history to ") + fprof::kHistoryPath);
+    }
+    const std::string report = fprof::latest_report();
+    return debugsrv::ok(std::string("frame profile ") + (fprof::enabled() ? "on" : "off") + "\n" +
+                        (report.empty() ? "no report yet (Dev tab > Frame profile)" : report));
+}
+
 // "stall <ms> [core] [count] [gap ms]": a host thread above every game thread spins on a core, as
 // the hitches that set off the game's "kill DSP channel" (issue #13) do; to test the guard at will
 Thread g_stallThread;
@@ -559,6 +571,7 @@ void start() {
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);
     debugsrv::add_command("profile", "profile [s] | status   sample the main and render threads (logs/prof_*.samples)",
                           profile);
+    debugsrv::add_command("fprof", "fprof [dump]           frame profile report; dump the last 600 frames", fprof_cmd);
     debugsrv::add_command("dspguard", "dspguard [0|1]         the game's DSP-overload guard: 1 its own, 0 off", dspguard);
     debugsrv::add_command("clockrate", "clockrate [1-4]        the game clock's rate (as fast forward sets it)", clockrate);
     debugsrv::add_command("targetmemo2", "targetmemo2 [0|1]      target memo by state words + same-frame skip", targetmemo2);

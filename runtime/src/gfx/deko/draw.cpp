@@ -1823,6 +1823,18 @@ void note_same_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t i
     for (uint32_t i = 0; i < 16; ++i) s.addr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
 }
 
+// (frame_profile.h) the triangles a draw makes of its primitive and drawn count: exact for lists and
+// strips, the quads' and quad strips' triangles as the hardware builds them
+static uint32_t draw_triangles(uint32_t prim, uint32_t n) {
+    switch (prim) {
+    case 4: return n / 3;                    // triangles
+    case 5: case 6: return n >= 3 ? n - 2 : 0;  // fan, strip
+    case 0x13: return n / 2;                 // quads: two triangles each
+    case 0x14: return n >= 4 ? n - 2 : 0;     // quad strip
+    default: return 0;                      // points, lines, line strips/loops
+    }
+}
+
 void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                uint32_t baseVertex, uint32_t instances) {
     static uint32_t drawSample = 0;
@@ -2072,6 +2084,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         for (int i = 0; i < 8; i++)
             volume |= (used & (1 << i)) && (r[mmCB_COLOR0_TILE + i] & gx2::kColorTarget3D);
         if (volume) {
+            fprof::count(fprof::kCountShaderWaits);  // (frame_profile.h)
             shader_wait(vs);
             shader_wait(ps);
         }
@@ -2102,6 +2115,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                     if (Surface* c = color_target(r, i, &slice)) c->skippedDrawFrame = R.frame;
                 }
         }
+        fprof::count(fprof::kCountSkippedShader);
         skip(failed || !vs || !ps ? g_drawSkips.shaderFailed : g_drawSkips.shaderPending);
         return;
     }
@@ -2588,6 +2602,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             gs.targetsTextureEpoch = R.textureEpoch;
             gs.colorWriteKnown = false;  // the gap targets' masks
             if (g_traceFrame) trace_pass(colors, depth);
+            fprof::count(fprof::kCountTargetChanges);  // (frame_profile.h)
             gpu_pass_mark("draw", first >= 0 ? colors[first] : nullptr, depth);
         }
     }
@@ -2969,6 +2984,21 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         dkCmdBufDrawIndexed(R.cmd, mode, indices.count, instances, 0, int32_t(baseVertex) - int32_t(trim), 0);
     } else
         dkCmdBufDraw(R.cmd, mode, count, instances, baseVertex - trim, 0);
+    // (frame_profile.h) the draw's exact volumes, and its sampled cost for the histograms
+    if (fprof::enabled()) {
+        const uint32_t drawn = indexed ? indices.count : count;
+        const uint32_t indexBytes = indexed ? drawn * (indices.format == DkIdxFormat_Uint16 ? 2u : 4u) : 0;
+        fprof::count(fprof::kCountDraws);
+        if (instances != 1) fprof::count(fprof::kCountInstanced);
+        fprof::count(fprof::kCountVertices, drawn);
+        fprof::count(fprof::kCountIndexBytes, indexBytes);
+        fprof::count(fprof::kCountTriangles, draw_triangles(prim, drawn));
+        fprof::count(fprof::kCountTextureBinds, uint64_t(vs->texCount) + ps->texCount);
+        if (depth && is_shadow_target(depth)) fprof::count(fprof::kCountShadowDraws);
+        if (timed)
+            fprof::draw_sample(now_ns() - drawStart, prim, drawn, r[mmSQ_PGM_START_VS] << 8, r[mmSQ_PGM_START_PS] << 8,
+                               indexBytes);
+    }
     lap(R.perf.submitNs, fprof::kBaseShape);
     rprof::mark(rprof::kRecord);
 

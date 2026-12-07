@@ -1363,6 +1363,7 @@ void fx_monotone_step(int16_t before, int16_t after) {
 }
 }  // namespace interp
 extern "C" void hook_025AF8A0(Cpu* c) {
+    fprof::set_tag(fprof::kTagMain);  // (frame_profile.h) the play scene's draw
     deferred_hold_blend();  // (true 60 steps: the blends after the pass's executes)
     // (already done at the pass start; a blended hold pass has its particles re-applied by now)
     if (!(interp::hold_pass() && !interp::record_pass())) ptcl_restore();
@@ -3678,6 +3679,7 @@ extern "C" void hook_02736C10(Cpu* c) {
     g_shadow_split_count = 0;
     {
         fprof::Scope fprofShadow(fprof::kShadow);
+        fprof::PassTag fprofShadowTag(fprof::kTagShadow);
         f_02736C10_orig(c);
     }
     g_shadow_distance = saved_distance;

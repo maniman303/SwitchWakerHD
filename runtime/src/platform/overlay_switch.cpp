@@ -783,13 +783,17 @@ void tab_developer() {
         // (frame_profile.h) one [fprof] line every 120 frames: ms/frame per part, aggregated in memory
         bool v;
         if (check("Frame profile", fprof::enabled(), &v)) fprof::set_enabled(v);
-        help("Every 120 frames the log gets one [fprof] line: ms/frame for the game's logic, the processes'\n"
+        help("Every 120 frames the log gets a [fprof] block: ms/frame for the game's logic, the processes'\n"
              "execute (physics), asset loading, the shadow pass and the game's waits; the renderer's base\n"
-             "shapes, shading, shadow draws, other work, present path, GPU wait and command wait; and the\n"
-             "GPU's own time per pass kind (draw, clear, copy, present, post, idle). Aggregated in memory\n"
-             "only: no per-frame trace file. Applies at once. Not saved: off at the next start\n"
+             "shapes, shading, shadow draws, other work, present path, GPU wait and command wait; the GPU's\n"
+             "own time per pass kind; exact counters per pass (draws, triangles, index bytes, texture binds,\n"
+             "barriers, uploads...) and sampled draw-cost percentiles with the slowest draws. Aggregated in\n"
+             "memory only: no per-frame trace file. Applies at once. Not saved: off at the next start\n"
              "(WWHD_FRAME_PROFILE=1 turns it on at start).");
         if (fprof::enabled()) {
+            if (ImGui::Button("Save frame history")) fprof::request_history_dump();
+            help("Writes the last 600 frames (frame time, draws, pass, ms per part) to\n"
+                 "sdmc:/switch/wwhd/logs/fprof_history.txt at the next frame. Nothing is written while it runs.");
             const std::string report = fprof::latest_report();
             note("%s", report.empty() ? "The first report comes after 120 frames." : report.c_str());
         }
