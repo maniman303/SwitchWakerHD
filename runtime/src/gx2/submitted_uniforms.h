@@ -38,6 +38,17 @@ struct Range {
 
 // sorts by address and keeps one entry per address (the largest size)
 inline void dedupe(std::vector<Range>& r) {
+  // (2026-12-08) a display list's ranges come from its published entry, which publish() already deduped in this
+  // order, so the sort below is pure overhead for the common case: one linear check, and only a list that is not
+  // already in order is sorted (a hundred addresses, ~0.4 ms a frame on the submitting thread)
+  bool inOrder = true;
+  for (size_t i = 1; i < r.size(); ++i) {
+    if (r[i - 1].addr > r[i].addr || (r[i - 1].addr == r[i].addr && r[i - 1].size <= r[i].size)) {
+      inOrder = false;
+      break;
+    }
+  }
+  if (inOrder) return;
   std::sort(r.begin(), r.end(), [](const Range& a, const Range& b) {
     return a.addr != b.addr ? a.addr < b.addr : a.size > b.size;
   });
@@ -112,7 +123,10 @@ public:
       if (!size || !readable(r.addr, size)) continue;
       total += (size + 15) & ~15u;
     }
-    bytes_.resize(total + kTail);
+    // (2026-12-08) grow only: the bytes past this call's ranges are never reached through an entry (locate's
+    // bounds are per entry), so the buffer does not have to be zero-filled again every time its size changes
+    const size_t need = total + kTail;
+    if (bytes_.size() < need) bytes_.resize(need);
     size_t at = 0;
     for (const Range& r : ranges) {
       const uint32_t size = std::min(r.size, kMaxBlock);
