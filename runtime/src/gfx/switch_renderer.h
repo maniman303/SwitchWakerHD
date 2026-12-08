@@ -89,13 +89,6 @@ enum DrawOpt : int {
     // (docs/grass-batching-o1-replay-plan.md). kOptDrawDirect: a continuation copies its block, binds it and draws
     // instead of going through the 2-piece planner (docs/grass-batching-o1-draw-time.md 6.5; WWHD_DK_DIRECT).
     kOptDrawRuns, kOptDrawReplay, kOptDrawDirect,
-    // the 2026-12-08 optimization that stayed, an A/B switch saved in settings.ini: the larger shader and
-    // texture lookup tables (O3). (The depth-only pixel variant and the color-state skip measured no effect,
-    // and grouped ufBlock writes regressed: removed.)
-    kOptBigLookup,
-    // the register path skips bookkeeping for registers that have none, and breaks a same-state
-    // continuation once per write instead of once per register (WWHD_DK_REG_NOWORK)
-    kOptRegNoWork,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:
@@ -105,11 +98,9 @@ int shader_compile_threads();
 void set_shader_compile_threads(int n);
 bool draw_opt(int which);
 void set_draw_opt(int which, bool on);
-// guest MEM2 imported for the GPU (zero-copy vertex, index and uniform buffers): on by default, saved; see
-// gfx/deko/dk.h import_*. Not available when the kernel cache operations are not exposed to the process.
+// guest MEM2 imported for the GPU (zero-copy vertex, index and uniform buffers); see gfx/deko/dk.h import_*.
+// Always on when the kernel cache operations are exposed to the process.
 bool import_guest();
-void set_import_guest(bool on);
-bool import_guest_available();
 // texture eviction (gfx/deko/surfaces.cpp, issue #11): frames a texture may stay unused before it leaves the image
 // heap (0: only under memory pressure); evict_textures_now: every texture unused for a few frames goes at the next
 // frame. Any thread (the debug server's "evict")

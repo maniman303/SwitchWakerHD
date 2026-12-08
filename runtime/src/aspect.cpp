@@ -45,7 +45,6 @@
 #include <vector>
 
 #include "gx2/gx2_cmd.h"
-#include "frame_profile.h"
 #include "gfx/renderer.h"
 #include "runtime.h"
 #include "screen_mode.h"
@@ -761,10 +760,7 @@ extern "C" void hook_02877100(Cpu* c) {
     // A layout's root: deko3d's edge smoothing starts before the HUD (issue #58), and desktop renderers
     // may need to end the 3D scene before it. Neither command is emitted when its renderer does not want it.
     if (!ld32(pane + kPaneParent)) {
-        if (render::hud_marks_wanted()) {
-            gx2::emit(gx2::OP_HUD_MARK, nullptr, 0);
-            fprof::set_tag(fprof::kTagHud);  // (frame_profile.h) the HUD / 2D layer starts here
-        }
+        if (render::hud_marks_wanted()) gx2::emit(gx2::OP_HUD_MARK, nullptr, 0);
 #ifndef __SWITCH__
         if (hud_layout::marked()) gx2::emit(gx2::OP_HUD_LAYOUT, {});
 #endif

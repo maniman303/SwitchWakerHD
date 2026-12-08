@@ -55,6 +55,8 @@ namespace draw_batch {  // (gfx/draw_batch.h: defined here, once; draw_runs.h)
 thread_local const Batch* t_current = nullptr;
 thread_local bool t_consumed = false;
 thread_local bool t_stateBroken = false;
+thread_local bool t_immediateBroken = false;  // (2026-12-08) the same, without the uniform registers
+thread_local uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
 CanHold g_canHold = nullptr;
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
@@ -224,10 +226,6 @@ static bool g_key_dirty = false;      // WWHD_VK_SHADER_KEY_DIRTY=1
 static bool g_collect_stats = false;  // WWHD_VK_STATS (Vulkan)
 static bool g_classify = false;       // render-thread profiler on (rprof::enabled(); updated at each swap)
 
-std::atomic<bool> g_regNoWork{[] {  // (this fork) the Dev tab's switch, on by default
-    const char* e = getenv("WWHD_DK_REG_NOWORK");
-    return !(e && *e == '0');
-}()};
 // per register: its change needs no bookkeeping beyond the copy (apply_regs_now's general path)
 static uint8 g_reg_nowork[kNumRegs];
 
@@ -310,6 +308,8 @@ static inline bool vs_block_address(uint32 reg) {
 // a changed register that is not such an address: the next draw cannot continue the last one
 static inline void note_changed_reg(uint32 reg) {
     if (!draw_batch::state_broken() && !vs_block_address(reg)) draw_batch::state_broken() = true;
+    // (2026-12-08) and the same for a continuation drawn now (draw_batch.h: immediate_broken)
+    if (!draw_batch::immediate_broken() && !vs_block_address(reg)) draw_batch::immediate_broken() = true;
 }
 // the commands that leave a same-state continuation possible: register writes (noted in apply_regs, which compares the
 // values) and draws (the renderer compares their arguments, programs and block addresses). Everything else may change
@@ -437,6 +437,14 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         // (deko3d, 6.3) the uniform registers are not block addresses, so a changed word here ends a same-state
         // continuation. The words are compared only while one is still possible, where the comparison was done for
         // every write before anyway (draw_runs write_breaks); once the state is broken the copy alone says so.
+        // (2026-12-08) the bank of the write: a continuation drawn now keeps every binding of the draw before it
+        // and only repacks that stage's uniform block (draw.cpp alu_continue). Set for any uniform-register write:
+        // the pack itself finds the values unchanged when they are.
+        {
+            const uint32_t vsBank = mmSQ_ALU_CONSTANT0_0 + 0x400;
+            if (first < vsBank) draw_batch::alu_changed() |= 1u;
+            if (first + n > vsBank) draw_batch::alu_changed() |= 2u;
+        }
         if (!draw_batch::state_broken() && !same_words(d, v, n)) draw_batch::state_broken() = true;
 #endif
         g_dirty_groups |= 1u << kSgAluConst;
@@ -491,9 +499,10 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         if (outsideVsBlocks) {
             brokeOnce = true;
             draw_batch::state_broken() = true;  // some word of this write changed (same_words was false)
+            draw_batch::immediate_broken() = true;
         }
 #endif
-        const bool nowork = brokeOnce && !classify && g_regNoWork.load(std::memory_order_relaxed);
+        const bool nowork = brokeOnce && !classify;  // (no shader key bits, no category, not a block address)
         for (uint32 i = 0; i < n; i++) {
             const uint32 reg = first + i, old = g_regs[reg];
             if (old == v[i]) continue;
@@ -680,6 +689,18 @@ void note_uniform_block_on(uint32 addr, uint32 size) {
 }
 const uint8_t* submitted_uniform_block(uint32 addr, uint32 size) {
     return g_snap_active ? g_snap_active->find(addr, size) : nullptr;
+}
+const uint8_t* submitted_uniform_block_held(uint32 addr, uint32 size, uint32& held) {
+    held = 0;
+    if (!g_snap_active) return nullptr;
+#if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
+    uint32 got = 0;
+    const uint8_t* bytes = g_snap_active->find_held(addr, got);
+    held = got;
+    return got >= size ? bytes : nullptr;
+#else
+    return g_snap_active->find(addr, size);  // (other renderers: the plain lookup; held stays 0)
+#endif
 }
 uint64_t submitted_uniforms_id() { return g_snap_active ? g_snap_active->id() : 0; }
 #if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
@@ -1042,12 +1063,6 @@ static void render_sync(int site = kSyncShutdown) {
             const uint64_t waitedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count());
             sync_stat(site, waited);
             fprof::add(fprof::kMainWait, waitedNs);  // (frame_profile.h)
-            fprof::wait_site(site == kSyncDrawDone ? fprof::kWaitDrawDone
-                             : site == kSyncCopySurface ? fprof::kWaitCopySurface
-                             : site == kSyncFlip || site == kSyncVsyncFlip ? fprof::kWaitFlip
-                             : site == kSyncVsyncUncapped ? fprof::kWaitVsync
-                             : site == kSyncSaveState ? fprof::kWaitSaveState : fprof::kWaitOther,
-                             waitedNs);
 #ifdef WWHD_VK_SMOOTH
             if (gfxvk::frame_breakdown::enabled()) {  // (gfx/vulkan/frame_breakdown.h)
                 const auto end = std::chrono::steady_clock::now();
@@ -1100,8 +1115,7 @@ void drawoff_wait(uint64_t id) {
     const uint64_t waitedNs = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(waited).count());
     sync_stat(kSyncDrawDone, waited);
     fprof::add(fprof::kMainWait, waitedNs);
-    fprof::wait_site(fprof::kWaitDrawDone, waitedNs);
-#ifdef WWHD_VK_SMOOTH
+    #ifdef WWHD_VK_SMOOTH
     if (gfxvk::frame_breakdown::enabled()) {  // (gfx/vulkan/frame_breakdown.h)
         const auto end = std::chrono::steady_clock::now();
         gfxvk::frame_breakdown::game_wait(kSyncDrawDone, int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>((end - waited).time_since_epoch()).count()),
@@ -1213,8 +1227,6 @@ static void emit_host(Op op, std::initializer_list<uint32> payload) {
 }
 
 // (frame_profile.h) the pass tag: host-only, so it keeps the order it was written in even while a display
-// list is being recorded (a recorded tag is replayed when that list is called, not where it was written)
-void profile_tag(uint32 tag) { emit_host(OP_PROFILE_TAG, {tag}); }
 
 #ifdef WWHD_DECOMP_FAST
 // cheapib stage 2 (game thread, top level): a replayed pass's vertex writes, in order with its calls
@@ -1366,6 +1378,7 @@ static void set_context(uint32 ctx) {
     g_register_blocks.touch(uint32(REGADDR::VGT_PRIMITIVE_TYPE), 1);
     // (deko3d, 6.3) a context load writes the register file directly: whatever a continuation would have reused is gone
     draw_batch::state_broken() = true;
+    draw_batch::immediate_broken() = true;
     ensure_reg_tables();
     if (g_register_blocks.restore(g_regs, g_shadow, [](uint32 reg, uint32 old, uint32 value) {
         return !(g_reg_class[reg] & kRcShaderIrrelevant) && g_key_bits.changed(reg, old, value);
@@ -1415,7 +1428,7 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     // what each one changed) nor a draw (the renderer compares its arguments, programs and block addresses) may change
     // what a draw does without a register showing it: the next draw cannot continue the last one. Run detection has no
     // other business in the command loop.
-    if (!keeps_sequence(op)) draw_batch::state_broken() = true;
+    if (!keeps_sequence(op)) draw_batch::state_broken() = true, draw_batch::immediate_broken() = true;
 #endif
     if (run_census::on()) [[unlikely]] {  // (diagnostics: draw_run_census.h)
         if (op == OP_SET_REGS) { if (n && p[0] < kNumRegs && n - 1 <= kNumRegs - p[0]) run_census::regs(g_regs, p[0], p + 1, n - 1); }
@@ -1456,9 +1469,6 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
 #endif
     switch (op) {
     case OP_DEBUG_CONTEXT: g_draw_context.store(n ? p[0] : 0, std::memory_order_relaxed); return;
-    case OP_PROFILE_TAG:  // (frame_profile.h) the pass tag of the commands that follow
-        if (n) fprof::execute_tag(fprof::Tag(p[0]));
-        return;
     case OP_SUBMITTED_UNIFORMS:
 #ifdef WWHD_DECOMP_FAST
         // drawoff c2 (drawoff/drawoff.h): words 2-3 the call's vertex copies; 5 words: a bind's copy outside lists
@@ -1507,7 +1517,7 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     rprof::op_end(kind, started);
     if (op == OP_SWAP) {
         rprof::frame_end(n >= 2 && p[1]);  // applies a change of the profiling setting
-        fprof::frame_end(n >= 2 && p[1]);  // (frame_profile.h: the frame profile's window)
+        fprof::frame_end();  // (frame_profile.h: the frame profile's window)
         g_classify = rprof::enabled();
     }
 }
@@ -2697,7 +2707,7 @@ HLE(gx2, GX2GetSwapStatus) {
 }
 HLE(gx2, GX2SetSwapInterval) { g_swap_interval.store(std::max<uint32>(arg(c, 0), 1), std::memory_order_relaxed); }
 HLE(gx2, GX2WaitForVsync) {
-    fprof::Scope fprofVsync(fprof::kMainWait, fprof::kWaitVsync);  // (frame_profile.h: the flip / display wait)
+    fprof::Scope fprofVsync(fprof::kMainWait);  // (frame_profile.h: the flip / display wait)
 #ifdef WWHD_VK_SMOOTH
     struct VsyncRow {  // (gfx/vulkan/frame_breakdown.h)
         int64_t start = gfxvk::frame_breakdown::enabled() ? int64_t(gfxvk::frame_breakdown::now_ns()) : 0;
@@ -2903,6 +2913,7 @@ void gx2_ss_load(ss::Reader& r) {
     r.bytes(g_regs, sizeof g_regs);
     forward::note(0, g_regs, kNumRegs);
     draw_batch::state_broken() = true;  // (deko3d, 6.3) every register was just rewritten
+    draw_batch::immediate_broken() = true;
     g_register_blocks = {};
     g_register_blocks.include(g_regs);
     g_contexts.clear();

@@ -67,9 +67,6 @@ enum Op : uint32_t {
     // (this fork, issue #58) a layout's root pane is drawn (aspect.cpp Pane::Draw) while edge smoothing is on: the
     // game begins its HUD / 2D layer in the target bound now (backend hud_mark); no payload. OP_LAYOUT_ROOT counts too
     OP_HUD_MARK,
-    // (this fork) frame profile (frame_profile.h): the pass the commands that follow belong to, payload: fprof::Tag.
-    // Set at pass boundaries (shadow pass, the play scene's draw, the HUD, present); counters are split by it
-    OP_PROFILE_TAG,
     OP_COUNT,
     // native draw packets (native_draw.h): emitted and executed only by WWHD_NATIVE_DRAW=ON builds (decomp build, fast
     // mode); declared in every build, after OP_COUNT, so that no other value or OP_COUNT changes. Recorded like any command:
@@ -96,9 +93,6 @@ extern std::string (*g_draw_context_provider)();
 std::string current_draw_context();
 // emit a command (records into the active display list, or executes now)
 void emit(Op op, const uint32_t* payload, uint32_t n);
-// (frame_profile.h) the pass tag of the commands that follow: host-only, never recorded into a display
-// list (a recorded tag is replayed when the list is called, out of the order it was written in)
-void profile_tag(uint32_t tag);
 inline void emit(Op op, std::initializer_list<uint32_t> payload) { emit(op, payload.begin(), (uint32_t)payload.size()); }
 // Producer-thread state: recorded commands may be replayed after a mode change.
 bool recording_display_list();
@@ -113,6 +107,8 @@ inline void note_uniform_block(uint32_t addr, uint32_t size) {
 // render thread: the bytes the block at addr held when the display list being executed was submitted
 // (submitted_uniforms.h); nullptr: read guest memory. id: changes with every submission (0: none).
 const uint8_t* submitted_uniform_block(uint32_t addr, uint32_t size);
+// the same, with how many bytes of the block the snapshot holds (one lookup instead of find + covers)
+const uint8_t* submitted_uniform_block_held(uint32_t addr, uint32_t size, uint32_t& held);
 uint64_t submitted_uniforms_id();
 #if defined(WWHD_DECOMP_FAST) || defined(WWHD_HAS_DEKO3D)
 // render thread: is the block at addr held by the display-list snapshot being executed? (draw_runs.h/batch_dk.cpp:

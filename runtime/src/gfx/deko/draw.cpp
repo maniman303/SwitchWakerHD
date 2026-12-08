@@ -50,6 +50,16 @@ namespace gfxdk {
 
 bool g_traceFrame = false, g_captureDraws = false;
 
+// The ufBlock (P4 resources lane, WWHD_DK_UF_CACHE): 0 = pack_uniforms into a new stream slice every draw (P2's
+// path); 1 = a copy per shader, a new slice only when a value changed; 2 (default) = the copy per shader in one
+// slice per frame, changed pieces pushed into it (dkCmdBufPushConstants), the address unchanged (no rebind).
+const int g_ufMode = [] {
+    const char* e = getenv("WWHD_DK_UF_CACHE");
+    if (!e || !*e) return 2;
+    const int v = atoi(e);
+    return v < 0 || v > 2 ? 2 : v;
+}();
+
 // ---- the HUD's start from the game (issue #58), for edge smoothing (FXAA): the render thread's OP_LAYOUT_ROOT /
 // OP_HUD_MARK (aspect.cpp, Pane::Draw of a layout's root, emitted only while FXAA is on) say that the game begins a
 // layout (its HUD, menus, messages, the map, the screen wipes) in the target bound now. One into the picture shown
@@ -289,7 +299,7 @@ inline TextureCacheEntry& texture_table_entry(const uint32_t* words, const uint3
     for (int i = 0; i < 7; i++) h = (h ^ words[i]) * 0x100000001B3ull;
     for (int i = 0; i < 3; i++) h = (h ^ sampler[i]) * 0x100000001B3ull;
     // the A/B switch keeps the old 1024-entry table when off (a subset of the same array)
-    const uint32_t mask = g_bigLookup.load(std::memory_order_relaxed) ? kTextureTableSize - 1 : 1023;
+    const uint32_t mask = kTextureTableSize - 1;
     return textureTable[(h ^ (h >> 29) ^ (h >> 47)) & mask];
 }
 inline bool texture_entry_hit(const TextureCacheEntry& e, const uint32_t* words, const uint32_t* sampler, bool compare) {
@@ -301,12 +311,7 @@ inline bool texture_entry_hit(const TextureCacheEntry& e, const uint32_t* words,
 // The ufBlock (P4 resources lane, WWHD_DK_UF_CACHE): 0 = pack_uniforms into a new stream slice every draw (P2's
 // path); 1 = a copy per shader, a new slice only when a value changed; 2 (default) = the copy per shader in one
 // slice per frame, changed pieces pushed into it (dkCmdBufPushConstants), the address unchanged (no rebind)
-const int g_ufMode = [] {
-    const char* e = getenv("WWHD_DK_UF_CACHE");
-    if (!e || !*e) return 2;
-    const int v = atoi(e);
-    return v < 0 || v > 2 ? 2 : v;
-}();
+
 
 // Round 40 (the 22 fps views of Outset at stock clocks: the render thread at 998 ms/s). Each is on unless its
 // switch is 0 (settings.ini [dev]), and the Dev tab turns it off and on while the game runs (gfxsw::set_draw_opt):
@@ -349,24 +354,19 @@ struct ResourcePerf {
 struct Lap {
     bool on;
     uint64_t at;
-    uint64_t* stage;  // this sampled draw's raw ns per stage (lookup, index, resource, state, submit), or null
-    void operator()(uint64_t& total, fprof::Part part, fprof::Counter counter) {
+    void operator()(uint64_t& total, fprof::Part part) {
         if (!on) return;
-        const uint64_t now = now_ns(), raw = now - at, d = raw * kDrawTimeSample;
+        const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
         total += d;
         fprof::add(part, d);  // (frame_profile.h: the sampled draw scaled to per-frame time)
-        fprof::count(counter, d);
-        if (stage) stage[int(counter) - int(fprof::kCountLookupNs)] += raw;
         at = now;
     }
     void sub(uint64_t& part) {
         if (!on) return;
-        const uint64_t now = now_ns(), raw = now - at, d = raw * kDrawTimeSample;
+        const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
         part += d;
         R.perf.resourceNs += d;
         fprof::add(fprof::kShading, d);
-        fprof::count(fprof::kCountResourceNs, d);
-        if (stage) stage[2] += raw;
         at = now;
     }
 };
@@ -471,6 +471,7 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
     // read zeros past the guest's data, and the hardware rounds a constant buffer's bound size up to 256
     // bytes, so unpadded it would read the next upload's data). Reads past the bound range return zero.
     const uint32_t block = sh->vertex ? mmSQ_VTX_UNIFORM_BLOCK_START : mmSQ_PS_UNIFORM_BLOCK_START;
+    const uint64_t submission = gx2::submitted_uniforms_id();  // (loop-invariant: one call a stage, not one a block)
     for (int k = 0; k < sh->uboCount; k++) {  // (the blocks with a slot, dk_shaders.h)
         const int i = sh->uboList[k];
         const int slot = sh->uboSlot[i];
@@ -484,7 +485,6 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
             const uint32_t copy = std::min(size, bound);
             UboMemo& m = uboMemo[stage][i];
             const uint64_t frame = R.frame + 1;
-            const uint64_t submission = gx2::submitted_uniforms_id();
             if (m.addr == addr && m.copy == copy && m.bound == bound && m.frame == frame &&
                 m.gen == R.streamGen && m.submission == submission && m.slice) {
                 slice = m.slice;
@@ -719,6 +719,27 @@ struct SameStateDraw {
 };
 SameStateDraw g_sameDraw;
 draw_batch::Batch g_sameBatch;  // the 2-piece batch a continuation is planned with (BSS: 64 KiB)
+
+// (2026-12-08) The shadow casters write each model's matrix into the *uniform registers* and draw the same geometry
+// again, one draw a caster. No binding of the draw before changed (draw_batch::immediate_broken(): no register write
+// outside the uniform registers, no other command), so such a draw needs its packed block gathered again and nothing
+// else: same programs, targets, textures, viewport, scissor, pipeline, vertex and index buffers. The grass
+// continuation above cannot serve it: that one is for block *addresses* moving (a matrix in a uniform block) and is
+// held/replayed, while a held draw would be replayed after the registers moved on (draw_batch.h, state_broken).
+struct AluDraw {
+    bool valid = false;
+    uint64_t frame = ~0ull, stateEpoch = 0, epoch = 0, streamGen = 0;
+    Shader* vs = nullptr;
+    Shader* ps = nullptr;
+    bool depthOnly = false;
+    uint32_t prim = 0, count = 0, indexType = 0, indexAddr = 0, baseVertex = 0, instances = 0, trim = 0;
+    uint32_t vsProgram = 0, vsSize = 0, psProgram = 0, psSize = 0;
+    uint32_t blockAddr[16] = {};  // (a moved block changes a binding: this path does not redo bindings)
+    DkPrimitive mode = DkPrimitive_Triangles;
+    bool indexed = false;
+    IndexList indices;
+};
+AluDraw g_aluDraw;
 
 template <int Type, class Out>
 void build_indices(const uint8_t* src, uint32_t count, uint32_t prim, bool restart, uint32_t restartIndex,
@@ -1045,12 +1066,11 @@ uint32_t prim_key(const uint32_t* r, uint32_t prim) {
 DrawSkips g_drawSkips;
 std::atomic<bool> g_fixedSkip{env_switch("FIXED_SKIP", true)};
 std::atomic<bool> g_depthOnly{env_switch("DEPTH_ONLY", true)};
+
 std::atomic<bool> g_texSharedCache{env_switch("TEX_SHARED_CACHE", true)};
 std::atomic<bool> g_vtxLayoutCache{env_switch("VTX_LAYOUT_CACHE", true)};
 std::atomic<bool> g_regGens{env_switch("REG_GENS", true)};
 std::atomic<bool> g_targetMemo2{env_switch("TARGET_MEMO2", true)};
-// the Dev tab's A/B switch for the larger lookup tables (dk.h; on by default)
-std::atomic<bool> g_bigLookup{env_switch("BIG_LOOKUP", true)};
 // (the title screen round) the three caches of draws and shader lookups, and the reused-target clear of the flicker
 // fix: all on unless their env switch is 0
 std::atomic<bool> g_indexDirect{env_switch("INDEX_DIRECT", true)};
@@ -1807,7 +1827,97 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
     return true;
 }
 
-// the full path just drew this draw: the state it bound is the one a continuation is checked against
+// (2026-12-08) A draw that only changed uniform registers, drawn now rather than held: re-gather that stage's packed
+// block into this frame's slice and issue the draw. Mode 2 keeps a shader's slice address for the frame (the changes
+// are pushed into it), so the binding the last full draw made is still the right one; mode 1 moves it and would need
+// a rebind, so it declines (it is the slower mode anyway: docs/resource-stage-cost.md §R3). False: the full path
+// draws it (and becomes the new reference).
+bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
+                  uint32_t baseVertex, uint32_t instances) {
+    if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
+    if (!g_aluDraw.valid || !g_aluDraw.vs) return false;
+    if (draw_batch::immediate_broken()) return false;
+    const uint32_t alu = draw_batch::alu_changed();  // bit 0: the pixel stage's bank, bit 1: the vertex stage's
+    // each caster's matrix block is its own: the vertex stage's blocks move from draw to draw
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < 16; ++i)
+        if (r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] != g_aluDraw.blockAddr[i]) changed |= 1u << i;
+    if (!alu && !changed) return false;
+    // mode 2 keeps a shader's slice address for the frame: the binding the last full draw made is still the right one.
+    // Mode 1 moves it and would need a rebind (it is the slower mode anyway: docs/resource-stage-cost.md, R3).
+    if (g_ufMode != 2) return false;
+    const AluDraw& s = g_aluDraw;
+    if (s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch || s.streamGen != R.streamGen)
+        return false;
+    if (instances != 1 || s.instances != 1 || prim != s.prim || count != s.count || indexType != s.indexType ||
+        indexAddr != s.indexAddr || baseVertex != s.baseVertex)
+        return false;
+    if (r[mmSQ_PGM_START_VS] != s.vsProgram || r[mmSQ_PGM_START_VS + 1] != s.vsSize ||
+        r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
+        return false;
+    if (is_occlusion(r, true) || is_occlusion(r, false)) return false;  // (the AO fix changes what the pack holds)
+    static StageBindings vsBindings;
+    vsBindings = {};
+    if (changed || (alu & 2)) {
+        // the vertex stage's own resources, resolved again (its blocks moved): prepare_stage's memos make the
+        // unchanged slots free, and bind_stage binds only the ones that differ
+        Lap lap{};
+        if (!prepare_stage(r, s.vs, gs.colors, gs.depth, vsBindings, lap)) return false;
+        RunsTimer packTimer{&g_packNs, &g_packCalls};
+        if (s.vs->bindings.ufBlockSlot >= 0) {
+            const StreamSlice u = pack_uniforms_cached(2, true, *s.vs, r, g_drawScale, g_drawScale,
+                                                       g_unitScale[kVertexStage], false, false);
+            if (!u) return false;
+            vsBindings.ubo[s.vs->bindings.ufBlockSlot] = {u.gpu, u.size};
+            vsBindings.uboMask |= 1u << s.vs->bindings.ufBlockSlot;
+        }
+    }
+    if ((alu & 1) && s.ps && !s.depthOnly && s.ps->bindings.ufBlockSlot >= 0) {
+        // the pixel stage's bindings cannot have moved (a write to any of its registers but the uniform ones broke
+        // immediate_broken), so only its packed block is gathered again into the slice it is already bound from
+        const StreamSlice u = pack_uniforms_cached(2, false, *s.ps, r, g_drawScale, g_drawScale,
+                                                   g_unitScale[kPixelStage], false, false);
+        if (!u) return false;
+    }
+    if (vsBindings.uboMask || vsBindings.texMask) bind_stage(kVertexStage, vsBindings);
+    if (s.indexed)
+        dkCmdBufDrawIndexed(R.cmd, s.mode, s.indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(s.trim), 0);
+    else
+        dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - s.trim, 0);
+    note_draw_recorded();
+    return true;
+}
+
+// The full path just drew this draw: every binding it made is in place, and (if nothing but uniform registers changed
+// since) the next draw with the same arguments and programs may reuse them.
+void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
+                   uint32_t baseVertex, uint32_t instances, Shader* vs, Shader* ps, bool depthOnly, DkPrimitive mode,
+                   bool indexed, const IndexList& indices, uint32_t trim) {
+    AluDraw& s = g_aluDraw;
+    // (a full draw is the new reference: what came before it is not reusable, what it bound is)
+    draw_batch::immediate_broken() = false;
+    draw_batch::alu_changed() = 0;
+    if (instances != 1 || !vs) {
+        s.valid = false;
+        return;
+    }
+    s.valid = true;
+    s.frame = R.frame;
+    s.stateEpoch = R.stateEpoch;
+    s.epoch = gs.epoch;
+    s.streamGen = R.streamGen;
+    s.vs = vs;
+    s.ps = ps;
+    s.depthOnly = depthOnly;
+    s.prim = prim, s.count = count, s.indexType = indexType, s.indexAddr = indexAddr;
+    s.baseVertex = baseVertex, s.instances = instances, s.trim = trim;
+    s.vsProgram = r[mmSQ_PGM_START_VS], s.vsSize = r[mmSQ_PGM_START_VS + 1];
+    s.psProgram = r[mmSQ_PGM_START_PS], s.psSize = r[mmSQ_PGM_START_PS + 1];
+    for (uint32_t i = 0; i < 16; ++i) s.blockAddr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+    s.mode = mode, s.indexed = indexed, s.indices = indices;
+}
+
+
 void note_same_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                     uint32_t baseVertex, uint32_t instances, Shader* vs, DkPrimitive mode, bool indexed,
                     const IndexList& indices, uint32_t trim) {
@@ -1858,10 +1968,14 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // (O1 at draw time) this draw continues the previous full draw: replay it here, no hold
     if (!draw_batch::current() && same_state_continue(r, prim, count, indexType, indexAddr, baseVertex, instances))
         return;
+    // (2026-12-08) only the uniform registers changed since the previous full draw (the shadow casters' matrices):
+    // the bindings are all in place, the draw needs its packed block and nothing else
+    if (!draw_batch::current() && alu_continue(r, prim, count, indexType, indexAddr, baseVertex, instances)) return;
     // (6.3) A full draw binds everything again, so it must not leave the previous draw's state looking reusable: if it
     // bails out below (a skipped draw, a full stream) note_same_draw never runs, and this keeps the next draw off the
     // previous one's state. note_same_draw clears it again at the end, where the new reference is set.
     draw_batch::state_broken() = true;
+    draw_batch::immediate_broken() = true;
     // (WWHD_DK_RUNS) the held run this draw is for (null for an ordinary draw)
     const draw_batch::Batch* const run = draw_batch::current();
     if (run) {
@@ -1884,8 +1998,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         }
     }
     shaders_draw_seen();
-    uint64_t stageNs[5] = {};
-    Lap lap{timed, timed ? now_ns() : 0, timed ? stageNs : nullptr};
+    Lap lap{timed, timed ? now_ns() : 0};
     const uint64_t drawStart = lap.at;
     ((uint32_t*)r)[REGADDR::VGT_PRIMITIVE_TYPE] = prim;
 
@@ -1979,12 +2092,11 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         // (round 45 had 8192 x 2; the 26% hit rate of the Switch measurements left room, and RAM is cheap.
         // The A/B switch uses the old geometry of the same array when off)
         static Combo combos[16384][4];
-        const bool big = g_bigLookup.load(std::memory_order_relaxed);
         uint64_t h = stateHash.vs * 31 + stateHash.ps;
         for (uint32_t v : programs) h = (h ^ v) * 0x100000001B3ull;
-        Combo* set = combos[(h ^ (h >> 29)) & (big ? 16383 : 8191)];
+        Combo* set = combos[(h ^ (h >> 29)) & 16383];
         Combo* hit = nullptr;
-        for (int way = 0; way < (big ? 4 : 2) && !hit; way++) {
+        for (int way = 0; way < 4 && !hit; way++) {
             Combo& w = set[way];
             if (w.epoch == R.shaderEpoch && w.vsState == stateHash.vs && w.psState == stateHash.ps &&
                 !memcmp(w.programs, programs, sizeof programs) && stillValid(w))
@@ -1994,7 +2106,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         Combo* chosen = hit;
         if (!chosen) {
             chosen = &set[0];
-            for (int way = 0; way < (big ? 4 : 2); way++) {
+            for (int way = 0; way < 4; way++) {
                 if (set[way].frame == ~0ull || set[way].epoch != R.shaderEpoch) {
                     chosen = &set[way];
                     break;
@@ -2109,8 +2221,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         for (int i = 0; i < 8; i++)
             volume |= (used & (1 << i)) && (r[mmCB_COLOR0_TILE + i] & gx2::kColorTarget3D);
         if (volume) {
-            fprof::count(fprof::kCountShaderWaits);  // (frame_profile.h)
-            shader_wait(vs);
+                    shader_wait(vs);
             shader_wait(ps);
         }
     }
@@ -2140,8 +2251,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                     if (Surface* c = color_target(r, i, &slice)) c->skippedDrawFrame = R.frame;
                 }
         }
-        fprof::count(fprof::kCountSkippedShader);
-        skip(failed || !vs || !ps ? g_drawSkips.shaderFailed : g_drawSkips.shaderPending);
+            skip(failed || !vs || !ps ? g_drawSkips.shaderFailed : g_drawSkips.shaderPending);
         return;
     }
     // the shaders' hot lines on their way while the indices and targets are worked out (WWHD_DK_PREFETCH)
@@ -2151,7 +2261,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         prefetch_shader(ps);
     }
     vs->drawnFrame = ps->drawnFrame = uint32_t(R.frame);  // (this fork, memory round 2) evict_idle_variants
-    lap(R.perf.lookupNs, fprof::kShading, fprof::kCountLookupNs);
+    lap(R.perf.lookupNs, fprof::kShading);
 
     // (WWHD_DK_RUNS) plan the replayed pieces; a decline here draws nothing and leaves consumed() false
     ReplayPlan replay;
@@ -2194,7 +2304,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     const bool indexed = indices.format >= 0;
     const uint64_t maxVertex = indexed ? uint64_t(indices.maxIndex) + baseVertex : uint64_t(baseVertex) + count - 1;
     const uint64_t firstVertex = indexed ? uint64_t(indices.minIndex) + baseVertex : uint64_t(baseVertex);
-    lap(R.perf.indexNs, fprof::kBaseShape, fprof::kCountIndexNs);
+    lap(R.perf.indexNs, fprof::kShading);
 
     if (prefetch) {  // (their lines have had the index stage to arrive) what they point to, and the units' surfaces
         prefetch_shader_caches(vs);
@@ -2296,6 +2406,11 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             }
         }
     }
+    // How much of the shadow pass could be grouped into fewer GPU draws (instancing / multi-draw): a shadow
+    // draw that differs from the previous shadow draw only in a vertex-shader uniform block's address (the
+    // per-model matrix) is a candidate; everything else (shaders, vertex layout, buffers, primitive, index
+    // format) must match. The counters say whether a native shadow path has a ceiling worth building.
+
     // The target set and the depth test's inputs are part of the memo's key; its result is too.
     if (!(targetHit && tm.resolved)) {
         tm.drawDepth = depth;
@@ -2553,6 +2668,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         }
     }
     // the loose uniforms (ufBlock) of each stage, packed at the targets' scale
+    rprof::mark(rprof::kUniforms);  // (without this the pack's time was counted under "targets")
     for (Shader* sh : {vs, ps}) {
         if (depthOnly && !sh->vertex) continue;
         const int slot = sh->ufBlockSlot;
@@ -2627,8 +2743,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             gs.targetsTextureEpoch = R.textureEpoch;
             gs.colorWriteKnown = false;  // the gap targets' masks
             if (g_traceFrame) trace_pass(colors, depth);
-            fprof::count(fprof::kCountTargetChanges);  // (frame_profile.h)
-            gpu_pass_mark("draw", first >= 0 ? colors[first] : nullptr, depth);
         }
     }
 
@@ -2969,8 +3083,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         g_res.stateFixedNs += (vertexStart - fixedStart) * kDrawTimeSample;
         g_res.stateVertexNs += (now_ns() - vertexStart) * kDrawTimeSample;
     }
-    lap(R.perf.stateNs, fprof::kShading, fprof::kCountStateNs);
-
+    lap(R.perf.stateNs, fprof::kShading);
     rprof::mark(rprof::kVertex);
     // ---- draw
     if (g_shaderCodeLoaded) {  // shader code loaded mid-frame: the shader caches forget it (dk.h)
@@ -3009,22 +3122,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         dkCmdBufDrawIndexed(R.cmd, mode, indices.count, instances, 0, int32_t(baseVertex) - int32_t(trim), 0);
     } else
         dkCmdBufDraw(R.cmd, mode, count, instances, baseVertex - trim, 0);
-    // (frame_profile.h) the draw's exact volumes, and its sampled cost for the histograms
-    if (fprof::enabled()) {
-        const uint32_t drawn = indexed ? indices.count : count;
-        const uint32_t indexBytes = indexed ? drawn * (indices.format == DkIdxFormat_Uint16 ? 2u : 4u) : 0;
-        fprof::count(fprof::kCountDraws);
-        if (instances != 1) fprof::count(fprof::kCountInstanced);
-        fprof::count(fprof::kCountVertices, drawn);
-        fprof::count(fprof::kCountIndexBytes, indexBytes);
-        fprof::count(fprof::kCountTriangles, draw_triangles(prim, drawn));
-        fprof::count(fprof::kCountTextureBinds, uint64_t(vs->texCount) + ps->texCount);
-        if (depth && is_shadow_target(depth)) fprof::count(fprof::kCountShadowDraws);
-        if (timed)
-            fprof::draw_sample(now_ns() - drawStart, prim, drawn, r[mmSQ_PGM_START_VS] << 8, r[mmSQ_PGM_START_PS] << 8,
-                               indexBytes, stageNs);
-    }
-    lap(R.perf.submitNs, fprof::kBaseShape, fprof::kCountSubmitNs);
+    lap(R.perf.submitNs, fprof::kShading);
     rprof::mark(rprof::kRecord);
 
     if (run) {
@@ -3102,6 +3200,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         note_draw_recorded();  // (a held run counted piece 0 and each piece above)
         // (O1 at draw time) the state this full draw bound is what the next same-state draw reuses
         note_same_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, mode, indexed, indices, trim);
+        // (2026-12-08) and the reference for a draw that only changes uniform registers
+        note_alu_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, ps, depthOnly, mode, indexed,
+                      indices, trim);
     }
 }
 }  // namespace

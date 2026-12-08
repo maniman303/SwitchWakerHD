@@ -106,6 +106,5 @@ void trace_draw(const Surface* sampled);  // nullptr: a draw; else a surface the
 void trace_event(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 std::string trace_name(const Surface* s);
 // GPU time per render pass (timestamps by dkCmdBufReportCounter, P3): a pass starts where targets change
-void gpu_pass_mark(const char* kind, const Surface* color, const Surface* depth);
 
 }  // namespace gfxdk

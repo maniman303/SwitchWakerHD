@@ -1373,7 +1373,6 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         return sh;
     }
     ScopedTime timer{R.perf.shaderNs};
-    fprof::count(fprof::kCountShaderTranslations);  // (frame_profile.h)
     if (shader_manifest::enabled()) {  // (this fork) docs/shader-cache-from-dump-plan.md: new in this session
         uint32_t fetchAddress = 0, fetchSize = 0;
         bool compact = false;
@@ -1939,6 +1938,7 @@ struct UniformCache {
     DkGpuAddr gpu = 0;
 };
 
+
 namespace {
 UniformPackStats g_ufStats;
 
@@ -2047,18 +2047,22 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             for (uint32_t slot = 0; slot < c.blockCount; slot++) {
                 if (!(redoSlots & (1u << slot))) continue;
                 const uint8_t* submitted = nullptr;
+                uint32_t held = 0;
                 if (blockAddr[slot]) {
-                    submitted = gx2::submitted_uniform_block(blockAddr[slot], blockSize[slot]);
+                    // one lookup for the bytes and how much of the block the snapshot holds (Snapshot::find_held),
+                    // instead of a find plus a separate covers/binary search per block
+                    submitted = gx2::submitted_uniform_block_held(blockAddr[slot], blockSize[slot], held);
                 }
                 blockSrc[slot] = submitted;
                 // A non-zero block not wholly held by this immutable display-list snapshot still reads guest memory.
-                stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= blockSize[slot]);
+                stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= held);
             }
             auto source = [&](const UniformCache::Op& op) -> const uint8_t* {
                 if (op.block == ~0u) return reinterpret_cast<const uint8_t*>(regs + op.src);
                 const uint32_t slot = op.blockSlot;
                 if (blockSrc[slot] && op.src + 16 <= blockSize[slot]) return blockSrc[slot] + op.src;
-                return blockAddr[slot] ? static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src)) : zeros;
+                if (!blockAddr[slot]) return zeros;
+                return static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src));
             };
             for (const UniformCache::Op& op : c.ops) {
                 if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)

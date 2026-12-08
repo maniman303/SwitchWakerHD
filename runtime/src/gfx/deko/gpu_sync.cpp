@@ -122,8 +122,6 @@ void sync_barrier(DkBarrier mode, uint32_t invalidate, SyncWhy why) {
     }
     dkCmdBufBarrier(R.cmd, mode, invalidate);
     g_count.barriers[size_t(why)]++;
-    fprof::count(fprof::kCountBarriers);  // (frame_profile.h)
-    if (mode == DkBarrier_Full) fprof::count(fprof::kCountFullBarriers);
     if (mode >= DkBarrier_Fragments && (invalidate & DkInvalidateFlags_Image)) g_epoch++;
     if (mode == DkBarrier_Full) g_fullEpoch = g_epoch;
     // a Full barrier waits for the copy engine too: it covers the uploads waiting for theirs

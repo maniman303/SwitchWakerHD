@@ -40,6 +40,18 @@ inline bool& consumed() { return t_consumed; }
 // new reference. So "the next draw may continue the last one" costs the renderer one read and gx2 no hook at all.
 extern thread_local bool t_stateBroken;
 inline bool& state_broken() { return t_stateBroken; }
+// (deko3d, 2026-12-08) state_broken() also breaks on a write of the uniform registers, because a *held* run is
+// replayed later, when those registers hold other values. A continuation that is drawn now has no such problem: a
+// uniform-register write (the per-model matrix of the shadow casters, one per draw) changes only what the renderer
+// gathers into the shader's packed block, not one binding of the draw before it. immediate_broken() is set by every
+// write state_broken() is, except the uniform registers and a vertex-shader block address (alu_changed() records
+// those), so "the next draw has the same bindings" costs the renderer one read. A full draw clears both.
+extern thread_local bool t_immediateBroken;
+inline bool& immediate_broken() { return t_immediateBroken; }
+// the uniform registers that changed since the last full draw: bit 0 the pixel stage's bank (mmSQ_ALU_CONSTANT0_0),
+// bit 1 the vertex stage's (+ 0x400). Only these need the shader's packed block repacked.
+extern thread_local uint32_t t_aluChanged;
+inline uint32_t& alu_changed() { return t_aluChanged; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);

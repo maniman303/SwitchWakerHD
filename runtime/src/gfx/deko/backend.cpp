@@ -1186,8 +1186,6 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
     const PresentUbo p{{1.0f, 1.0f, 1.0f, 1.0f}, {0, 0, 0, linear ? 2 : 1}};  // identity grade, no encoding/FSR, FXAA
     memcpy(u.cpu, &p, sizeof p);
     if (g_traceFrame) trace_event("fxaa %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
-    fprof::RenderTag fprofTag(fprof::kTagPost);
-    gpu_pass_mark("fxaa", nullptr, nullptr);
     forget_state();  // the game's next draw binds its targets and state again
     // the scene complete and the texture cache current before it is sampled
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
@@ -1220,9 +1218,7 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
 bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst) {
     if (!g_presentOk || !g_radialOk || !src.valid || !dst.valid) return false;
     if (g_traceFrame) trace_event("radial blur downsample %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
-    fprof::RenderTag fprofTag(fprof::kTagPost);
-    gpu_pass_mark("radial down", nullptr, nullptr);
-    forget_state();
+        forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
     commit_descriptors();
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
@@ -1270,9 +1266,7 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     if (g_traceFrame)
         trace_event("radial blur %ux%u + %ux%u -> %ux%u, strength %.2f", sharp.pw, sharp.ph, blur.pw, blur.ph, dst.pw,
                     dst.ph, double(p.params[0]));
-    fprof::RenderTag fprofTag(fprof::kTagPost);
-    gpu_pass_mark("radial blur", nullptr, nullptr);
-    forget_state();
+        forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
     commit_descriptors();
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
@@ -1296,11 +1290,6 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
     dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
     return true;
-}
-
-// GPU time per render pass (dk_draw.h): a timestamp in sampled frames
-void gpu_pass_mark(const char* kind, const Surface* color, const Surface* depth) {
-    if (g_gpuPassSampling) gpuPasses.mark(kind, color, depth);
 }
 
 // The frame's commands start here (dk.h): at the first GX2 command that records after a present, or at the
@@ -1370,7 +1359,6 @@ void submit_commands(const char* why) {
         dkQueueFlush(R.queue);
     }
     R.perf.flushes++;
-    fprof::count(fprof::kCountSubmits);  // (frame_profile.h)
     if (!strcmp(why, "draws")) R.perf.midFrameSubmits++;
     const uint64_t flushNs = now_ns() - t0;
     R.perf.flushNs += flushNs;
@@ -1422,7 +1410,6 @@ void present() {
     g_times.presents++;
     const bool gpuBehind = !frame_done(R.frame);  // the GPU is still on the previous frame (dynamic resolution)
     begin_commands();  // (already open when a GX2 command recorded in this frame)
-    fprof::RenderTag fprofPresent(fprof::kTagPresent);  // (frame_profile.h) the present pass and what it records
     {
         uint32_t ww, wh;
         window_wanted(ww, wh);
@@ -1481,7 +1468,6 @@ void present() {
     if (capture) LOG("[dk] capture frame %llu: frame open (fence) %.2f ms, swapchain image %d after %.2f ms",
                      (unsigned long long)frame, double(t1 - t0) / 1e6, slot, double(t2 - t1) / 1e6);
     if (g_traceFrame) trace_event("present");
-    gpu_pass_mark("present", nullptr, nullptr);
     forget_state();  // the present pass binds its own targets and state
     // state the game's draws set that the passes below do not: back to the defaults
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
@@ -1542,8 +1528,7 @@ void present() {
     // the settings overlay (Minus held, overlay/overlay.h), over the picture and the FPS counter
     // (the window's real size: the UI grows with it, overlay.cpp)
     if (ImDrawData* ui = overlay::frame(float(g_winW), float(g_winH), overlay_renderer_init)) {
-        fprof::RenderTag fprofOverlay(fprof::kTagOverlay);
-        overlay_draw(ui, int(g_winW), int(g_winH));
+            overlay_draw(ui, int(g_winW), int(g_winH));
     }
     // (this fork) Eden's deferred start-up bar: over the first frames, for the same second
     boot_splash_present(R.cmd, color, g_winW, g_winH);
@@ -2035,8 +2020,6 @@ bool distance_blur() { return gfxdk::blur_enabled(); }
 void set_distance_blur(bool on) { gfxdk::set_blur(on); }
 float dynamic_res_scale() { return gfxdk::res_scale_shown(); }  // the internal resolution in use (dynamic or not)
 bool import_guest() { return gfxdk::import_guest(); }
-void set_import_guest(bool on) { gfxdk::set_import_guest(on); }
-bool import_guest_available() { return gfxdk::import_guest_available(); }
 bool draw_opt(int which) {
     using namespace gfxdk;
     switch (which) {
@@ -2057,8 +2040,6 @@ bool draw_opt(int which) {
     case kOptDrawRuns: return deko_batch::runs_on();
     case kOptDrawReplay: return deko_batch::replay_on();
     case kOptDrawDirect: return deko_batch::direct_on();
-    case kOptBigLookup: return g_bigLookup.load(std::memory_order_relaxed);
-    case kOptRegNoWork: return gx2::g_regNoWork.load(std::memory_order_relaxed);
     default: return false;
     }
 }
@@ -2079,8 +2060,7 @@ void set_draw_opt(int which, bool on) {
         "recent draw caches (WWHD_DK_INDEX_DIRECT, WWHD_DK_RECENT_SHADERS, WWHD_DK_UBO_INPUT_MEMO)",
         "same-state draw runs (WWHD_DK_RUNS)", "replay held runs (WWHD_DK_REPLAY)",
         "a continuation replays itself, without the planner (WWHD_DK_DIRECT)",
-        "the larger shader and texture lookup tables (WWHD_DK_BIG_LOOKUP)",
-        "register writes skip per-register bookkeeping (WWHD_DK_REG_NOWORK)"};
+};
     switch (which) {
     case kOptFixedSkip: g_fixedSkip = on; break;
     case kOptDepthOnly: g_depthOnly = on; break;
@@ -2104,8 +2084,6 @@ void set_draw_opt(int which, bool on) {
     case kOptDrawRuns: deko_batch::set_runs(on); break;
     case kOptDrawReplay: deko_batch::set_replay(on); break;
     case kOptDrawDirect: deko_batch::set_direct(on); break;
-    case kOptBigLookup: g_bigLookup = on; break;
-    case kOptRegNoWork: gx2::g_regNoWork = on; break;
     }
     LOG("[dk] A/B: %s %s from frame %llu (menu)", names[which], on ? "ON" : "OFF", (unsigned long long)R.frame + 1);
 }

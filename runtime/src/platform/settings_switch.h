@@ -63,10 +63,7 @@ constexpr const char* kKeyGamepadPip = "switchGamepadPip";  // the GamePad pictu
 // both off by default and read at the next start, before anything else (main.cpp)
 constexpr const char* kKeyDebugServer = "switchDebugServer";
 constexpr const char* kKeyDevOptions = "switchDevOptions";  // "Show developer options" (Dev tab): the Dev tab; off by default
-constexpr const char* kKeyImportGuest = "switchImportGuest";  // guest MEM2 imported for the GPU (zero-copy buffers); on by default
 // the 2026-12-08 optimization's A/B switch (on by default)
-constexpr const char* kKeyBigLookup = "switchBigLookup";  // larger shader and texture lookup tables
-constexpr const char* kKeyRegNoWork = "switchRegNoWork";  // register writes: per-register bookkeeping skipped
 constexpr const char* kKeyMainSampler = "switchMainSampler";
 // Debug: draws wait for their shaders (shader_wait_switch.h, #49): 0 off (the default) .. 3 always
 constexpr const char* kKeyShaderWait = "switchShaderWait";

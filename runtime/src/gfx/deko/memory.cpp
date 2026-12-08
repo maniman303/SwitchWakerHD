@@ -539,7 +539,6 @@ bool range_for_gpu(uint32_t addr, uint32_t size, DkGpuAddr& gpu) {
 bool import_range(uint32_t addr, uint32_t size, DkGpuAddr& gpu) { return range_for_gpu(addr, size, gpu); }
 
 bool import_guest() { return g_importGuest.load(std::memory_order_relaxed); }
-void set_import_guest(bool on) { g_importGuest.store(on, std::memory_order_relaxed); }
 // cheap (no block made: the menu asks this every frame)
 bool import_guest_available() { return g_importBlock != nullptr || (!g_importFailed && switchcache::available()); }
 // the game wrote [addr, addr + size) (DCFlushRange/DCStoreRange/GX2Invalidate): write it back for the GPU

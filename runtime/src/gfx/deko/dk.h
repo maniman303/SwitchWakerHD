@@ -122,9 +122,6 @@ StreamSlice stream_guest(uint32_t addr, uint32_t size, uint32_t alignment, uint3
 // instead, and the Switch tab and the debug server's "asynccopy" switch it while the game runs.
 StreamSlice stream_guest_vertices(uint32_t addr, uint32_t size, uint32_t alignment);
 
-// the Dev tab's A/B switch for the larger lookup tables (draw.cpp defines it)
-extern std::atomic<bool> g_bigLookup;
-
 // ---- guest MEM2 import (memory.cpp; the Dev tab's WWHD_DK_IMPORT_GUEST, on by default): MEM2 is a deko3d
 // block over the guest memory itself, so vertex, index and uniform binds give the GPU the game's own bytes
 // instead of a per-frame copy (as the Wii U's GPU read game memory). The CPU cache is not coherent with the
@@ -133,8 +130,6 @@ extern std::atomic<bool> g_bigLookup;
 // operations, everything falls back to the per-frame stream.
 extern std::atomic<bool> g_importGuest;
 bool import_guest();
-void set_import_guest(bool on);
-bool import_guest_available();  // the import exists (or could be made) on this host
 // the GPU address of guest [addr, addr + size) when MEM2 is imported (draw.cpp's index path)
 bool import_range(uint32_t addr, uint32_t size, DkGpuAddr& gpu);
 void import_clean(uint32_t addr, uint32_t size);
