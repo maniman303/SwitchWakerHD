@@ -1,0 +1,181 @@
+# Proposal: from 27-28 fps to 30 in the heavy scene
+
+Status: **v2, reviewed twice** (both reviews are at the end, with what they changed). The evidence
+behind every claim is in `docs/findings-30fps.md`.
+
+## The target and the budget
+
+The scene runs at 27-28 fps: a **36 ms** frame. 30 fps is **33.3 ms**, so the plan must remove
+**2.1 ms** - and it plans for ~3 ms so the result is not sitting on the edge.
+
+The main ("game") thread is the limiter: 96-98% run on its own core, core 3 not granted by the
+launcher. Its ~35 ms per frame:
+
+| | ms |
+|---|---:|
+| the game's own recompiled code | ~28 |
+| the sead-worker drain spin | ~2.7 |
+| port work (MEM2 write-backs 1.15, display-list range copy 0.86, command staging 0.54, range dedupe 0.5) | ~3.0 |
+| waits (locks, `GX2DrawDone`) | ~1.1 |
+
+The render thread is busy 27.5-30 ms and idle 5-6 ms per frame: it is not the limiter.
+
+## Why this route and not the others
+
+- **Render-thread work cannot raise fps here.** Repeatedly measured: O1 draw continuations cut 2.4-3.4 ms
+  off the render thread and moved fps by 0 (docs/grass-batching-o1-draw-time.md:84-120).
+- **A native renderer cannot either, at a sane cost.** The survey (findings section D): the native draw
+  path is off on Switch by design and removes render-thread time; a fully native renderer is a rewrite
+  of the game's renderer, not a backend swap.
+- **Clocks are out** (the owner's rule; the AGENTS.md paragraph).
+- **PGO is the largest measured lever and is out of scope by design** (-5.4 to -6.1% main thread,
+  `docs/pgo-progress.md:91-95`; off in player builds, issue #90). It is mentioned only because it would
+  settle the target if the owner ever turns it on.
+
+What is left is the main thread, and on it: the recompiler's generated code (the game's 28 ms, which
+is ours to generate better), the worker spin, and the port's 3 ms.
+
+## The plan
+
+Each step is **one** change, A/B'd alone, with its own verification and rollback. Steps 1-5 carry the
+plan; 6 is the margin; 7 is the insurance.
+
+Expected values are main-thread milliseconds; ranges are honest (evidence-backed low, optimistic high).
+
+### 1. Callee summaries with mods present (recompiler)
+
+- **Change**: in `fork_passes.py:472`, instead of switching the callee read/write summaries off for the
+  whole program when any mod function exists, seed only the mod-checked functions as unknown.
+- **Evidence**: `build/guest-mods/hooks.txt` lists exactly 2 functions (both HD minimap). The shipping
+  `build/gen` has **0** `PPC_RELOAD_SKIPPED`; the mod-less baseline has 31,386 blocks with 373,687
+  elided reloads and 148,081 fewer stores. The whole write-back elision (A2+B) measured **-2.0 to -4.5%
+  main thread** at stock clocks (`docs/pgo-progress.md:67-72`); the volatile half is what is missing.
+- **Expected**: 0.5-1.1 ms.
+- **Risk**: medium - a mis-summarised callee corrupts a register value.
+- **Verify**: offline diff of `build/gen` (reload/stores per function), `WWHD_RECOMP_NONLEAF_CHECK=1`,
+  lockstep, then an A/B with the HD minimap active.
+- **Rollback**: a one-line revert of the seeding.
+
+### 2. Emulated-core-2 guest threads prefer core 0 when core 3 is absent (scheduling)
+
+- **Change**: a `[dev]` switch (and a debug command, like `guestcore3`) that makes `place_guest_thread`
+  give emulated-core-2 threads core 0 instead of core 2. Then the sead workers stop sharing the render
+  thread's core.
+- **Evidence**: core 2 93% (render thread above every guest thread) vs core 0 35-40%; the workers run
+  23%; the same move with a free core gave **+1.9% fps** (`docs/guest-core3-plan.md:38`).
+- **Expected**: 0-0.7 ms (the precedent had a free core; core 0 also has audio).
+- **Risk**: medium - audio starvation, cache migration.
+- **Verify**: `[sched]` per-thread run/wait, `[dk] render thread busy`, fps.
+- **Rollback**: the switch.
+
+### 3. Worker wake latency (scheduling)
+
+- **Change**: flush deferred receiver wakes when the main thread is about to spin in the worker drain
+  (or exempt worker queues from wake deferral).
+- **Evidence**: a send to a sleeping receiver is only marked; the 500 us tick delivers it
+  (`threads.cpp:1781-1828`, `:1888-1901`), and the main thread spins meanwhile without ever blocking.
+- **Expected**: 0-0.4 ms.
+- **Risk**: medium - the deferral exists because waking costs ~20% of main's time in the old profile; too
+  many wake syscalls could cost more than they save.
+- **Verify**: `[main]` send counters (woken at once / deferred), drain self time in the profile, fps.
+- **Rollback**: `WWHD_DEFER_WAKES=1` behaviour restored by the change's own switch.
+
+### 4. Compare-to-branch CR fusion (recompiler)
+
+- **Change**: in the CR liveness pass, when the instruction after a CR writer is a branch reading that
+  field and the field is dead after the branch, use the writer's direct condition and drop the store.
+- **Evidence**: 119,364 masked CR writers; at least 47,208 (40%) are immediately followed by a branch
+  reading them (my strict count) and a liveness scan puts the dead ones at ~76,000. Example verified in
+  the generated code.
+- **Expected**: 0.2-0.7 ms.
+- **Risk**: medium - a wrong deadness decision silently changes a branch.
+- **Verify**: `WWHD_RECOMP_CR_CHECK=1` (poisons every dropped bit and aborts on any read), then lockstep.
+- **Rollback**: revert the pass.
+
+### 5. Small codegen fixes (recompiler)
+
+- **Change**: (a) `ppc_fctiwz` clamp + cast (provably equivalent for NaN/±inf/±0/denormals);
+  (b) callee-saved write-back elision at `PPC_ICALL`; (c) no `PPC_ENTER` in inline leaf copies.
+- **Evidence**: fctiwz is 1.5% of the thread at 10 instructions and 3 branches each; 14,965 ICALL blocks
+  hold 38,353 callee-saved stores with none elided; 765 inline copies all carry `PPC_ENTER`.
+- **Expected**: 0.2-0.5 ms together.
+- **Risk**: low (a), medium-low (b: an EABI-breaking target is the only failure mode), medium (c:
+  preemption points only).
+- **Verify**: a unit test for fctiwz's edge cases, `PPC_ICALL` under `NONLEAF_CHECK`, lockstep.
+- **Rollback**: each is independent.
+
+### 6. Margin (only if steps 1-5 measure short)
+
+- CR and XER.CA in locals for non-leaf functions (0.2-0.5 ms; `PPC_CR_CHECK`).
+- The aspect hook's early out at 16:9 with no fade/rule (0.1-0.3 ms; the hook is port-owned).
+- `WWHD_MSGQ_FAST=ON` (documented -0.4 to -1.1 ms of logic on the phone pair; never on Switch).
+
+### 7. Insurance: fix the hook mechanism, then native mods
+
+- The hook's caller-side cost is the "unknown callee" spill: 12.2 stores + 23.3 reloads per hooked call
+  against 6.2/17.2 for ordinary calls, plus a callee-saved and LR store every time.
+- **Declared hook ABI** (each hook declares reads/writes/calls-original, validated by scanning its
+  source) recovers most of it without changing any interface; then inline bodies or a deciding entry
+  site for simple hooks. Proven precedent for the idea: a `--wrap` alias of one getter took it from
+  2.00% to 0.33% of the main thread.
+- Only then are the B-section mods (the lighting-loop hoist, 0.5-0.8 ms; the collision-group descent,
+  0.4-0.8 ms) worth doing, because their callers stop paying the unknown-callee price.
+
+## Decision points
+
+- After 1-3: if they sum to < 1.5 ms, go to 6 and prepare 7.
+- After 1-5: if < 2.1 ms, do 6.
+- After 6: if still < 2.1 ms, the target needs 7 or PGO - and 7 needs the hook work first.
+
+## What would falsify the proposal
+
+- Step 1 measuring under 0.5 ms (the documented elision cap would then not apply to today's code).
+- Steps 2-3 measuring 0 or negative (the spin would not be worker-latency-bound).
+- The main thread turning out to be vsync-waiting rather than compute-bound on the next console
+  session (the earlier frame-time capture had a large vsync wait; the latest profile has ~3% waits).
+
+## Review 1 - the evidence audit (every number against its source)
+
+Re-checked each figure in the plan against its file; what this changed:
+
+1. **The Round B trap**: `docs/pgo-progress.md` opens with a correction that voids its first console
+   numbers (non-stock clocks). The -2.0..-4.5% figures are from the later **stock-clock** section
+   (`:67-72`), so they are valid - but only those. The proposal cites the stock-clock ones.
+2. **CR adjacency**: my own strict count (branch on the very next line) is 47,208 of 119,364 = **40%**,
+   not the 71% of the finer liveness scan. The 40% is used as the floor; 71% is the hypothesis.
+3. **The +1.9% precedent** was measured moving threads to a *free* core 3, not to core 0. Step 2's
+   expected range was widened down to 0 (from 0.5) and it is behind a switch.
+4. **The 1.50 vs 0.61 ms hook regression is not in the checkout** - it is context, not evidence. The
+   proposal does not rely on it; it relies on the measured per-call spill counts.
+5. **The worker-drain "26% inclusive"** figure was not verified; only the 7.6% self figure is used.
+6. **The native-pipeline main-thread estimate** (-0.45 ms per feature) is an Android number from the
+   changelog: it is a hypothesis, and no part of this plan depends on it.
+7. **"The port owns ~3 ms"** counts self time only: the 1.1 ms of waits is listed separately, and the
+   worker spin is the game's own code.
+
+## Review 2 - the devil's advocate (try to break it)
+
+1. **Is the main thread really compute-bound?** If it were waiting on vsync, removing work would not raise
+   fps. The latest profile shows ~3% waits and 96-98% run; the older frame-time capture had a large vsync
+   wait, so this must be rechecked on the next console session before trusting the plan. (Kept as a
+   falsification condition.)
+2. **Could the render thread become the limiter?** It is busy 27.5-30 ms; a 33.3 ms frame leaves 3-6 ms.
+   Marginal but sufficient. The mirror-image failure is known from O1 (render savings -> no fps), so each
+   A/B measures **both** threads, not just fps.
+3. **Are the percentage estimates inflated?** They are self-time shares converted to savings; the
+   conversion assumes the removed instructions are pure cost. For A1 the static diff (12% of reloads,
+   11% of stores) and the documented elision cap agree, so the range stands - but the low end is the
+   honest default and the plan's median is only ~2.2-2.8 ms, i.e. around the threshold, not safely above.
+4. **Can each step even be measured?** `perf_test.py`'s 95% intervals are +-0.1-0.4 fps; single small
+   steps are below that. Hence: validate each step offline (generated-code diffs, check builds, lockstep)
+   and A/B steps 4-6 together, in one boot set, after 1-3.
+5. **What if a recompiler change miscompiles?** Then a whole scene can look subtly wrong, not crash.
+   The guards are the check builds (`NONLEAF_CHECK`, `CR_CHECK`), lockstep, and the rule that each
+   recompiler change is reverted alone.
+6. **Is there a cheaper 2 ms anywhere else?** PGO is the only lever measured at that size, and it is off
+   by the owner's design. The native renderer costs orders of magnitude more. So no - unless the
+   owner chooses PGO.
+
+Verdict after both reviews: the plan is the best-evidenced path in the tree, its median lands on the
+target, and its weak points (steps 2-3, and the estimates' high ends) are exactly the ones behind
+switches or scheduled for A/B.
