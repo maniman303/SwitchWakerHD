@@ -24,6 +24,7 @@
 #include "../gfx/deko/frame_pacing.h"
 #include "../game_clock.h"
 #include "../render_prof.h"
+#include "../scene_report.h"
 namespace gx2 { extern uint32_t g_render_thread_handle; }  // (gx2_core.cpp: rtcores)
 #include "../mods/mods.h"
 #include "../mods/warps.h"
@@ -262,6 +263,17 @@ debugsrv::Reply asynccopy(const debugsrv::Args& a) { return draw_opt_reply("asyn
 debugsrv::Reply drawruns(const debugsrv::Args& a) { return draw_opt_reply("drawruns", gfxsw::kOptDrawRuns, a); }
 debugsrv::Reply drawreplay(const debugsrv::Args& a) { return draw_opt_reply("drawreplay", gfxsw::kOptDrawReplay, a); }
 debugsrv::Reply drawdirect(const debugsrv::Args& a) { return draw_opt_reply("drawdirect", gfxsw::kOptDrawDirect, a); }
+// "scene [on|off]": the scene report - what a frame is made of by object (draws grouped by programs, buffers
+// and textures, with the repeats a batching path could merge), textures bound and uploaded, shader translations
+// by program, files read, and the per-thread table. Off by default; "scene on" starts a fresh window.
+debugsrv::Reply scene_cmd(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        const bool on = a[0] != "0" && a[0] != "off";
+        scene_report::set_on(on);
+        return debugsrv::ok(std::string("scene report ") + (on ? "on (a new window)" : "off"));
+    }
+    return debugsrv::ok(scene_report::report());
+}
 // "recentcaches [0|1]": the title-screen round's three per-draw caches, one switch (draw.cpp; the Dev tab has it
 // too), on by default, not saved. The reused color target clear is a fix and has no command.
 debugsrv::Reply recentcaches(const debugsrv::Args& a) { return draw_opt_reply("recentcaches", gfxsw::kOptRecentCaches, a); }
@@ -569,6 +581,7 @@ void start() {
     debugsrv::add_command("drawruns", "drawruns [0|1]         same-state draw detection (no hold)", drawruns);
     debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay same-state draws with their changed blocks", drawreplay);
     debugsrv::add_command("drawdirect", "drawdirect [0|1]       a continuation replays itself, not via the planner", drawdirect);
+    debugsrv::add_command("scene", "scene [on|off]         the scene report: draws by object, textures, files, threads", scene_cmd);
     debugsrv::add_command("recentcaches", "recentcaches [0|1]     the title-screen round's three draw caches", recentcaches);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);

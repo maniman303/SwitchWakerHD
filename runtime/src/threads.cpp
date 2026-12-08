@@ -479,12 +479,27 @@ static const bool g_log_longwait = getenv("WWHD_LOG_LONGWAIT") != nullptr;
 static thread_local std::chrono::steady_clock::time_point t_block_start;
 
 namespace threads {
-// share of wall time each thread held / waited for its core since the last report
-void report_sched() {
-    static auto last = std::chrono::steady_clock::now();
+// the window of sched_text: a report covers the time since the previous one (or since sched_reset)
+static std::chrono::steady_clock::time_point g_schedLast = std::chrono::steady_clock::now();
+void sched_reset() {
+    std::lock_guard<std::mutex> lk(g_threads_mutex);
+    g_schedLast = std::chrono::steady_clock::now();
+    for (auto& [g, t] : g_threads) {
+        t->held_ns.exchange(0);
+        t->wait_ns.exchange(0);
+#if defined(__SWITCH__)
+        t->last_cpu_ticks = 0;
+#elif defined(__APPLE__)
+        t->last_cpu_us = 0;
+#endif
+    }
+}
+// share of wall time each thread held / waited for its core since the last report (the [sched] line's text;
+// the scene report asks for it too)
+std::string sched_text() {
     auto now = std::chrono::steady_clock::now();
-    double span = std::chrono::duration<double, std::nano>(now - last).count();
-    last = now;
+    double span = std::chrono::duration<double, std::nano>(now - g_schedLast).count();
+    g_schedLast = now;
     std::lock_guard<std::mutex> lk(g_threads_mutex);
     std::string out;
     for (auto& [g, t] : g_threads) {
@@ -520,8 +535,9 @@ void report_sched() {
                  t->prio, 100.0 * h / span, cpu, 100.0 * w / span);
         out += buf;
     }
-    LOG("[sched]%s", out.c_str());
+    return out;
 }
+void report_sched() { LOG("[sched]%s", sched_text().c_str()); }
 // for a hang: what every guest thread is doing. Locks are only tried (a hang may hold them), so the
 // values can be a little inconsistent; a thread that runs has stale registers in its Cpu.
 void dump_state() {

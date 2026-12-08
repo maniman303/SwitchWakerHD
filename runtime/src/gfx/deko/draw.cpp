@@ -10,6 +10,7 @@
 #include "dk_draw.h"
 #include "frame_profile.h"
 #include "render_prof.h"
+#include "scene_report.h"
 
 #include <algorithm>
 #include <array>
@@ -643,6 +644,7 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
         }
         out.tex[slot] = dkMakeTextureHandle(view, smp);
         out.texMask |= 1u << slot;
+        scene_report::texture_bind(s->addr, s->width, s->height);  // (the scene report; a no-op while off)
     }
     lap.sub(g_res.textureNs);
     return true;
@@ -732,6 +734,7 @@ struct AluDraw {
     uint64_t frame = ~0ull, stateEpoch = 0, epoch = 0, streamGen = 0;
     Shader* vs = nullptr;
     Shader* ps = nullptr;
+    LatteFetchShader* fs = nullptr;  // the fetch shader the vertex streams were built with (rebound here)
     bool depthOnly = false;
     uint32_t prim = 0, count = 0, indexType = 0, indexAddr = 0, baseVertex = 0, instances = 0, trim = 0;
     uint32_t vsProgram = 0, vsSize = 0, psProgram = 0, psSize = 0;
@@ -1679,6 +1682,83 @@ void replay_pieces(const uint32_t* r, const draw_batch::Batch& run, const Replay
     restore_vs_addrs(r, saved);
 }
 
+// ---- the vertex streams of a draw, for the full path and for a continuation that changed only them: the guest
+// bytes as stored (the GLSL decodes them), the attribute and buffer states (bound while they are the last draw's)
+// and the buffers themselves. Vertex trimming: only the vertices from the lowest one the draw reads are copied, and
+// the draw's base vertex moves back by as many (a model's parts share one vertex buffer and each draws its own
+// range); trim is that count. False: the stream is full.
+bool bind_vertex_streams(const uint32_t* r, Shader* vs, LatteFetchShader* fs, uint64_t firstVertex,
+                         uint64_t maxVertex, uint32_t instances, uint32_t& trim) {
+// ---- vertex streams (guest bytes as stored; the GLSL decodes them). Vertex trimming: only the vertices
+// from the lowest one the draw reads are copied, and the draw's base vertex moves back by as many (a
+// model's parts share one vertex buffer and each draws its own range)
+struct Group {
+    uint32_t index, addr, size, stride;
+    bool instance;
+    uint64_t copied;
+};
+Group groups[kVtxBuffers];
+int groupCount = 0;
+// the attribute layout: from the vertex shader's cache, or built (WWHD_DK_VTX_LAYOUT_CACHE)
+const VertexLayout& layout = vertex_layout(r, fs, vs);
+const DkVtxAttribState* const attribs = layout.attribs;
+const uint32_t attribCount = layout.attribCount;
+bool trimmable = firstVertex > 0;
+for (int i = 0; i < layout.groupCount; i++) {
+    const VertexLayout::Group& g = layout.groups[i];
+    const uint32_t base = mmSQ_VTX_ATTRIBUTE_BLOCK_START + g.index * 7;
+    const uint32_t addr = r[base], size = r[base + 1] + 1, stride = (r[base + 2] >> 11) & 0xFFFF;
+    const uint64_t last = g.instance ? instances - 1 : maxVertex;
+    const uint64_t copied = std::min<uint64_t>(size, last * stride + std::max<uint64_t>(g.attributeEnd, stride));
+    if (!g.instance && stride && firstVertex * stride >= copied) trimmable = false;
+    groups[groupCount++] = {g.index, addr, size, stride, g.instance, copied};
+}
+trim = trimmable ? uint32_t(firstVertex) : 0;  // vertices left out of every per-vertex stream
+DkVtxBufferState bufferStates[kVtxBuffers];
+DkBufExtents vtx[kVtxBuffers];
+uint32_t bufferCount = 0, vtxMask = 0;
+for (int i = 0; i < groupCount; i++) {
+    const Group& g = groups[i];
+    const uint64_t skipBytes = g.instance ? 0 : uint64_t(trim) * g.stride;
+    rprof::UploadKind kind(rprof::kUpVertex);
+    const StreamSlice slice =
+        stream_guest_vertices(g.addr + uint32_t(skipBytes), uint32_t(std::max<uint64_t>(g.copied - skipBytes, 4)), 16);
+    if (!slice) return false;
+    R.perf.vertexBytes += g.copied - skipBytes;
+    if (g_traceFrame && (g_traceDraws || g_captureDraws) && g.stride) {
+        char t[48];
+        snprintf(t, sizeof t, " vb%u@%08X stride %u:", g.index, g.addr, g.stride);
+        g_traceVertices += t;
+        const uint64_t first = g.instance ? 0 : firstVertex * g.stride;
+        for (uint64_t b = first; b < std::min<uint64_t>(first + 2ull * g.stride, g.size); b++) {
+            snprintf(t, sizeof t, "%s%02X", (b - first) % g.stride ? "" : " ",
+                     *static_cast<const uint8_t*>(ppc_ptr(g.addr + uint32_t(b))));
+            g_traceVertices += t;
+        }
+    }
+    while (bufferCount <= g.index) bufferStates[bufferCount++] = {0, 0};
+    bufferStates[g.index] = {g.stride, g.instance ? 1u : 0u};
+    vtx[g.index] = {slice.gpu, slice.size};
+    vtxMask |= 1u << g.index;
+}
+// the attributes and buffer states are bound while they are the last draw's
+if (gs.attribCount != attribCount || memcmp(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState))) {
+    dkCmdBufBindVtxAttribState(R.cmd, attribs, attribCount);
+    memcpy(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState));
+    gs.attribCount = attribCount;
+}
+if (gs.bufferStateCount != bufferCount ||
+    memcmp(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState))) {
+    dkCmdBufBindVtxBufferState(R.cmd, bufferStates, bufferCount);
+    memcpy(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState));
+    gs.bufferStateCount = bufferCount;
+}
+bind_runs(vtx, vtxMask, gs.vtx, gs.vtxKnown, [&](uint32_t first, const DkBufExtents* e, uint32_t n) {
+    dkCmdBufBindVtxBuffers(R.cmd, first, e, n);
+});
+    return true;
+}
+
 // ---- O1 at draw time (deko3d): the continuation of a same-state run, no hold
 // ---- (6.5) a continuation that changes one block, without the planner
 // plan_replay's conditions (the shader's decomp, the block's UBO slot or its remapped/support group, the support mode)
@@ -1843,15 +1923,18 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
     // the vertex stage's blocks that moved since they were last handled (gx2 keeps this where the registers are
     // written): each caster's matrix block is its own
     const uint32_t changed = draw_batch::vs_blocks_changed();
-    if (!alu && !changed) return false;
+    // the vertex buffer groups whose registers moved: only those streams are rebound below (the grass alternates
+    // between two meshes, which used to end the continuation at every draw)
+    const uint32_t buffers = draw_batch::vs_buffers_changed();
+    AluDraw& s = g_aluDraw;
+    const bool indexMoved = indexAddr != s.indexAddr || count != s.count;  // a different index list of the same shape
+    if (!alu && !changed && !buffers && !indexMoved) return false;
     // mode 2 keeps a shader's slice address for the frame: the binding the last full draw made is still the right one.
     // Mode 1 moves it and would need a rebind (it is the slower mode anyway: docs/resource-stage-cost.md, R3).
     if (g_ufMode != 2) return false;
-    const AluDraw& s = g_aluDraw;
     if (s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch || s.streamGen != R.streamGen)
         return false;
-    if (instances != 1 || s.instances != 1 || prim != s.prim || count != s.count || indexType != s.indexType ||
-        indexAddr != s.indexAddr || baseVertex != s.baseVertex)
+    if (instances != 1 || s.instances != 1 || prim != s.prim || indexType != s.indexType || baseVertex != s.baseVertex)
         return false;
     if (r[mmSQ_PGM_START_VS] != s.vsProgram || r[mmSQ_PGM_START_VS + 1] != s.vsSize ||
         r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
@@ -1883,10 +1966,48 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
     }
     if (vsBindings.uboMask || vsBindings.texMask) bind_stage(kVertexStage, vsBindings);
     draw_batch::vs_blocks_changed() = 0;  // prepare_stage above has the addresses now (its memo has them)
+    IndexList indices = s.indices;
+    // a different index buffer of the same shape: its list again (index_list is cached per frame and
+    // generation) and the buffer rebound. Only a plain indexed draw: a converted primitive's list is
+    // built from the primitive and may not be the same kind.
+    const bool generated = prim == 5 || prim == 0x12 || prim == 0x13 || prim == 0x14;
+    if (indexMoved) {
+        if (!s.indexed || generated) return false;
+        const bool stripRestart = indexAddr && (prim == 3 || prim == 6) && (r[REGADDR::VGT_MULTI_PRIM_IB_RESET_EN] & 1);
+        indices = index_list(prim == 5 || prim >= 0x12 ? 4u : prim, count, indexType, indexAddr, stripRestart,
+                             r[REGADDR::VGT_MULTI_PRIM_IB_RESET_INDX]);
+        if (!indices.count || !indices.slice) return false;
+        const int restart = stripRestart ? 1 : 0;
+        const uint32_t hostRestart = indices.format == DkIdxFormat_Uint16 ? 0xFFFFu : 0xFFFFFFFFu;
+        if (gs.restart != restart || (restart && gs.restartIndex != hostRestart)) {
+            dkCmdBufSetPrimitiveRestart(R.cmd, restart != 0, hostRestart);
+            gs.restart = restart;
+            gs.restartIndex = hostRestart;
+        }
+        if (gs.indexAddr != indices.slice.gpu || gs.indexFormat != indices.format) {
+            dkCmdBufBindIdxBuffer(R.cmd, DkIdxFormat(indices.format), indices.slice.gpu);
+            gs.indexAddr = indices.slice.gpu;
+            gs.indexFormat = indices.format;
+        }
+    }
+    uint32_t trim = s.trim;
+    if (buffers || indexMoved) {
+        // only the vertex streams (or the indices they are trimmed by) changed: the same fetch shader and
+        // layout, the moved buffers copied and bound
+        const uint64_t maxVertex = s.indexed ? uint64_t(indices.maxIndex) + s.baseVertex
+                                             : uint64_t(s.baseVertex) + s.count - 1;
+        const uint64_t firstVertex = s.indexed ? uint64_t(indices.minIndex) + s.baseVertex : uint64_t(s.baseVertex);
+        if (!bind_vertex_streams(r, s.vs, s.fs, firstVertex, maxVertex, 1, trim)) return false;
+        draw_batch::vs_buffers_changed() = 0;
+    }
     if (s.indexed)
-        dkCmdBufDrawIndexed(R.cmd, s.mode, s.indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(s.trim), 0);
+        dkCmdBufDrawIndexed(R.cmd, s.mode, indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(trim), 0);
     else
-        dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - s.trim, 0);
+        dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - trim, 0);
+    // the continuation chains: the next draw compares against what is bound now
+    s.indexAddr = indexAddr;
+    s.indices = indices;
+    s.trim = trim;
     note_draw_recorded();
     return true;
 }
@@ -1894,13 +2015,14 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
 // The full path just drew this draw: every binding it made is in place, and (if nothing but uniform registers changed
 // since) the next draw with the same arguments and programs may reuse them.
 void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
-                   uint32_t baseVertex, uint32_t instances, Shader* vs, Shader* ps, bool depthOnly, DkPrimitive mode,
-                   bool indexed, const IndexList& indices, uint32_t trim) {
+                   uint32_t baseVertex, uint32_t instances, Shader* vs, Shader* ps, LatteFetchShader* fs,
+                   bool depthOnly, DkPrimitive mode, bool indexed, const IndexList& indices, uint32_t trim) {
     AluDraw& s = g_aluDraw;
     // (a full draw is the new reference: what came before it is not reusable, what it bound is)
     draw_batch::immediate_broken() = false;
     draw_batch::alu_changed() = 0;
-    draw_batch::vs_blocks_changed() = 0;  // this draw bound every block
+    draw_batch::vs_blocks_changed() = 0;   // this draw bound every block
+    draw_batch::vs_buffers_changed() = 0;  // and every vertex buffer
     if (instances != 1 || !vs) {
         s.valid = false;
         return;
@@ -1912,6 +2034,7 @@ void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t in
     s.streamGen = R.streamGen;
     s.vs = vs;
     s.ps = ps;
+    s.fs = fs;
     s.depthOnly = depthOnly;
     s.prim = prim, s.count = count, s.indexType = indexType, s.indexAddr = indexAddr;
     s.baseVertex = baseVertex, s.instances = instances, s.trim = trim;
@@ -1969,11 +2092,16 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     if (!count || !instances || ((prim == 0x13 || prim == 0x14) && count < 4)) return;
     if (r[REGADDR::PA_CL_CLIP_CNTL] & (1 << 22)) return;  // rasterization disabled
     // (O1 at draw time) this draw continues the previous full draw: replay it here, no hold
-    if (!draw_batch::current() && same_state_continue(r, prim, count, indexType, indexAddr, baseVertex, instances))
+    if (!draw_batch::current() && same_state_continue(r, prim, count, indexType, indexAddr, baseVertex, instances)) {
+        scene_report::continued();
         return;
+    }
     // (2026-12-08) only the uniform registers changed since the previous full draw (the shadow casters' matrices):
     // the bindings are all in place, the draw needs its packed block and nothing else
-    if (!draw_batch::current() && alu_continue(r, prim, count, indexType, indexAddr, baseVertex, instances)) return;
+    if (!draw_batch::current() && alu_continue(r, prim, count, indexType, indexAddr, baseVertex, instances)) {
+        scene_report::continued();
+        return;
+    }
     // (6.3) A full draw binds everything again, so it must not leave the previous draw's state looking reusable: if it
     // bails out below (a skipped draw, a full stream) note_same_draw never runs, and this keeps the next draw off the
     // previous one's state. note_same_draw clears it again at the end, where the new reference is set.
@@ -3021,78 +3149,13 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     const uint64_t vertexStart = timed ? now_ns() : 0;
 
     rprof::mark(rprof::kPipeline);
-    // ---- vertex streams (guest bytes as stored; the GLSL decodes them). Vertex trimming: only the vertices
-    // from the lowest one the draw reads are copied, and the draw's base vertex moves back by as many (a
-    // model's parts share one vertex buffer and each draws its own range)
-    struct Group {
-        uint32_t index, addr, size, stride;
-        bool instance;
-        uint64_t copied;
-    };
-    Group groups[kVtxBuffers];
-    int groupCount = 0;
-    // the attribute layout: from the vertex shader's cache, or built (WWHD_DK_VTX_LAYOUT_CACHE)
-    const VertexLayout& layout = vertex_layout(r, fs, vs);
-    const DkVtxAttribState* const attribs = layout.attribs;
-    const uint32_t attribCount = layout.attribCount;
-    bool trimmable = firstVertex > 0;
-    for (int i = 0; i < layout.groupCount; i++) {
-        const VertexLayout::Group& g = layout.groups[i];
-        const uint32_t base = mmSQ_VTX_ATTRIBUTE_BLOCK_START + g.index * 7;
-        const uint32_t addr = r[base], size = r[base + 1] + 1, stride = (r[base + 2] >> 11) & 0xFFFF;
-        const uint64_t last = g.instance ? instances - 1 : maxVertex;
-        const uint64_t copied = std::min<uint64_t>(size, last * stride + std::max<uint64_t>(g.attributeEnd, stride));
-        if (!g.instance && stride && firstVertex * stride >= copied) trimmable = false;
-        groups[groupCount++] = {g.index, addr, size, stride, g.instance, copied};
+    uint32_t trim = 0;
+    if (!bind_vertex_streams(r, vs, fs, firstVertex, maxVertex, instances, trim)) {
+        R.perf.streamFullSkips++;
+        note_targets_dropped();
+        skip(g_drawSkips.streamFull);
+        return;
     }
-    const uint32_t trim = trimmable ? uint32_t(firstVertex) : 0;  // vertices left out of every per-vertex stream
-    DkVtxBufferState bufferStates[kVtxBuffers];
-    DkBufExtents vtx[kVtxBuffers];
-    uint32_t bufferCount = 0, vtxMask = 0;
-    for (int i = 0; i < groupCount; i++) {
-        const Group& g = groups[i];
-        const uint64_t skipBytes = g.instance ? 0 : uint64_t(trim) * g.stride;
-        rprof::UploadKind kind(rprof::kUpVertex);
-        const StreamSlice slice =
-            stream_guest_vertices(g.addr + uint32_t(skipBytes), uint32_t(std::max<uint64_t>(g.copied - skipBytes, 4)), 16);
-        if (!slice) {
-            R.perf.streamFullSkips++;
-            note_targets_dropped();
-            skip(g_drawSkips.streamFull);
-            return;
-        }
-        R.perf.vertexBytes += g.copied - skipBytes;
-        if (g_traceFrame && (g_traceDraws || g_captureDraws) && g.stride) {
-            char t[48];
-            snprintf(t, sizeof t, " vb%u@%08X stride %u:", g.index, g.addr, g.stride);
-            g_traceVertices += t;
-            const uint64_t first = g.instance ? 0 : firstVertex * g.stride;
-            for (uint64_t b = first; b < std::min<uint64_t>(first + 2ull * g.stride, g.size); b++) {
-                snprintf(t, sizeof t, "%s%02X", (b - first) % g.stride ? "" : " ",
-                         *static_cast<const uint8_t*>(ppc_ptr(g.addr + uint32_t(b))));
-                g_traceVertices += t;
-            }
-        }
-        while (bufferCount <= g.index) bufferStates[bufferCount++] = {0, 0};
-        bufferStates[g.index] = {g.stride, g.instance ? 1u : 0u};
-        vtx[g.index] = {slice.gpu, slice.size};
-        vtxMask |= 1u << g.index;
-    }
-    // the attributes and buffer states are bound while they are the last draw's
-    if (gs.attribCount != attribCount || memcmp(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState))) {
-        dkCmdBufBindVtxAttribState(R.cmd, attribs, attribCount);
-        memcpy(gs.attribs, attribs, attribCount * sizeof(DkVtxAttribState));
-        gs.attribCount = attribCount;
-    }
-    if (gs.bufferStateCount != bufferCount ||
-        memcmp(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState))) {
-        dkCmdBufBindVtxBufferState(R.cmd, bufferStates, bufferCount);
-        memcpy(gs.bufferStates, bufferStates, bufferCount * sizeof(DkVtxBufferState));
-        gs.bufferStateCount = bufferCount;
-    }
-    bind_runs(vtx, vtxMask, gs.vtx, gs.vtxKnown, [&](uint32_t first, const DkBufExtents* e, uint32_t n) {
-        dkCmdBufBindVtxBuffers(R.cmd, first, e, n);
-    });
     if (timed) {
         g_res.stateBindNs += (fixedStart - lap.at) * kDrawTimeSample;
         g_res.stateFixedNs += (vertexStart - fixedStart) * kDrawTimeSample;
@@ -3216,8 +3279,20 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         // (O1 at draw time) the state this full draw bound is what the next same-state draw reuses
         note_same_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, mode, indexed, indices, trim);
         // (2026-12-08) and the reference for a draw that only changes uniform registers
-        note_alu_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, ps, depthOnly, mode, indexed,
+        note_alu_draw(r, prim, count, indexType, indexAddr, baseVertex, instances, vs, ps, fs, depthOnly, mode, indexed,
                       indices, trim);
+    }
+    if (scene_report::on()) {  // the scene report: this draw as an object (debug server "scene")
+        if (run) scene_report::held_pieces(run->count);
+        uint64_t textures = 0;
+        uint32_t textureCount = 0;
+        for (const StageBindings& st : stages)
+            for (uint32_t t = 0; t < kMaxSamplers; ++t)
+                if ((st.texMask >> t) & 1) textures = textures * 0x100000001B3ull ^ st.tex[t], ++textureCount;
+        const uint32_t drawn = indexed ? indices.count : count;
+        scene_report::draw(r[mmSQ_PGM_START_VS], r[mmSQ_PGM_START_PS], r[mmSQ_VTX_ATTRIBUTE_BLOCK_START], indexAddr,
+                           drawn, draw_triangles(prim, drawn), instances, textures, textureCount,
+                           r[mmSQ_PGM_START_VS + 1] << 3, deko_batch::grass_program(r));
     }
 }
 }  // namespace

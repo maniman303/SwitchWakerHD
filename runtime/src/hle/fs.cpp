@@ -15,6 +15,7 @@
 #include "../mods/story_store.h"
 #include "../mods/save_folder_writes.h"
 #include "../platform/filesystem.h"
+#include "../scene_report.h"
 
 #include <atomic>
 #include <cerrno>
@@ -406,7 +407,10 @@ HLE(coreinit, FSReadFile) {
     {
         std::lock_guard<std::mutex> lk(g_fs_mutex);
         auto it = g_files.find(arg(c, 5));
-        if (it != g_files.end()) limit = it->second.limit, save_file = it->second.story;
+        if (it != g_files.end()) {
+            limit = it->second.limit, save_file = it->second.story;
+            scene_report::file_read(it->second.path.c_str(), uint64_t(size) * count);  // (the scene report)
+        }
     }
     const int64_t start = save_file ? host::file_tell(f) : -1;
     if (limit != UINT64_MAX) {  // a save file's reads end at the game's part

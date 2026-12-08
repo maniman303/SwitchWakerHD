@@ -58,6 +58,7 @@ thread_local bool t_stateBroken = false;
 thread_local bool t_immediateBroken = false;  // (2026-12-08) the same, without the uniform registers
 thread_local uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
 thread_local uint32_t t_vsBlocksChanged = 0;  // bit i: vertex-shader uniform block i's address changed
+thread_local uint32_t t_vsBuffersChanged = 0; // bit i: fetch-shader vertex buffer group i's registers changed
 CanHold g_canHold = nullptr;
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
@@ -523,10 +524,14 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
 #ifdef WWHD_HAS_DEKO3D
         const bool outsideVsBlocks = !(first < mmSQ_VTX_UNIFORM_BLOCK_START + 7 * 16 &&
                                        first + n > mmSQ_VTX_UNIFORM_BLOCK_START);
+        // (2026-12-08) a vertex buffer's registers may change while a continuation still applies: it rebinds only
+        // those streams (draw.cpp alu_continue), so this write does not end the "bindings unchanged" sequence.
+        const bool outsideVtxBuffers = !(first < mmSQ_VTX_ATTRIBUTE_BLOCK_START + 7 * 16 &&
+                                         first + n > mmSQ_VTX_ATTRIBUTE_BLOCK_START);
         if (outsideVsBlocks) {
             brokeOnce = true;
             draw_batch::state_broken() = true;  // some word of this write changed (same_words was false)
-            draw_batch::immediate_broken() = true;
+            if (outsideVtxBuffers) draw_batch::immediate_broken() = true;
         }
 #endif
         const bool nowork = brokeOnce && !classify;  // (no shader key bits, no category, not a block address)
@@ -537,6 +542,9 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
 #ifdef WWHD_HAS_DEKO3D
             // a vertex-shader block address: draw.cpp's continuation rebinds that block (no scan of all 16)
             if (reg - mmSQ_VTX_UNIFORM_BLOCK_START < 7 * 16) draw_batch::vs_blocks_changed() |= g_reg_vsblk[reg];
+            // a vertex buffer's registers: the continuation rebinds that stream
+            if (reg - mmSQ_VTX_ATTRIBUTE_BLOCK_START < 7 * 16)
+                draw_batch::vs_buffers_changed() |= 1u << ((reg - mmSQ_VTX_ATTRIBUTE_BLOCK_START) / 7);
             if (!brokeOnce) note_changed_reg(reg);  // (deko3d, 6.3) a change a same-state continuation cannot absorb
 #endif
 #ifdef WWHD_NATIVE_DRAW

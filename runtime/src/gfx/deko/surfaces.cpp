@@ -28,6 +28,7 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/LatteAddrLib/LatteAddrLib.h"
 #include "dk_capture.h"
+#include "scene_report.h"
 #include "gfx/render_mips.h"
 #include "gfx/renderer.h"  // render::set_shadow_map_pixels (the trace's texel size)
 #include "gfx/shadow_distance.h"
@@ -704,6 +705,7 @@ void upload_surface(Surface* s) {
     s->sparseHash = sparse;
     if (!s->dirty && hash == s->contentHash) return;
     R.perf.uploads++;
+    scene_report::texture_upload(s->addr, s->width, s->height);  // (the scene report; a no-op while off)
     before_write(s);
     // a scaled render target (its first contents, or a CPU copy into it): the guest data at the guest size,
     // then resampled to the internal resolution (gfx/gl)

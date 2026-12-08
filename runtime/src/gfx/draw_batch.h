@@ -57,6 +57,11 @@ inline uint32_t& alu_changed() { return t_aluChanged; }
 // that stage), cleared there and at every full draw. It replaces a scan of 16 blocks x 7 words per continuation.
 extern thread_local uint32_t t_vsBlocksChanged;
 inline uint32_t& vs_blocks_changed() { return t_vsBlocksChanged; }
+// (2026-12-08) the vertex buffer groups whose registers changed since they were last handled: bit i, group i of
+// the fetch shader's attribute buffers. Set where the register file is written, consumed by draw.cpp's
+// continuation (which rebinds only those streams), cleared there and at every full draw.
+extern thread_local uint32_t t_vsBuffersChanged;
+inline uint32_t& vs_buffers_changed() { return t_vsBuffersChanged; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);

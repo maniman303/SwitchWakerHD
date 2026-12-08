@@ -17,6 +17,7 @@
 #include "../../platform/cores_switch.h"  // (this fork) core 3
 #include "dk_shaders.h"
 #include "shader_manifest.h"
+#include "scene_report.h"
 #include "../../platform/thread_heap_switch.h"
 
 #include <switch.h>
@@ -1401,6 +1402,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     g_lastDrawTranslateNs.store(now_ns(), std::memory_order_relaxed);  // (this fork) translate_listed: the decompiler
     R.perf.shaders++;
     g_total.translations++;
+    scene_report::shader_translate(address, size);  // (the scene report: which programs are translated, and how often)
     auto owned = std::make_unique<Shader>();
     Shader* shader = owned.get();
     shader->key = key;
