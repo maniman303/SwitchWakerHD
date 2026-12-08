@@ -79,7 +79,7 @@ extern std::atomic<bool> g_skipTv;    // the TV picture not drawn while the wind
 extern std::atomic<bool> g_padShown;  // the last frame presented the GamePad picture (backend.cpp)
 // round 42: the draw's shaders' hot data prefetched once they are known (WWHD_DK_PREFETCH)
 extern std::atomic<bool> g_prefetch;
-constexpr uint32_t kSmallSubmitDraws = 256, kBigSubmitDraws = 1024, kDefaultSubmitDraws = kBigSubmitDraws;
+constexpr uint32_t kSmallSubmitDraws = 256, kBigSubmitDraws = 4096, kDefaultSubmitDraws = kBigSubmitDraws;
 extern std::atomic<uint32_t> g_submitDraws;
 
 // P4 (lookup and indices): GX2Invalidate's flags and GX2DrawDone, from backend.cpp (index lists go stale at

@@ -1865,8 +1865,10 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
         if (!prepare_stage(r, s.vs, gs.colors, gs.depth, vsBindings, lap)) return false;
         RunsTimer packTimer{&g_packNs, &g_packCalls};
         if (s.vs->bindings.ufBlockSlot >= 0) {
+            // sameState: the vertex stage's uniform registers did not change since its last pack (alu_changed's bit is
+            // only cleared at a full draw, which packs it), so a block that did not move copies what it copied then
             const StreamSlice u = pack_uniforms_cached(2, true, *s.vs, r, g_drawScale, g_drawScale,
-                                                       g_unitScale[kVertexStage], false, false);
+                                                       g_unitScale[kVertexStage], false, !(alu & 2));
             if (!u) return false;
             vsBindings.ubo[s.vs->bindings.ufBlockSlot] = {u.gpu, u.size};
             vsBindings.uboMask |= 1u << s.vs->bindings.ufBlockSlot;
@@ -2804,6 +2806,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // (WWHD_DK_FIXED_SKIP, on unless 0; the Dev tab turns it on and off)
     const bool fixedSkipOn = g_fixedSkip.load(std::memory_order_relaxed);
     struct FixedKey {
+        uint64_t gen = 0;  // (regGens) the fixed registers' change count: a register value is not read then
         uint32_t words[25];
         const Surface* depth;
         uint32_t colorMask, floatMask, stencilFmt, points;
@@ -2819,7 +2822,6 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             if (colors[i]->fmt.kind == FormatInfo::FLOAT) floatMask |= 1u << i;
         }
     FixedKey fk;
-    memset(&fk, 0, sizeof fk);
     {
         static const uint32_t kFixedRegs[25] = {
             REGADDR::PA_SU_SC_MODE_CNTL, REGADDR::PA_CL_CLIP_CNTL, REGADDR::PA_SU_POLY_OFFSET_FRONT_OFFSET,
@@ -2831,10 +2833,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             REGADDR::CB_BLEND_RED + 1, REGADDR::CB_BLEND_RED + 2, REGADDR::CB_BLEND_RED + 3, REGADDR::PA_SU_POINT_SIZE,
             REGADDR::PA_SU_SC_MODE_CNTL, REGADDR::PA_SU_SC_MODE_CNTL};  // (the last two: padding)
         if (regGens) {  // the registers' change count instead of their values (gx2 g_reg_gen)
-            const uint64_t gen = gx2::g_reg_gen[gx2::kRegCatFixed];
-            fk.words[0] = uint32_t(gen);
-            fk.words[1] = uint32_t(gen >> 32);
-            fk.words[2] = 0x6E6E6547u;  // (never equal to a key of register values: PA_CL_CLIP_CNTL is not this)
+            fk.gen = gx2::g_reg_gen[gx2::kRegCatFixed];
         } else
             for (int i = 0; i < 25; i++) fk.words[i] = r[kFixedRegs[i]];
         fk.depth = depth;
@@ -2844,8 +2843,14 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         fk.points = prim == 1;
         fk.scale = g_drawScale;
     }
+    // (2026-12-08) with regGens only the generation and the fields are compared: the 25 register words are not
+    // read then, so they are not zeroed and compared (a 128-byte memset + memcmp on every draw was ~0.5 ms a frame)
     const bool fixedSame = fixedSkipOn && lastFixedEpoch == gs.epoch && gs.rasterKnown && gs.depthStencilKnown &&
-                           gs.colorKnown && gs.colorWriteKnown && !memcmp(&fk, &lastFixed, sizeof fk);
+                           gs.colorKnown && gs.colorWriteKnown &&
+                           (regGens ? fk.gen == lastFixed.gen : !memcmp(fk.words, lastFixed.words, sizeof fk.words)) &&
+                           fk.depth == lastFixed.depth && fk.colorMask == lastFixed.colorMask &&
+                           fk.floatMask == lastFixed.floatMask && fk.stencilFmt == lastFixed.stencilFmt &&
+                           fk.points == lastFixed.points && fk.scale == lastFixed.scale;
     if (fixedSame) {
         g_res.fixedSkips++;
         doRaster = doDepth = doColor = false;

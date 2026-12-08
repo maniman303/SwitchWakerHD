@@ -100,6 +100,21 @@ namespace gx2 {
 // ---------------------------------------------------------------- register file and context states
 static uint32 g_regs[kNumRegs];
 static uint32* g_shadow = nullptr;  // register copy of the active GX2ContextState
+// (2026-12-08) the shadow's copy is deferred to the context switch: every register write also wrote it (a second
+// copy of the same words, ~1 ms a frame), but it is read only at GX2SetContextState / GX2SetupContextState. The
+// range written since the last flush is copied then, from g_regs (the active context's complete truth).
+static uint32 g_shadowLo = ~0u, g_shadowHi = 0;
+static inline void shadow_mark(uint32 first, uint32 n) {
+    if (!g_shadow) return;
+    g_shadowLo = std::min(g_shadowLo, first);
+    g_shadowHi = std::max(g_shadowHi, first + n);
+}
+static void shadow_flush() {
+    if (!g_shadow || g_shadowLo >= g_shadowHi) return;
+    memcpy(g_shadow + g_shadowLo, g_regs + g_shadowLo, size_t(g_shadowHi - g_shadowLo) * sizeof(uint32));
+    g_shadowLo = ~0u;
+    g_shadowHi = 0;
+}
 static std::unordered_map<uint32, std::vector<uint32>> g_contexts;
 static std::recursive_mutex g_exec_mutex;
 static RegisterBlocks<kNumRegs> g_register_blocks;
@@ -361,7 +376,7 @@ static void apply_small_regs(uint32 first, const uint32* v, uint32 n) {
     }
     // Shadow can differ even when registers already match: draw mutates
     // primitive type directly, and context setup initializes only shadow.
-    if (g_shadow) copy_words(&g_shadow[first], v, n);
+    shadow_mark(first, n);  // (written to it at the next context switch: shadow_flush)
 #ifdef WWHD_NATIVE_DRAW
     // (inside the checked register ranges of the packet drawn last: its next instance compares them; such a write bumps
     // neither the epoch nor the journal's count, so the journal's epoch == journalled bumps rule holds)
@@ -450,7 +465,7 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         g_dirty_groups |= 1u << kSgAluConst;
         if (g_classify) rprof::g_reg_dirty |= 1;
         copy_words(d, v, n);
-        if (g_shadow) copy_words(&g_shadow[first], v, n);
+        shadow_mark(first, n);
         return;
 #endif
         if (memcmp(d, v, n * 4) != 0) {
@@ -465,7 +480,7 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
             if (g_classify) rprof::g_reg_dirty |= 1;
             copy_words(d, v, n);
         }
-        if (g_shadow) copy_words(&g_shadow[first], v, n);
+        shadow_mark(first, n);
         return;
     }
 #ifdef WWHD_HAS_VULKAN
@@ -556,7 +571,7 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         }
         memcpy(&g_regs[first], v, n * 4);
     }
-    if (g_shadow) memcpy(&g_shadow[first], v, n * 4);
+    shadow_mark(first, n);
 }
 
 // ---------------------------------------------------------------- display list recording
@@ -1361,6 +1376,7 @@ void execute(const uint32* words, uint32 count) {
 }
 
 static void set_context(uint32 ctx) {
+    shadow_flush();  // the outgoing context's shadow gets what was written to the registers
     if (!ctx) {
         g_shadow = nullptr;
         return;
@@ -1814,6 +1830,7 @@ static void execute_op(Op op, const uint32* p, uint32 n) {
     }
 #endif
     case OP_SETUP_CONTEXT:
+        shadow_flush();
         g_contexts[p[0]].assign(kNumRegs, 0);
         g_shadow = g_contexts[p[0]].data();
         break;

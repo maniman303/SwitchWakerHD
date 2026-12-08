@@ -1924,6 +1924,12 @@ struct UniformCache {
     uint32_t blockMaxEnd[16]{};
     uint32_t blockCount = 0;
     bool registerOps = false;
+    // (2026-12-08) the ops split for the pack's loop: the register ops in `ops`, each block slot's ops in
+    // slotOps[slot], sorted by source offset so consecutive ones read the same cache line. `grouped` is off
+    // (and `ops` holds every op in the decompiler's order) if two ops ever write the same offset, where the
+    // order between them would matter.
+    std::vector<Op> slotOps[16];
+    bool grouped = false;
     uint32_t lastBlockAddr[16]{}, lastBlockSize[16]{};
     uint64_t submission = ~0ull;
     bool ao = false, opsStable = false;
@@ -1986,6 +1992,26 @@ UniformCache* uniform_cache(bool vertex, Shader& sh) {
     if (fits(offsets.offset_fragCoordScale, 16)) c->fragCoordScale = offsets.offset_fragCoordScale;
     for (int unit = 0; unit < LATTE_NUM_MAX_TEX_UNITS; ++unit)
         if (fits(offsets.offset_texScale[unit], 8)) c->texScales.push_back({uint32_t(offsets.offset_texScale[unit]), uint32_t(unit)});
+    // the grouped op lists: every op writes its own remapped offset (if two ever share one, their order
+    // matters and the flat list stays). Sorted by source so a slot's entries read few cache lines.
+    {
+        bool unique = true;
+        for (size_t i = 0; i < c->ops.size() && unique; i++)
+            for (size_t j = i + 1; j < c->ops.size() && unique; j++)
+                if (c->ops[i].dst == c->ops[j].dst) unique = false;
+        c->grouped = unique;
+        if (unique) {
+            std::vector<UniformCache::Op> regs;
+            for (const UniformCache::Op& op : c->ops) {
+                if (op.block == ~0u) regs.push_back(op);
+                else c->slotOps[op.blockSlot].push_back(op);
+            }
+            for (uint32_t slot = 0; slot < c->blockCount; slot++)
+                std::sort(c->slotOps[slot].begin(), c->slotOps[slot].end(),
+                          [](const UniformCache::Op& a, const UniformCache::Op& b) { return a.src < b.src; });
+            c->ops = std::move(regs);
+        }
+    }
     sh.ufCache = c;
     sh.uf = c.get();
     return c.get();
@@ -2064,8 +2090,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 if (!blockAddr[slot]) return zeros;
                 return static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src));
             };
-            for (const UniformCache::Op& op : c.ops) {
-                if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
+            auto copy_op = [&](const UniformCache::Op& op) {
                 g_ufStats.ops++;
                 const uint8_t* src = source(op);
                 if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
@@ -2078,6 +2103,44 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                     put16(op.dst, v);
                 } else
                     put16(op.dst, src);
+            };
+            if (c.grouped) {
+                // the register ops (as a last "slot", skipped when only block addresses moved), then each redone
+                // slot's, contiguous and in source order: no per-op filter, and a slot's entries share their lines
+                for (uint32_t slot = 0; slot <= c.blockCount; slot++) {
+                    const bool isRegs = slot == c.blockCount;
+                    if (isRegs ? sameState : !(redoSlots & (1u << slot))) continue;
+                    for (const UniformCache::Op& op : isRegs ? c.ops : c.slotOps[slot]) {
+                        g_ufStats.ops++;
+                        const uint8_t* src = source(op);
+                        if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
+                            uint8_t v[16];
+                            memcpy(v, src, 16);
+                            float w;
+                            memcpy(&w, v + 12, 4);
+                            w *= 1.5f;
+                            memcpy(v + 12, &w, 4);
+                            put16(op.dst, v);
+                        } else
+                            put16(op.dst, src);
+                    }
+                }
+            } else {
+                for (const UniformCache::Op& op : c.ops) {
+                    if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
+                    g_ufStats.ops++;
+                    const uint8_t* src = source(op);
+                    if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
+                        uint8_t v[16];
+                        memcpy(v, src, 16);
+                        float w;
+                        memcpy(&w, v + 12, 4);
+                        w *= 1.5f;
+                        memcpy(v + 12, &w, 4);
+                        put16(op.dst, v);
+                    } else
+                        put16(op.dst, src);
+                }
             }
             c.submission = submission;
             c.ao = aoNoise;
