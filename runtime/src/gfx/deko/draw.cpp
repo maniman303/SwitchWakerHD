@@ -282,7 +282,7 @@ TextureCacheEntry textureCache[2][LATTE_NUM_MAX_TEX_UNITS];  // vertex, pixel
 // P4 resources lane: behind the per-unit entry (the last lookup of the unit), a table of recent lookups by their
 // words: draws that alternate materials on a unit find them there instead of redoing the lookup
 // (find_or_create_surface's multimap, the view and sampler maps)
-constexpr uint32_t kTextureTableSize = 1024;
+constexpr uint32_t kTextureTableSize = 8192;  // (the RAM is there; 1024 collided in busy views)
 TextureCacheEntry textureTable[kTextureTableSize];
 inline TextureCacheEntry& texture_table_entry(const uint32_t* words, const uint32_t* sampler, bool compare) {
     uint64_t h = compare ? 0x9E3779B97F4A7C15ull : 0xCBF29CE484222325ull;
@@ -1012,6 +1012,7 @@ struct ShaderMemo {
     LatteFetchShader* fs = nullptr;
     Shader *vs = nullptr, *ps = nullptr;
     uint64_t regsGen = 0;  // (the miss counters: programs or other registers changed)
+    bool alpha = false;   // the depth-only pixel variant (no color target; translate's alphaOnly)
 } memo;
 
 // A small front cache for program pairs that alternate within one frame. The large combination table below remains
@@ -1021,6 +1022,7 @@ struct RecentShaderMemo {
     uint32_t prim = ~0u, programs[6]{};
     LatteFetchShader* fs = nullptr;
     Shader *vs = nullptr, *ps = nullptr;
+    bool alpha = false;  // the depth-only pixel variant
 };
 RecentShaderMemo recentShaders[256];
 
@@ -1890,7 +1892,11 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     LatteFetchShader* fs;
     const uint64_t frame = R.frame + 1;  // the frame being recorded
     const uint32_t primKey = prim_key(r, prim);
-    if (memo.gen == g_shader_state_gen && memo.frame == frame && memo.epoch == R.shaderEpoch && memo.prim == primKey) {
+    // no color target bound (a shadow map): the pixel shader is the depth-only variant (dk_shaders.h);
+    // the existing "depth-only draws" switch turns it off too
+    const bool alphaOnly = g_depthOnly.load(std::memory_order_relaxed) && depth_only_state(r);
+    if (memo.gen == g_shader_state_gen && memo.frame == frame && memo.epoch == R.shaderEpoch && memo.prim == primKey &&
+        memo.alpha == alphaOnly) {
         fs = memo.fs;
         vs = memo.vs;
         ps = memo.ps;
@@ -1913,7 +1919,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             recent = &recentShaders[(recentKey ^ (recentKey >> 29)) & 255];
             recentHit = recent->frame == frame && recent->epoch == R.shaderEpoch &&
                         recent->regsGen == g_shader_regs_gen && recent->prim == primKey &&
-                        !memcmp(recent->programs, programs, sizeof programs);
+                        recent->alpha == alphaOnly && !memcmp(recent->programs, programs, sizeof programs);
         }
         if (!recentHit) {
         // the register part of the shader keys, kept while only programs change: one hash of both stages (vs;
@@ -1972,22 +1978,31 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         // Round 45: 2-way sets (8192 x 2; was 4096 entries direct-mapped). Near Dragon Roost and the volcano ~2,500
         // live combinations a frame thrashed the direct-mapped table: 35% hits, 1,800 full lookups (~3.5 us) a frame.
         // A miss replaces the way used least recently (its frame).
-        static Combo combos[8192][2];
+        // (round 45 had 8192 x 2; the 26% hit rate of the Switch measurements left room, and RAM is cheap)
+        static Combo combos[16384][4];
         uint64_t h = stateHash.vs * 31 + stateHash.ps;
         for (uint32_t v : programs) h = (h ^ v) * 0x100000001B3ull;
-        Combo* set = combos[(h ^ (h >> 29)) & 8191];
+        Combo* set = combos[(h ^ (h >> 29)) & 16383];
         Combo* hit = nullptr;
-        for (int way = 0; way < 2 && !hit; way++) {
+        for (int way = 0; way < 4 && !hit; way++) {
             Combo& w = set[way];
             if (w.epoch == R.shaderEpoch && w.vsState == stateHash.vs && w.psState == stateHash.ps &&
                 !memcmp(w.programs, programs, sizeof programs) && stillValid(w))
                 hit = &w;
         }
         // the way to refill: an unused one, else the one used in the older frame
-        Combo& c = hit ? *hit
-                       : (set[0].frame == ~0ull || set[0].epoch != R.shaderEpoch) ? set[0]
-                       : (set[1].frame == ~0ull || set[1].epoch != R.shaderEpoch) ? set[1]
-                       : set[0].frame <= set[1].frame ? set[0] : set[1];
+        Combo* chosen = hit;
+        if (!chosen) {
+            chosen = &set[0];
+            for (int way = 0; way < 4; way++) {
+                if (set[way].frame == ~0ull || set[way].epoch != R.shaderEpoch) {
+                    chosen = &set[way];
+                    break;
+                }
+                if (set[way].frame < chosen->frame) chosen = &set[way];
+            }
+        }
+        Combo& c = *chosen;
         if (hit) {
             R.perf.comboHits++;
             fs = c.fs;
@@ -2002,8 +2017,8 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             }
             uint64_t fsKey = 0;
             fs = get_fetch_shader(r, &fsKey, frame);
-            vs = fs ? translate(r, true, fs, fsKey, frame, stateHash.vsCore) : nullptr;
-            ps = fs ? translate(r, false, fs, fsKey, frame, stateHash.psCore) : nullptr;
+            vs = fs ? translate(r, true, fs, fsKey, frame, stateHash.vsCore, false) : nullptr;
+            ps = fs ? translate(r, false, fs, fsKey, frame, stateHash.psCore, alphaOnly) : nullptr;
             c.frame = frame;
             c.epoch = R.shaderEpoch;
             c.vsState = stateHash.vs;
@@ -2031,7 +2046,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         }
         if (recentOn) {
             if (fs && vs && ps && vs->ready() && ps->ready()) {
-                *recent = {frame, R.shaderEpoch, g_shader_regs_gen, primKey, {}, fs, vs, ps};
+                *recent = {frame, R.shaderEpoch, g_shader_regs_gen, primKey, {}, fs, vs, ps, alphaOnly};
                 memcpy(recent->programs, programs, sizeof programs);
             } else
                 recent->frame = ~0ull;  // pending/failed translations are retried by the backing combination table
@@ -2042,7 +2057,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             ps = recent->ps;
             R.perf.comboHits++;
         }
-        memo = {g_shader_state_gen, frame, R.shaderEpoch, primKey, fs, vs, ps, g_shader_regs_gen};
+        memo = {g_shader_state_gen, frame, R.shaderEpoch, primKey, fs, vs, ps, g_shader_regs_gen, alphaOnly};
     }
     // (WWHD_DK_TRACE_TARGET) this draw in the frame trace's lines, whatever the frame
     const bool targetTraceOn = target_trace_on();
