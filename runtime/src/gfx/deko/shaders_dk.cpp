@@ -127,6 +127,21 @@ std::unordered_map<uint64_t, ShaderCode> codes;                 // GLSL hash -> 
 std::unordered_map<uint64_t, LatteFetchShader*> fetchShaders;
 struct ProgramHash { uint64_t hash = 0, frame = ~uint64_t{0}, sample = 0; };
 std::unordered_map<uint64_t, ProgramHash> programHashes;
+// (2026-12-08) a direct-mapped front for programHashes: the map lookup (a hash and a bucket walk) ran on every
+// draw. One compare serves a repeat of the same program, which is most draws. Nodes never move (unordered_map),
+// and reset_shader_memoization clears both.
+struct ProgramHashSlot { uint64_t key = ~0ull; ProgramHash* entry = nullptr; };
+ProgramHashSlot programHashCache[256];
+ProgramHash& program_hash_entry(uint32_t address, uint32_t size) {
+    const uint64_t key = (uint64_t(address) << 32) | size;
+    ProgramHashSlot& s = programHashCache[(key * 0x9E3779B97F4A7C15ull) >> 56];
+    if (s.key != key || !s.entry) {
+        auto it = programHashes.find(key);
+        if (it == programHashes.end()) it = programHashes.emplace(key, ProgramHash{}).first;
+        s = {key, &it->second};
+    }
+    return *s.entry;
+}
 std::unordered_map<uint64_t, uint32_t> textureUnits;  // program hash -> texture units it samples (bit t: unit t)
 // (this fork, #37) vertex program hash -> the parameters it exports (bit i: SPI_VS_OUT_ID byte i), known after its
 // first translation, as the texture units
@@ -210,7 +225,7 @@ uint64_t program_hash_at(ProgramHash& entry, uint32_t address, uint32_t size, ui
     return entry.hash;
 }
 uint64_t program_hash(uint32_t address, uint32_t size, uint64_t frame) {
-    return program_hash_at(programHashes[(uint64_t(address) << 32) | size], address, size, frame);
+    return program_hash_at(program_hash_entry(address, size), address, size, frame);
 }
 
 // four independent multiply chains (one chain is latency-bound); for in-memory keys only
@@ -1231,7 +1246,7 @@ LatteFetchShader* get_fetch_shader(const uint32_t* regs, uint64_t* keyOut, uint6
 
 // a program's entry in programHashes (map nodes do not move; reset_shader_memoization, which clears the map,
 // also advances R.shaderEpoch, which drops the references)
-void* program_hash_ref(uint32_t address, uint32_t size) { return &programHashes[(uint64_t(address) << 32) | size]; }
+void* program_hash_ref(uint32_t address, uint32_t size) { return &program_hash_entry(address, size); }
 uint64_t program_hash_of(void* ref, uint32_t address, uint32_t size, uint64_t frame) {
     return program_hash_at(*static_cast<ProgramHash*>(ref), address, size, frame);
 }
@@ -1511,6 +1526,7 @@ void shaders_draw_seen() {
 
 void reset_shader_memoization() {
     programHashes.clear();
+    for (ProgramHashSlot& s : programHashCache) s = {};
     g_lastVs = g_lastPs = nullptr;
     R.shaderEpoch++;
 }

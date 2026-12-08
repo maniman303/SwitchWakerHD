@@ -57,6 +57,7 @@ thread_local bool t_consumed = false;
 thread_local bool t_stateBroken = false;
 thread_local bool t_immediateBroken = false;  // (2026-12-08) the same, without the uniform registers
 thread_local uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
+thread_local uint32_t t_vsBlocksChanged = 0;  // bit i: vertex-shader uniform block i's address changed
 CanHold g_canHold = nullptr;
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
@@ -194,21 +195,25 @@ struct RegClasses {
     std::vector<uint32> mask = std::vector<uint32>(kNumRegs);
 };
 static ShaderKeyMask shader_key_mask();
-static const RegClasses& reg_classes() {
-    static const RegClasses classes = [] {
-        const ShaderKeyMask keyMask = shader_key_mask();
-        RegClasses c;
-        for (uint32 reg = 0; reg < kNumRegs; reg++) {
-            uint32 mask = ~0u;
-            uint8 kind = shader_irrelevant_reg(reg, shader_address_memo()) ? 0 : kRegCounted;
-            if (kind && keyMask && keyMask(reg, mask)) kind = mask ? kRegCounted | kRegMasked : 0;
-            if (kind && program_reg(reg)) kind |= kRegProgram;
-            c.kind[reg] = uint8(kind | g_reg_cat[reg] << kRegCatShift);
-            c.mask[reg] = mask;
-        }
-        return c;
-    }();
-    return classes;
+static RegClasses* g_regClasses = nullptr;  // built by build_reg_tables (before the first frame)
+static inline const RegClasses& reg_classes() {
+    // (2026-12-08) a plain pointer instead of a function-local static: the guard of a static
+    // (`__cxa_guard`) cost ~0.5-1% of the render thread, and this is called on every register write
+    return *g_regClasses;
+}
+static void build_reg_classes() {
+    const ShaderKeyMask keyMask = shader_key_mask();
+    static RegClasses storage;
+    RegClasses& c = storage;
+    for (uint32 reg = 0; reg < kNumRegs; reg++) {
+        uint32 mask = ~0u;
+        uint8 kind = shader_irrelevant_reg(reg, shader_address_memo()) ? 0 : kRegCounted;
+        if (kind && keyMask && keyMask(reg, mask)) kind = mask ? kRegCounted | kRegMasked : 0;
+        if (kind && program_reg(reg)) kind |= kRegProgram;
+        c.kind[reg] = uint8(kind | g_reg_cat[reg] << kRegCatShift);
+        c.mask[reg] = mask;
+    }
+    g_regClasses = &c;
 }
 
 static ShaderKeyDirtyStats shaderKeyDirtyStats;
@@ -227,6 +232,10 @@ static ShaderKeyMask shader_key_mask() {
     static const ShaderKeyMask keyMask = pick_shader_key_mask(render::g_backend);
     return keyMask;
 }
+
+// (2026-12-08) per register: the vertex-shader block bit a write of it sets (0: not a block address word), so the
+// continuation knows which blocks moved without scanning them
+static uint32 g_reg_vsblk[kNumRegs];
 
 // ---------------------------------------------------------------- register classes
 // register_class.h: per-register tables built on the first register command (the renderer is
@@ -250,6 +259,9 @@ static void build_reg_tables() {
     g_reg_classes.build(shader_address_memo(),
                         [](uint32 r) { return prof_fast_or_dynamic(rprof::fast_class_reg(r), r); });
     g_classify = rprof::enabled();
+    build_reg_classes();  // (the classes table the write paths read: built here, once)
+    for (uint32 reg = mmSQ_VTX_UNIFORM_BLOCK_START; reg < mmSQ_VTX_UNIFORM_BLOCK_START + 7 * 16; reg++)
+        g_reg_vsblk[reg] = (reg - mmSQ_VTX_UNIFORM_BLOCK_START) % 7 == 0 ? 1u << ((reg - mmSQ_VTX_UNIFORM_BLOCK_START) / 7) : 0u;
     {
         // (this fork) which registers the general path can skip after the copy: no shader key bits, no
         // register category, no vertex-shader block address (the same-state continuation's only check)
@@ -523,6 +535,8 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
             if (old == v[i]) continue;
             if (nowork && g_reg_nowork[reg]) continue;
 #ifdef WWHD_HAS_DEKO3D
+            // a vertex-shader block address: draw.cpp's continuation rebinds that block (no scan of all 16)
+            if (reg - mmSQ_VTX_UNIFORM_BLOCK_START < 7 * 16) draw_batch::vs_blocks_changed() |= g_reg_vsblk[reg];
             if (!brokeOnce) note_changed_reg(reg);  // (deko3d, 6.3) a change a same-state continuation cannot absorb
 #endif
 #ifdef WWHD_NATIVE_DRAW

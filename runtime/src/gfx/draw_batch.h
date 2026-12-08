@@ -52,6 +52,11 @@ inline bool& immediate_broken() { return t_immediateBroken; }
 // bit 1 the vertex stage's (+ 0x400). Only these need the shader's packed block repacked.
 extern thread_local uint32_t t_aluChanged;
 inline uint32_t& alu_changed() { return t_aluChanged; }
+// (2026-12-08) the vertex-shader uniform block addresses changed since they were last handled: bit i, block i.
+// Set where the register file is written (gx2_core.cpp), consumed by draw.cpp's continuation (which then rebinds
+// that stage), cleared there and at every full draw. It replaces a scan of 16 blocks x 7 words per continuation.
+extern thread_local uint32_t t_vsBlocksChanged;
+inline uint32_t& vs_blocks_changed() { return t_vsBlocksChanged; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);

@@ -2190,6 +2190,17 @@ const Backend& deko3d_backend() {
                 mask = 0;
                 return true;
             }
+            // (2026-12-08) a uniform block's ADDRESS is not part of a shader's identity: the translation reads the
+            // block's entries at fixed offsets (shaders_dk.cpp gather_state hashes no block address) and the address
+            // is used when the draw packs its uniforms, not when the shader is translated. Counting it as a shader
+            // change made the shader memo miss on every draw whose per-model block moved (the shadow casters, the
+            // grass), and each miss recomputes the whole state hash. The block's size word stays conservative.
+            const uint32_t vsBase = mmSQ_VTX_UNIFORM_BLOCK_START;  // (RegDefines.h macros, as draw.cpp)
+            const uint32_t psBase = mmSQ_PS_UNIFORM_BLOCK_START;
+            if ((reg - vsBase < 7 * 16 && (reg - vsBase) % 7 == 0) || (reg - psBase < 7 * 16 && (reg - psBase) % 7 == 0)) {
+                mask = 0;
+                return true;
+            }
             return gx2::vulkan_shader_key_mask(reg, mask);
         };
         b.ss_reset = [] {

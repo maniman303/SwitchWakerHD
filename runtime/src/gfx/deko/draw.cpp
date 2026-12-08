@@ -200,6 +200,7 @@ struct StateCache {
     // render targets (also re-bound when a surface got a new image: R.textureEpoch)
     bool targetsKnown = false;
     uint64_t targetsTextureEpoch = 0;
+    uint64_t targetGen = ~0ull;  // (2026-12-08) gx2::g_reg_gen[kRegCatTargets] when they were bound
     std::array<Surface*, kMaxColor> colors{};
     uint32_t slices[kMaxColor]{};
     bool srgbViews[kMaxColor]{};  // (color_target)
@@ -426,7 +427,7 @@ struct RunsTimer {
     }
     ~RunsTimer() { stop(); }
 };
-bool is_occlusion(const uint32_t* r, bool vertex) {
+inline __attribute__((always_inline)) bool is_occlusion(const uint32_t* r, bool vertex) {
     const uint32_t reg = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
     const uint32_t addr = r[reg] << 8, size = r[reg + 1] << 3;
     if (size != kOcclusionSize[vertex]) return false;
@@ -734,7 +735,6 @@ struct AluDraw {
     bool depthOnly = false;
     uint32_t prim = 0, count = 0, indexType = 0, indexAddr = 0, baseVertex = 0, instances = 0, trim = 0;
     uint32_t vsProgram = 0, vsSize = 0, psProgram = 0, psSize = 0;
-    uint32_t blockAddr[16] = {};  // (a moved block changes a binding: this path does not redo bindings)
     DkPrimitive mode = DkPrimitive_Triangles;
     bool indexed = false;
     IndexList indices;
@@ -1793,9 +1793,9 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
         return false;
     }
     if (!deko_batch::replay_on()) return false;
-    uint32_t changed = 0;
-    for (uint32_t i = 0; i < 16; ++i)
-        if (r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] != s.addr[i]) changed |= 1u << i;
+    // (2026-12-08) the blocks whose address moved since this run last handled them (set where the registers are
+    // written, cleared here): a scan of all 16 blocks x 7 words read per continuation before
+    const uint32_t changed = draw_batch::vs_blocks_changed();
     // No address change: the pieces would share a block whose bytes the game may have rewritten; the full path
     // re-reads it (plan_replay declines these too).
     if (!changed) return false;
@@ -1812,6 +1812,7 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
         const uint32_t size = std::min<uint32_t>(r[mmSQ_VTX_UNIFORM_BLOCK_START + block * 7 + 1] + 1, 0x10000);
         if (!direct_continue(r, s, block, size)) return false;  // (the full path draws it and becomes the new start)
         for (uint32_t i = 0; i < 16; ++i) s.addr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
+        draw_batch::vs_blocks_changed() = 0;  // s.addr has them now
         return true;
     }
     draw_batch::Batch& run = g_sameBatch;
@@ -1824,6 +1825,7 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
     replay_pieces(r, run, plan, *s.vs, s.mode, s.count, s.indexed, s.indices, s.baseVertex, s.trim);
     deko_batch::note_replay(1, plan.blockCount, plan.scratchBytes, plan.supportMask ? 1 : 0);
     for (uint32_t i = 0; i < 16; ++i) s.addr[i] = run.addrs[1][i];
+    draw_batch::vs_blocks_changed() = 0;  // s.addr has them now
     return true;
 }
 
@@ -1838,10 +1840,9 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
     if (!g_aluDraw.valid || !g_aluDraw.vs) return false;
     if (draw_batch::immediate_broken()) return false;
     const uint32_t alu = draw_batch::alu_changed();  // bit 0: the pixel stage's bank, bit 1: the vertex stage's
-    // each caster's matrix block is its own: the vertex stage's blocks move from draw to draw
-    uint32_t changed = 0;
-    for (uint32_t i = 0; i < 16; ++i)
-        if (r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7] != g_aluDraw.blockAddr[i]) changed |= 1u << i;
+    // the vertex stage's blocks that moved since they were last handled (gx2 keeps this where the registers are
+    // written): each caster's matrix block is its own
+    const uint32_t changed = draw_batch::vs_blocks_changed();
     if (!alu && !changed) return false;
     // mode 2 keeps a shader's slice address for the frame: the binding the last full draw made is still the right one.
     // Mode 1 moves it and would need a rebind (it is the slower mode anyway: docs/resource-stage-cost.md, R3).
@@ -1856,8 +1857,7 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
         r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
         return false;
     if (is_occlusion(r, true) || is_occlusion(r, false)) return false;  // (the AO fix changes what the pack holds)
-    static StageBindings vsBindings;
-    vsBindings = {};
+    static StageBindings vsBindings;  // prepare_stage resets its masks and fills every slot they name
     if (changed || (alu & 2)) {
         // the vertex stage's own resources, resolved again (its blocks moved): prepare_stage's memos make the
         // unchanged slots free, and bind_stage binds only the ones that differ
@@ -1882,6 +1882,7 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
         if (!u) return false;
     }
     if (vsBindings.uboMask || vsBindings.texMask) bind_stage(kVertexStage, vsBindings);
+    draw_batch::vs_blocks_changed() = 0;  // prepare_stage above has the addresses now (its memo has them)
     if (s.indexed)
         dkCmdBufDrawIndexed(R.cmd, s.mode, s.indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(s.trim), 0);
     else
@@ -1899,6 +1900,7 @@ void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t in
     // (a full draw is the new reference: what came before it is not reusable, what it bound is)
     draw_batch::immediate_broken() = false;
     draw_batch::alu_changed() = 0;
+    draw_batch::vs_blocks_changed() = 0;  // this draw bound every block
     if (instances != 1 || !vs) {
         s.valid = false;
         return;
@@ -1915,7 +1917,6 @@ void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t in
     s.baseVertex = baseVertex, s.instances = instances, s.trim = trim;
     s.vsProgram = r[mmSQ_PGM_START_VS], s.vsSize = r[mmSQ_PGM_START_VS + 1];
     s.psProgram = r[mmSQ_PGM_START_PS], s.psSize = r[mmSQ_PGM_START_PS + 1];
-    for (uint32_t i = 0; i < 16; ++i) s.blockAddr[i] = r[mmSQ_VTX_UNIFORM_BLOCK_START + i * 7];
     s.mode = mode, s.indexed = indexed, s.indices = indices;
 }
 
@@ -2703,10 +2704,18 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     // the first color target's view with its writes masked off below)
     sync_cache();
     {
+        const uint64_t tgen = gx2::g_reg_gen[gx2::kRegCatTargets];
         if (gs.targetsTextureEpoch != R.textureEpoch) gs.targetsKnown = false;
-        bool same = gs.targetsKnown && gs.depth == depth && gs.depthSlice == depthSlice;
-        for (int i = 0; i < 8 && same; i++)
-            same = gs.colors[i] == colors[i] && gs.slices[i] == slices[i] && gs.srgbViews[i] == srgbViews[i];
+        // (2026-12-08) the targets' registers unchanged since they were bound: the arrays below are the ones
+        // bound, so the 8-way comparison (24 compares a draw) is skipped (WWHD_DK_REG_GENS)
+        bool same;
+        if (gs.targetsKnown && regGens && gs.targetGen == tgen)
+            same = true;
+        else {
+            same = gs.targetsKnown && gs.depth == depth && gs.depthSlice == depthSlice;
+            for (int i = 0; i < 8 && same; i++)
+                same = gs.colors[i] == colors[i] && gs.slices[i] == slices[i] && gs.srgbViews[i] == srgbViews[i];
+        }
         if (!same) {
             static const bool passBarrier = !sync_lazy_barriers();
             // the old path (WWHD_DK_LAZY_BARRIERS=0): what earlier passes rendered becomes visible to this pass's
@@ -2743,6 +2752,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             gs.depthSlice = depthSlice;
             gs.targetsKnown = true;
             gs.targetsTextureEpoch = R.textureEpoch;
+            gs.targetGen = tgen;
             gs.colorWriteKnown = false;  // the gap targets' masks
             if (g_traceFrame) trace_pass(colors, depth);
         }
