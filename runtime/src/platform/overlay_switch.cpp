@@ -589,7 +589,7 @@ void tab_developer() {
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
         "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
         "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay same-state draws",
-        "Replay continuations directly", "Larger lookup tables"};
+        "Replay continuations directly", "Larger lookup tables", "Fast register writes"};
     static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
     static const char* const optWhat[] = {
         "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -615,6 +615,8 @@ void tab_developer() {
         "run (a 16-block scan and a scratch slice per piece). Off: every continuation goes through the planner.",
         "The shader combination table (16k sets x 4 ways instead of 8k x 2) and the texture lookup table\n"
         "(8192 entries instead of 1024): fewer collisions, using the Switch's spare RAM.",
+        "A write of GX2 registers breaks a same-state continuation once instead of once per register, and\n"
+        "registers with no shader key bits, category or block address are skipped after the copy.",
     };
     static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
     auto opt_switch = [](int i, int column) {
@@ -622,8 +624,10 @@ void tab_developer() {
         if (column % 2) ImGui::SameLine(0, 30);
         if (check(optNames[i], gfxsw::draw_opt(i), &on)) {
             gfxsw::set_draw_opt(i, on);
-            // the 2026-12-08 optimization is saved; the older A/B switches are not
-            if (i == gfxsw::kOptBigLookup) hostui::post([on] { hostui::set(kKeyBigLookup, on ? "1" : "0"); });
+            // the 2026-12-08 optimizations are saved; the older A/B switches are not
+            const char* key = i == gfxsw::kOptBigLookup ? kKeyBigLookup
+                            : i == gfxsw::kOptRegNoWork ? kKeyRegNoWork : nullptr;
+            if (key) hostui::post([key, on] { hostui::set(key, on ? "1" : "0"); });
         }
         help(optWhat[i]);
     };

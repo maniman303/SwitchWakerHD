@@ -656,6 +656,7 @@ int main(int argc, char** argv) {
         // switches, on by default
         if (hostui::get(switch_settings::kKeyImportGuest, saved)) gfxsw::set_import_guest(saved != "0");
         if (hostui::get(switch_settings::kKeyBigLookup, saved)) gfxsw::set_draw_opt(gfxsw::kOptBigLookup, saved != "0");
+        if (hostui::get(switch_settings::kKeyRegNoWork, saved)) gfxsw::set_draw_opt(gfxsw::kOptRegNoWork, saved != "0");
 #endif
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)

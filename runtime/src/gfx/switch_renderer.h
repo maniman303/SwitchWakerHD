@@ -93,6 +93,9 @@ enum DrawOpt : int {
     // texture lookup tables (O3). (The depth-only pixel variant and the color-state skip measured no effect,
     // and grouped ufBlock writes regressed: removed.)
     kOptBigLookup,
+    // the register path skips bookkeeping for registers that have none, and breaks a same-state
+    // continuation once per write instead of once per register (WWHD_DK_REG_NOWORK)
+    kOptRegNoWork,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

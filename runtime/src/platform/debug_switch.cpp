@@ -447,6 +447,11 @@ debugsrv::Reply profile(const debugsrv::Args& a) {
 
 // "fprof [dump]": the frame profile's latest report; dump writes its last 600 frames at the next swap
 debugsrv::Reply fprof_cmd(const debugsrv::Args& a) {
+    if (!a.empty() && (a[0] == "on" || a[0] == "off" || a[0] == "1" || a[0] == "0")) {
+        const bool on = a[0] == "on" || a[0] == "1";
+        fprof::request_enabled(on);
+        return debugsrv::ok(std::string("frame profile ") + (on ? "on" : "off") + " from the next swap");
+    }
     if (!a.empty() && a[0] == "dump") {
         fprof::request_history_dump();
         return debugsrv::ok(std::string("writing the frame history to ") + fprof::kHistoryPath);
@@ -571,7 +576,7 @@ void start() {
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);
     debugsrv::add_command("profile", "profile [s] | status   sample the main and render threads (logs/prof_*.samples)",
                           profile);
-    debugsrv::add_command("fprof", "fprof [dump]           frame profile report; dump the last 600 frames", fprof_cmd);
+    debugsrv::add_command("fprof", "fprof [on|off|dump]    frame profile: switch it, report, dump the last 600 frames", fprof_cmd);
     debugsrv::add_command("dspguard", "dspguard [0|1]         the game's DSP-overload guard: 1 its own, 0 off", dspguard);
     debugsrv::add_command("clockrate", "clockrate [1-4]        the game clock's rate (as fast forward sets it)", clockrate);
     debugsrv::add_command("targetmemo2", "targetmemo2 [0|1]      target memo by state words + same-frame skip", targetmemo2);

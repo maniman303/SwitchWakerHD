@@ -47,6 +47,7 @@ thread_local Tag t_emit = kTagOther;  // game thread: the tag the recorded comma
 
 std::mutex g_mutex;
 std::string g_report;
+std::atomic<int> g_enableRequest{-1};  // -1 none, 0 off, 1 on: applied by the render thread at a swap
 
 const char* const kPartNames[kParts] = {
     "logic", "physics", "asset load", "shadow pass", "game wait", "base shape", "shading", "shadow draws",
@@ -265,7 +266,11 @@ void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32
 
 void request_history_dump() { g_dumpRequested.store(true, std::memory_order_relaxed); }
 
+void request_enabled(bool on) { g_enableRequest.store(on ? 1 : 0, std::memory_order_relaxed); }
+
 void frame_end(bool hold) {
+    // a request from another thread (the debug server): the window's arrays belong to this one
+    if (const int req = g_enableRequest.exchange(-1, std::memory_order_relaxed); req >= 0) set_enabled(req != 0);
     if (!enabled()) return;
     // the first swap of a window drops what ran before it (boot, loading): the report is steady-state
     if (!g_frames.load(std::memory_order_relaxed)) reset_window();

@@ -285,5 +285,124 @@ kept across frames while its source generation is unchanged.
 
 Cemu-nx still pays the same per-draw translation cost: state diffing, shader lookup, uniform packing,
 index decoding and command recording. Zero-copy and versioned snapshots remove copies and cache misses,
-not the per-draw CPU work that dominates our render thread. The shadow alpha-only pixel shader
-(O2) and the draw-path caches (O3) remain ours to do.
+not the per-draw CPU work that dominates our render thread.
+
+## Current-frame profile (2026-12-08, sea, 22 fps)
+
+The deployed build (`v1.4.4+8`) running in the sea stage at 22 fps, sampled for 10 s with the
+debug server's `profile 10` (13,032 samples; both threads mapped with the running ELF, so host
+symbols are exact this time). Frame profile was off, so the parts come from the `[dk]` 5 s lines and
+the samples.
+
+```
+22.0 fps; 6,891 draws executed; render thread 974 ms/s busy (CPU 957 ms/s); core 2 96%, core 1 81%
+us/draw total 5.9 = lookup 0.5 + indices 0.4 + resources 2.6 + state 1.2 + submit 0.1
+resources: ufBlock 1.15, targets 0.70, textures 0.57, uniform blocks 0.17, descriptors 0.04
+GPU passes 45.5 ms (sampled; includes submits' gaps): main 1280x720 17.2 ms (2,852 draws),
+shadow 1024x1024 14.7 ms (3,878 draws), bloom 3.7, FXAA 3.2, present 1.4
+29 Full + 17 Fragments barriers, 184 invalidates, 15 mip level copies a frame
+O1 working: stream 543 KiB/frame (was ~2,990), copy 6.2 ms/s (was 28-32), MEM2 imported
+(1 GiB at GPU 0x515210000, cleaned once in 68 ms), 1.8 GiB of buffer ranges reused a window
+```
+
+### Where the render thread goes (self time, % of its 4,344 samples)
+
+| Function | Self % | Note |
+|---|---:|---|
+| `draw_impl` | 21.5 | the whole per-draw path (its callees below) |
+| `pack_uniforms_cached` | 11.7 | 16.8 % inclusive |
+| `apply_regs` | 10.4 | 11.9 % inclusive: GX2 register decode/apply |
+| `submitted_uniform_block` | 3.8 | display-list snapshot lookup |
+| `prepare_stage` | 3.1 | 6.4 % inclusive: textures, UBOs, targets |
+| `memmove` | 2.7 | copies |
+| `svcWaitProcessWideKeyAtomic` | 2.7 | kernel wait |
+| `execute` | 2.4 | command dispatch |
+| `memcmp` | 2.2 | block compares |
+| `bind_stage` | 2.1 | deko3d binds |
+| `submitted_uniform_covers` | 2.0 | snapshot range check |
+| `svcSendSyncRequest` | 1.9 | nv services |
+| `index_list` | 1.6 | 186 conversions a frame |
+| `vertex_layout` | 1.5 | |
+| `same_state_continue` | 1.5 | |
+| `program_hash_at` | 1.4 | program hashes |
+| `prefetch_shader_caches` | 1.3 | |
+
+Uniform handling together (`pack_uniforms_cached` + `submitted_uniform_block` + `covers` +
+`submitted_uniforms_id` + the memcmp/memmove share) is roughly a quarter of the render thread.
+`apply_regs` is another tenth.
+
+### Game thread (self time)
+
+`svcWaitProcessWideKeyAtomic` 19.9 % (waiting, mostly for the renderer), `drainWorkerQueues` 6.9 %
+(a sead busy-wait), `svcStoreProcessDataCache` 2.46 % (O1's cache clean), `memmove` 2.0 %,
+collision `cBgWMesh::GroundCrossGrpRp`/`cBgWMesh::GroundCrossRp`/`dBgW::WallCorrect*`/`cBgS__GroundCross`
+~4.5 %, `ModelBinding_build` (d_grass) 1.1 %, the `gx2::submitted::Range` sort/dedupe 1.1 %,
+`kankyo_color_ratio_set` 1.0 %, `gx2::emit` 1.0 %, `dCcMassS_MngNative::Chk` 1.0 %.
+
+### Findings and fixes, with the Cemu-nx reference
+
+**F1. Uniform packing and snapshot bookkeeping (~25 % of the render thread).**
+`pack_uniforms_cached` is the largest named function; 12,074 packs a frame, only 6.3 counted ops each,
+46 % unchanged, but every pack walks its block list and register range. `submitted_uniform_block` and
+`submitted_uniform_covers` add ~6 % by checking display-list snapshots per block, and the game thread
+spends another 1.1 % sorting/deduping submitted ranges.
+*Cemu-nx:* a stage keeps its packed `variables` and re-uploads only when `variableFence` changed or
+`variablesDirty` (`DKRendererDraw.cpp`); guest uniform banks are bound directly for `FULL_CBANK`
+shaders instead of repacking (`DKRendererBuffer.cpp UpdateGuestBuffers`); snapshots are versioned by
+guest page generation (`DKGuestBufferCache`).
+*Fixes:* extend our ufBlock input memo to register-sourced ops by checking `g_shader_regs_gen` (the
+fence idea); bind guest uniform banks directly where the shader layout allows; replace the submitted
+range sort/snapshot checks with the page-generation check over imported MEM2.
+
+**F2. `apply_regs` (10 %).** Every GX2 register word is decoded and written. Cemu-nx keeps a
+`contextNew` register image with per-category dirty masks (`aluConstVSDirty`,
+`vsUniformBufferDirtyMask`, ...) and consumes those. *Fix:* per-category dirty masks so unchanged
+categories skip their bookkeeping, and batch register writes (our staging already merges singles).
+
+**F3. State and binding path (~10 %).** `prepare_stage` 3.1 + `bind_stage` 2.1 + `vertex_layout` 1.5 +
+`same_state_continue` 1.5 + `can_hold` 1.0 + `note_same_draw` 0.9.
+*Cemu-nx:* one `StateCache` of per-slot values compared with `memcmp` (`DKStateCache.h`), and stage
+bindings cached per shader. *Fix:* memoize the complete `StageBindings` per (shader, relevant state
+generation) instead of resolving textures/UBOs per draw.
+
+**F4. Lookup misses.** Combination table 27 %, texture table 55 %, 147 texture misses a frame at
+4.8 us. The enlarged tables are deployed; the next step is a better key split (program pair first)
+and a bigger texture table, as Cemu keeps a shader/pipeline object per stage state.
+
+**F5. O1's own cost.** `svcStoreProcessDataCache` is 2.46 % of the game thread. We clean on every
+`DCFlushRange`/`DCStoreRange` for ranges in MEM2. *Fix:* track the ranges the GPU actually read since
+the last clean and clean only those, or rely on the game's flush without cleaning twice.
+
+**F6. Index conversion (1.6 %).** 186 conversions a frame. Cemu-nx pools converted index allocations
+(`DKIndexBufferPool.h`). *Fix:* pool converted lists by size; the same list is converted again for
+each shadow cascade.
+
+**F7. Draw volume.** 6,891 draws, 3,878 of them shadow. No CPU-side fix removes that count; it needs
+game-side culling/LOD (a picture change), so it is out of scope by the quality rule.
+
+### Frame profile, per pass tag (same scene, `fprof on` via the debug server)
+
+ms/frame over six stable 120-frame windows (the tag's exact volumes divided by the window):
+
+| tag | draw entries | lookup | indices | resources | state | submit | sum |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| shadow | 5,435 | 2.2 | 2.7 | 18.4 | 7.2 | 2.9 | 33.4 |
+| other (main scene + HUD) | 669 | 1.1 | 0.5 | 5.1 | 1.5 | 0.4 | 8.6 |
+
+- `shadow` is ~70 % of the render thread, and **resources are 55 % of it** (3.4 us per draw
+  entry). Its 4,038 shadow-map draws a frame bind 4,991 texture handles and 2.1 MiB of index data.
+- The whole-frame parts are flat across the windows: shading 35.6-36.7, base shape 11.0-11.2,
+  logic 23.1-23.3, game wait 13.1-13.4 ms.
+- The slowest-draw list is resource-dominated, and mostly in the `other` tag: 7.3 ms of resources on
+  one 18-index draw, 480 us, 687 us, 302 us on other tiny draws, and 258-99 us shadow draws where
+  `state` is the outlier. A tiny draw spending milliseconds in resources is a texture upload, a mip
+  chain build or a surface lookup, not geometry: the resource lane is the place the outliers come
+  from, while the shadow tag's aggregate is the place the mass is.
+- The tag split is approximate: `main` has no draws of its own, so the play scene's draws are under
+  `shadow` and `other`. The `shadow draws` volume (4,038/frame) bounds the really-shadow part.
+
+This narrows F1/F3: the uniform pack and the resource lane are both worth attacking, and the worst
+single stalls are resource events in the main scene, not shadow state.
+
+**What to enable next:** nothing here - `fprof` can be switched from the debug server (`fprof on|off`)
+since 2026-12-08, and the profile was turned off after this window.

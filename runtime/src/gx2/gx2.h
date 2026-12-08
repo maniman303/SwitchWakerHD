@@ -32,6 +32,10 @@ extern std::atomic<const char*> g_render_stage;
 // Render thread only. (At most 5 categories: gx2_core.cpp keeps them in a register's kind byte, above 3 bits.)
 enum RegCategory : int { kRegCatTargets, kRegCatTargetState, kRegCatFixed, kRegCatViewport, kRegCats };
 extern uint64_t g_reg_gen[kRegCats];
+// apply_regs: a register whose change has no bookkeeping at all (no shader key bits, no category, not a
+// vertex-shader block address) is skipped by one table test instead of the per-register checks
+// (WWHD_DK_REG_NOWORK; the Dev tab's switch)
+extern std::atomic<bool> g_regNoWork;
 uint32_t color_buffer_address(const GX2::GX2ColorBuffer* cb);
 // the layers a color buffer is drawn as: a 2D array's slices, a 3D buffer's depth slices at its view's level, else 1
 uint32_t color_buffer_slices(const GX2::GX2ColorBuffer* cb);

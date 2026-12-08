@@ -224,12 +224,31 @@ static bool g_key_dirty = false;      // WWHD_VK_SHADER_KEY_DIRTY=1
 static bool g_collect_stats = false;  // WWHD_VK_STATS (Vulkan)
 static bool g_classify = false;       // render-thread profiler on (rprof::enabled(); updated at each swap)
 
+std::atomic<bool> g_regNoWork{[] {  // (this fork) the Dev tab's switch, on by default
+    const char* e = getenv("WWHD_DK_REG_NOWORK");
+    return !(e && *e == '0');
+}()};
+// per register: its change needs no bookkeeping beyond the copy (apply_regs_now's general path)
+static uint8 g_reg_nowork[kNumRegs];
+
 static void forward_check_start();
 static void build_reg_tables() {
     // the draw classifier's buffer/constant class also takes the dynamic words (prof_fast_or_dynamic)
     g_reg_classes.build(shader_address_memo(),
                         [](uint32 r) { return prof_fast_or_dynamic(rprof::fast_class_reg(r), r); });
     g_classify = rprof::enabled();
+    {
+        // (this fork) which registers the general path can skip after the copy: no shader key bits, no
+        // register category, no vertex-shader block address (the same-state continuation's only check)
+        const RegClasses& classes = reg_classes();
+        for (uint32 reg = 0; reg < kNumRegs; reg++) {
+            const bool shader = (classes.kind[reg] & kRegShaderBits) != 0;
+            const bool cat = g_reg_cat[reg] != 0;
+            const bool vsBlock = reg >= mmSQ_VTX_UNIFORM_BLOCK_START && reg < mmSQ_VTX_UNIFORM_BLOCK_START + 7 * 16 &&
+                                 (reg - mmSQ_VTX_UNIFORM_BLOCK_START) % 7 == 0;
+            g_reg_nowork[reg] = uint8(!shader && !cat && !vsBlock);
+        }
+    }
 #ifdef WWHD_HAS_VULKAN
     {
         const char* e = getenv("WWHD_VK_FUSE_SMALL_REGS");
@@ -461,11 +480,26 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         const RegClasses& classes = reg_classes();
         bool stateBump = false, regsBump = false;
         uint32 cats = 0;
+        // (this fork) One changed register outside the vertex-shader uniform-block words ends a same-state
+        // continuation (note_changed_reg), and the whole write is outside that region here: break it once,
+        // before the loop, instead of once per register. Then a register with no shader key bits, no category
+        // and no classified word needs nothing at all (g_reg_nowork; WWHD_DK_REG_NOWORK).
+        bool brokeOnce = false;
+#ifdef WWHD_HAS_DEKO3D
+        const bool outsideVsBlocks = !(first < mmSQ_VTX_UNIFORM_BLOCK_START + 7 * 16 &&
+                                       first + n > mmSQ_VTX_UNIFORM_BLOCK_START);
+        if (outsideVsBlocks) {
+            brokeOnce = true;
+            draw_batch::state_broken() = true;  // some word of this write changed (same_words was false)
+        }
+#endif
+        const bool nowork = brokeOnce && !classify && g_regNoWork.load(std::memory_order_relaxed);
         for (uint32 i = 0; i < n; i++) {
             const uint32 reg = first + i, old = g_regs[reg];
             if (old == v[i]) continue;
+            if (nowork && g_reg_nowork[reg]) continue;
 #ifdef WWHD_HAS_DEKO3D
-            note_changed_reg(reg);  // (deko3d, 6.3) a change a same-state continuation cannot absorb
+            if (!brokeOnce) note_changed_reg(reg);  // (deko3d, 6.3) a change a same-state continuation cannot absorb
 #endif
 #ifdef WWHD_NATIVE_DRAW
             native_draw::journal(reg, old);

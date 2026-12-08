@@ -77,6 +77,8 @@ inline void count(Counter c, uint64_t n = 1) { detail::count(c, n); }
 void start();
 // the Dev tab's switch (any thread)
 void set_enabled(bool on);
+// any thread that is not the render thread (the debug server): applied at the next swap
+void request_enabled(bool on);
 
 // a timed part: nested scopes keep their own self time (a child's time is taken off its parent), so
 // overlapping parts (physics inside logic) read correctly. A scope of the part already on top is not
