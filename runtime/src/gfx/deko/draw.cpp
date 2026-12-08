@@ -61,6 +61,18 @@ const int g_ufMode = [] {
     return v < 0 || v > 2 ? 2 : v;
 }();
 
+// ---- the draw continuation's wider parts (WWHD_DK_ALU_EXTEND): the draws a full draw can keep drawing from its
+// own bindings without ending the sequence. 1 = the vertex buffers (only the streams whose registers moved are
+// copied and bound), 2 = the index list (a different list or count of the same shape), 4 = the fetch shader (resolved
+// again; the vertex layout follows it), 8 = the pixel stage's uniform blocks (its stage is rebound). All four on by
+// default; WWHD_DK_ALU_EXTEND=<mask> or the debug server's "extend" turns parts off one at a time (0: only uniform
+// registers and blocks, the path before they existed).
+const uint32_t g_aluExtendDefault = [] {
+    const char* e = getenv("WWHD_DK_ALU_EXTEND");
+    return e && *e ? uint32_t(strtoul(e, nullptr, 0)) & 0xFu : 0xFu;
+}();
+std::atomic<uint32_t> g_aluExtend{g_aluExtendDefault};
+
 // ---- the HUD's start from the game (issue #58), for edge smoothing (FXAA): the render thread's OP_LAYOUT_ROOT /
 // OP_HUD_MARK (aspect.cpp, Pane::Draw of a layout's root, emitted only while FXAA is on) say that the game begins a
 // layout (its HUD, menus, messages, the map, the screen wipes) in the target bound now. One into the picture shown
@@ -202,6 +214,11 @@ struct StateCache {
     bool targetsKnown = false;
     uint64_t targetsTextureEpoch = 0;
     uint64_t targetGen = ~0ull;  // (2026-12-08) gx2::g_reg_gen[kRegCatTargets] when they were bound
+    // (2026-12-08) the two words that say WHICH buffers are active (CB_COLOR_CONTROL's mask and MODE,
+    // DB_DEPTH_CONTROL's Z/stencil enable): their category is kRegCatTargetState, so targetGen alone does not see
+    // them change - a draw that switches them without touching a buffer's own registers would be bound into the
+    // previous set (an object rendered somewhere else, or nowhere)
+    uint32_t colorControl = ~0u, depthControl = ~0u;
     std::array<Surface*, kMaxColor> colors{};
     uint32_t slices[kMaxColor]{};
     bool srgbViews[kMaxColor]{};  // (color_target)
@@ -464,9 +481,10 @@ struct UboMemo {
 };
 UboMemo uboMemo[2][LATTE_NUM_MAX_UNIFORM_BUFFERS];
 
-// false: the stream slice is full (the draw is skipped)
+// false: the stream slice is full (the draw is skipped). blocksOnly: resolve only the guest uniform blocks (a
+// continuation whose pixel stage's block addresses moved rebinds those alone; its textures cannot have changed).
 bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>& colors, Surface* depth,
-                   StageBindings& out, Lap& lap) {
+                   StageBindings& out, Lap& lap, bool blocksOnly = false) {
     const int stage = sh->vertex ? kVertexStage : kPixelStage;
     out.texMask = out.uboMask = 0;
     // ---- uniform blocks: the guest's bytes, then zeros up to a 256-byte multiple (as gfx/gl: shaders must
@@ -512,6 +530,7 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
         out.uboMask |= 1u << slot;
     }
     lap.sub(g_res.uboNs);
+    if (blocksOnly) return true;
     // ---- textures
     const uint32_t texbase = sh->vertex ? REGADDR::SQ_TEX_RESOURCE_WORD0_N_VS : REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS;
     for (int i = 0; i < sh->texCount; i++) {  // (the hot copies of the decompiler's lists, dk_shaders.h)
@@ -1210,6 +1229,11 @@ void draw_frame_start() {
             g_uboInputMemo.load() ? "on" : "off", g_clearNewTargets.load() ? "on" : "off");
         LOG("[dk] resources (P4): ufBlock mode %s (WWHD_DK_UF_CACHE=0|1|2); textures and uniform blocks bound only "
             "for slots that changed", kUf[g_ufMode]);
+        LOG("[dk] draw continuation (a draw that changed only uniforms): it follows vertex buffers %s, the index list "
+            "%s, the fetch shader %s, the pixel stage's blocks %s (WWHD_DK_ALU_EXTEND, a mask: 0 ends the sequence at "
+            "each of those)",
+            (g_aluExtendDefault & 1) ? "on" : "off", (g_aluExtendDefault & 2) ? "on" : "off",
+            (g_aluExtendDefault & 4) ? "on" : "off", (g_aluExtendDefault & 8) ? "on" : "off");
     }
 }
 
@@ -1266,10 +1290,10 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
             an += snprintf(aluWhy + an, sizeof aluWhy - an, "%s%s %.1f", an ? ", " : "", kRunWhy[i],
                            perFrame(run.aluWhy[i]));
     LOG("[dk] draw runs per frame: %.1f replayed (%.0f pieces, %.0f direct, %.0f blocks, %.1f KiB, %.0f support pushes); "
-        "declined: %s; the uniform/index/vertex continuation declined: %s (last break %08X)",
+        "declined: %s; the uniform/index/vertex continuation took %.1f and declined: %s (last break %08X)",
         perFrame(run.runs), perFrame(run.pieces), perFrame(run.direct), perFrame(run.blocks),
-        perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none", an ? aluWhy : "none",
-        draw_batch::broke_reg());
+        perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none", perFrame(run.continued),
+        an ? aluWhy : "none", draw_batch::broke_reg());
     {
         char breaks[128];
         int bn = 0;
@@ -1944,7 +1968,20 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
     const uint32_t buffers = draw_batch::vs_buffers_changed();
     AluDraw& s = g_aluDraw;
     const bool indexMoved = indexAddr != s.indexAddr || count != s.count;  // a different index list of the same shape
-    if (!alu && !changed && !buffers && !indexMoved) return false;
+    const bool fsMoved = draw_batch::fs_changed();                          // a different fetch shader
+    const uint32_t psChanged = draw_batch::ps_blocks_changed();             // pixel stage blocks whose address moved
+    // (2026-12-08) the draw's kind is part of what the continuation carries (its index list, or none): a plain draw
+    // of `count` vertices after one drawn from an index list must not reuse that list, even at the same count
+    const bool generated = prim == 5 || prim == 0x12 || prim == 0x13 || prim == 0x14;  // a CPU-converted primitive
+    if (!indexAddr && !generated && s.indexed)
+        return deko_batch::note_alu_decline(deko_batch::Decline::kGeometry);
+    // (2026-12-08) the wider continuation (vertex buffers, the index list, the fetch shader, the pixel stage's
+    // blocks): g_aluExtend's mask says which may be followed (WWHD_DK_ALU_EXTEND, the debug server's "extend")
+    const uint32_t extend = g_aluExtend.load(std::memory_order_relaxed);
+    if ((buffers && !(extend & 1)) || (indexMoved && !(extend & 2)) || (fsMoved && !(extend & 4)) ||
+        (psChanged && !(extend & 8)))
+        return false;
+    if (!alu && !changed && !buffers && !indexMoved && !fsMoved && !psChanged) return false;
     // mode 2 keeps a shader's slice address for the frame: the binding the last full draw made is still the right one.
     // Mode 1 moves it and would need a rebind (it is the slower mode anyway: docs/resource-stage-cost.md, R3).
     if (g_ufMode != 2) return deko_batch::note_alu_decline(deko_batch::Decline::kSupportMode);
@@ -1974,21 +2011,44 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
             vsBindings.ubo[s.vs->bindings.ufBlockSlot] = {u.gpu, u.size};
             vsBindings.uboMask |= 1u << s.vs->bindings.ufBlockSlot;
         }
+        // (2026-12-08) bound here, not after: when nothing of this stage moved, the masks still name the slots of
+        // whatever stage last filled this static - binding those would overwrite the bindings a full draw made for
+        // this sequence's own shader with another one's (a mesh whose vertices then collapse, out of sight)
+        if (vsBindings.uboMask || vsBindings.texMask) bind_stage(kVertexStage, vsBindings);
     }
-    if ((alu & 1) && s.ps && !s.depthOnly && s.ps->bindings.ufBlockSlot >= 0) {
-        // the pixel stage's bindings cannot have moved (a write to any of its registers but the uniform ones broke
-        // immediate_broken), so only its packed block is gathered again into the slice it is already bound from
+    // the pixel stage's blocks (a full draw's prepare_stage resolved them; one of their addresses moved since)
+    static StageBindings psBindings;  // prepare_stage resets its masks and fills every slot they name
+    const bool psLoose = (alu & 4) != 0;  // the alpha-test reference moved (a loose value of the packed block)
+    const bool psPacked = (alu & 1) != 0 || psLoose;
+    const bool psMoved = psChanged && s.ps && !s.depthOnly;
+    if (psMoved) {
+        Lap lap{};
+        // blocksOnly: the stage's textures and targets cannot have moved (a write to their registers ends the
+        // sequence), so only the uniform blocks are resolved again - the moved ones' slots are rebound here
+        if (!prepare_stage(r, s.ps, gs.colors, gs.depth, psBindings, lap, true))
+            return deko_batch::note_alu_decline(deko_batch::Decline::kScratchFull);
+        if (s.ps->bindings.ufBlockSlot >= 0) {
+            // the packed block holds what the guest blocks held: gathered again from the moved addresses
+            const StreamSlice u = pack_uniforms_cached(2, false, *s.ps, r, g_drawScale, g_drawScale,
+                                                       g_unitScale[kPixelStage], false, !(alu & 1), psLoose);
+            if (!u) return deko_batch::note_alu_decline(deko_batch::Decline::kScratchFull);
+            psBindings.ubo[s.ps->bindings.ufBlockSlot] = {u.gpu, u.size};
+            psBindings.uboMask |= 1u << s.ps->bindings.ufBlockSlot;
+        }
+        bind_stage(kPixelStage, psBindings);
+    } else if (psPacked && s.ps && !s.depthOnly && s.ps->bindings.ufBlockSlot >= 0) {
+        // the pixel stage's bindings cannot have moved (a write to any of its registers but the uniform ones and the
+        // alpha reference broke immediate_broken), so only its packed block is gathered again into the slice it is
+        // already bound from; a loose value alone (the alpha reference) rewrites just the loose entries
         const StreamSlice u = pack_uniforms_cached(2, false, *s.ps, r, g_drawScale, g_drawScale,
-                                                   g_unitScale[kPixelStage], false, false);
-        if (!u) return false;
+                                                   g_unitScale[kPixelStage], false, !(alu & 1), psLoose);
+        if (!u) return deko_batch::note_alu_decline(deko_batch::Decline::kScratchFull);
     }
-    if (vsBindings.uboMask || vsBindings.texMask) bind_stage(kVertexStage, vsBindings);
     draw_batch::vs_blocks_changed() = 0;  // prepare_stage above has the addresses now (its memo has them)
     IndexList indices = s.indices;
     // a different index buffer of the same shape: its list again (index_list is cached per frame and
     // generation) and the buffer rebound. Only a plain indexed draw: a converted primitive's list is
     // built from the primitive and may not be the same kind.
-    const bool generated = prim == 5 || prim == 0x12 || prim == 0x13 || prim == 0x14;
     if (indexMoved) {
         if (!s.indexed || generated) return false;
         const bool stripRestart = indexAddr && (prim == 3 || prim == 6) && (r[REGADDR::VGT_MULTI_PRIM_IB_RESET_EN] & 1);
@@ -2009,14 +2069,24 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
         }
     }
     uint32_t trim = s.trim;
-    if (buffers || indexMoved) {
-        // only the vertex streams (or the indices they are trimmed by) changed: the same fetch shader and
-        // layout, the moved buffers copied and bound
+    LatteFetchShader* fs = s.fs;
+    if (fsMoved) {
+        // the fetch shader is another binding, not an identity: resolve it again (its lookup is memoized, with a
+        // fast path for a program seen this frame) and let the layout follow it
+        uint64_t fsKey = 0;
+        fs = get_fetch_shader(r, &fsKey, R.frame + 1);
+        if (!fs) return deko_batch::note_alu_decline(deko_batch::Decline::kNoShader);
+    }
+    if (buffers || indexMoved || fsMoved) {
+        // only the vertex streams (or the indices they are trimmed by, or the fetch shader) changed: the moved
+        // buffers copied and bound, the rest as the full path would
         const uint64_t maxVertex = s.indexed ? uint64_t(indices.maxIndex) + s.baseVertex
                                              : uint64_t(s.baseVertex) + s.count - 1;
         const uint64_t firstVertex = s.indexed ? uint64_t(indices.minIndex) + s.baseVertex : uint64_t(s.baseVertex);
-        if (!bind_vertex_streams(r, s.vs, s.fs, firstVertex, maxVertex, 1, trim)) return false;
+        if (!bind_vertex_streams(r, s.vs, fs, firstVertex, maxVertex, 1, trim)) return false;
         draw_batch::vs_buffers_changed() = 0;
+        draw_batch::fs_changed() = false;
+        s.fs = fs;
     }
     if (s.indexed)
         dkCmdBufDrawIndexed(R.cmd, s.mode, indices.count, 1, 0, int32_t(s.baseVertex) - int32_t(trim), 0);
@@ -2024,8 +2094,11 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
         dkCmdBufDraw(R.cmd, s.mode, s.count, 1, s.baseVertex - trim, 0);
     // the continuation chains: the next draw compares against what is bound now
     s.indexAddr = indexAddr;
+    s.count = count;     // (an index continuation compared this draw's own count against the reference's)
     s.indices = indices;
     s.trim = trim;
+    deko_batch::note_alu_continued();
+    draw_batch::ps_blocks_changed() = 0;  // (not before the draw: a decline below here must keep them for the full path)
     note_draw_recorded();
     return true;
 }
@@ -2041,6 +2114,8 @@ void note_alu_draw(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t in
     draw_batch::alu_changed() = 0;
     draw_batch::vs_blocks_changed() = 0;   // this draw bound every block
     draw_batch::vs_buffers_changed() = 0;  // and every vertex buffer
+    draw_batch::fs_changed() = false;      // and it resolved the fetch shader
+    draw_batch::ps_blocks_changed() = 0;   // and every pixel-shader block
     if (instances != 1 || !vs) {
         s.valid = false;
         return;
@@ -2853,9 +2928,12 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         const uint64_t tgen = gx2::g_reg_gen[gx2::kRegCatTargets];
         if (gs.targetsTextureEpoch != R.textureEpoch) gs.targetsKnown = false;
         // (2026-12-08) the targets' registers unchanged since they were bound: the arrays below are the ones
-        // bound, so the 8-way comparison (24 compares a draw) is skipped (WWHD_DK_REG_GENS)
+        // bound, so the 8-way comparison (24 compares a draw) is skipped (WWHD_DK_REG_GENS). The two words that
+        // choose the active buffers are compared by value: they are kRegCatTargetState, not kRegCatTargets
+        const uint32_t colorControl = r[REGADDR::CB_COLOR_CONTROL], depthControl = r[REGADDR::DB_DEPTH_CONTROL];
         bool same;
-        if (gs.targetsKnown && regGens && gs.targetGen == tgen)
+        if (gs.targetsKnown && regGens && gs.targetGen == tgen && gs.colorControl == colorControl &&
+            gs.depthControl == depthControl)
             same = true;
         else {
             same = gs.targetsKnown && gs.depth == depth && gs.depthSlice == depthSlice;
@@ -2899,6 +2977,8 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             gs.targetsKnown = true;
             gs.targetsTextureEpoch = R.textureEpoch;
             gs.targetGen = tgen;
+            gs.colorControl = colorControl;
+            gs.depthControl = depthControl;
             gs.colorWriteKnown = false;  // the gap targets' masks
             if (g_traceFrame) trace_pass(colors, depth);
         }

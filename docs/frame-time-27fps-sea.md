@@ -315,6 +315,24 @@ These are proportional to the 6,267 draws: about 5 µs of CPU per draw across th
 > Pack without the gather (FULL_CBANK + binding the game's block through the MEM2 import): removes
 > most of the 3.5 ms pack. Big: shader source change, offline DKSH rebuild, lockstep check.
 
+## Two caches that hid a whole object (2026-12-08, both fixed)
+
+Both came from the same round of per-draw caching and both made one object vanish with no error, no
+skip counter and no crash - the title screen's boat, in this case. Worth remembering when adding a cache:
+
+- **A `static StageBindings` may only be bound when it was just filled.** `alu_continue` kept its
+  vertex-stage bindings in a static and bound them after an `if` that fills them *only when the vertex
+  stage changed*. A draw that continued the previous one on a **pixel**-stage change alone therefore
+  re-bound another shader's uniform buffers and textures onto the current vertex shader: wrong
+  matrices, mesh collapsed out of sight. Bind inside the block that resolved the stage
+  (`draw.cpp`, `alu_continue`).
+- **A register generation covers one category, not one meaning.** The render-target bind skip compared
+  `g_reg_gen[kRegCatTargets]` - the buffers' own registers - and skipped the 8-way compare of the
+  resolved set. But *which* buffers are active comes from `CB_COLOR_CONTROL` and `DB_DEPTH_CONTROL`,
+  which are `kRegCatTargetState`: a draw could switch the active set without moving that generation and
+  was bound into the previous set, rendering elsewhere or nowhere. Compare those two words by value in
+  the gate (`draw.cpp`, the targets' `same` check) and store them at the bind.
+
 ## How this compares: general guidance, and the Twilight Princess NX port
 
 Researched 2026-12-08. Two sources: general game/C++ optimisation guidance, and the code of

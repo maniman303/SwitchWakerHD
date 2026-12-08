@@ -138,6 +138,8 @@ bool note_alu_decline(Decline why) {
     return false;
 }
 
+void note_alu_continued() { ++g_stats.continued; }
+
 void note_replay(uint32_t pieces, uint32_t blocks, uint32_t bytes, uint32_t supportPushes, bool direct) {
     ++g_stats.runs;
     g_stats.pieces += pieces;

@@ -2037,7 +2037,7 @@ UniformCache* uniform_cache(bool vertex, Shader& sh) {
 }  // namespace
 
 StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32_t* regs, float scaleX, float scaleY,
-                                 const float (*texScale)[2], bool aoNoise, bool sameState) {
+                                 const float (*texScale)[2], bool aoNoise, bool sameState, bool loose) {
     if (sh.bindings.ufBlockSlot < 0 || !sh.dec) return {};
     UniformCache& c = *uniform_cache(vertex, sh);
     g_ufStats.blocks++;
@@ -2169,12 +2169,15 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             }
         }
     }
-    // (sameState: the registers did not change since the last pack, so these entries hold what that pack put there)
+    // (sameState: the registers did not change since the last pack, so these entries hold what that pack put there;
+    // loose: only a loose value moved, e.g. the alpha-test reference - the register range is already right)
     if (!sameState) {
         if (c.regs >= 0) {
             const auto* src = reinterpret_cast<const uint8_t*>(regs + c.regBase);
             for (uint32_t o = 0; o < c.regBytes; o += 16) put16(uint32_t(c.regs) + o, src + o);
         }
+    }
+    if (!sameState || loose) {
         auto bitsf = [](uint32_t value) {
             float result;
             memcpy(&result, &value, 4);

@@ -22,6 +22,7 @@
 #include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
 #include "../gfx/deko/frame_pacing.h"
+#include "../gfx/deko/dk_shaders.h"
 #include "../game_clock.h"
 #include "../render_prof.h"
 #include "../scene_report.h"
@@ -274,6 +275,18 @@ debugsrv::Reply scene_cmd(const debugsrv::Args& a) {
     }
     return debugsrv::ok(scene_report::report());
 }
+// "extend [mask]": the draw continuation's wider parts while the game runs (draw.cpp g_aluExtend): 1 vertex
+// buffers, 2 the index list, 4 the fetch shader, 8 the pixel stage's blocks; 0 = only uniform registers and blocks.
+// A test switch for bisecting an artifact, not saved.
+debugsrv::Reply extend_cmd(const debugsrv::Args& a) {
+    if (!a.empty()) gfxdk::g_aluExtend.store(uint32_t(strtoul(a[0].c_str(), nullptr, 0)) & 0xFu, std::memory_order_relaxed);
+    const uint32_t m = gfxdk::g_aluExtend.load(std::memory_order_relaxed);
+    char t[160];
+    snprintf(t, sizeof t, "continuation follows: vertex buffers %s, index list %s, fetch shader %s, pixel blocks %s (mask %u)",
+             (m & 1) ? "on" : "off", (m & 2) ? "on" : "off", (m & 4) ? "on" : "off", (m & 8) ? "on" : "off", m);
+    return debugsrv::ok(t);
+}
+
 // "recentcaches [0|1]": the title-screen round's three per-draw caches, one switch (draw.cpp; the Dev tab has it
 // too), on by default, not saved. The reused color target clear is a fix and has no command.
 debugsrv::Reply recentcaches(const debugsrv::Args& a) { return draw_opt_reply("recentcaches", gfxsw::kOptRecentCaches, a); }
@@ -582,6 +595,7 @@ void start() {
     debugsrv::add_command("drawreplay", "drawreplay [0|1]       replay same-state draws with their changed blocks", drawreplay);
     debugsrv::add_command("drawdirect", "drawdirect [0|1]       a continuation replays itself, not via the planner", drawdirect);
     debugsrv::add_command("scene", "scene [on|off]         the scene report: draws by object, textures, files, threads", scene_cmd);
+    debugsrv::add_command("extend", "extend [mask]          (test) the draw continuation's wider parts: 1 vertex buffers, 2 index list, 4 fetch shader, 8 pixel blocks", extend_cmd);
     debugsrv::add_command("recentcaches", "recentcaches [0|1]     the title-screen round's three draw caches", recentcaches);
     debugsrv::add_command("asynccopyspin", "asynccopyspin [us]     (test) the copy thread's spin before it sleeps", asynccopyspin);
     debugsrv::add_command("rtcores", "rtcores [pref mask]    (test) the render thread's preferred core and core mask", rtcores);

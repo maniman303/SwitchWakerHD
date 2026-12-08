@@ -107,6 +107,9 @@ void prefetch_shader_caches(const Shader* sh);
 // the title screen round: a shader's packed ufBlock is rebuilt only when its submitted block inputs changed
 // (WWHD_DK_UBO_INPUT_MEMO; part of the Dev tab's "Recent draw caches")
 extern std::atomic<bool> g_uboInputMemo;
+// (2026-12-08) the draw continuation's wider parts (draw.cpp g_aluExtend): 1 vertex buffers, 2 the index list,
+// 4 the fetch shader, 8 the pixel stage's blocks. The debug server's "extend" command sets it while the game runs.
+extern std::atomic<uint32_t> g_aluExtend;
 
 // ---- lookup (as gfx/gl/shaders.h)
 // frame: program bytes are rehashed once per frame
@@ -192,7 +195,7 @@ StreamSlice pack_uniforms(bool vertex, const Shader& sh, const uint32_t* regs, f
 // result's size is the size to bind (mode 2: a multiple of 256, as dkCmdBufPushConstants requires). Empty when
 // the stream slice is full.
 StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32_t* regs, float scaleX, float scaleY,
-                                 const float (*texScale)[2], bool aoNoise, bool sameState = false);
+                                 const float (*texScale)[2], bool aoNoise, bool sameState = false, bool loose = false);
 struct UniformPackStats {
     uint64_t blocks = 0;      // pack_uniforms_cached calls
     uint64_t unchanged = 0;   // ... whose values were all the same as the copy's (same frame)

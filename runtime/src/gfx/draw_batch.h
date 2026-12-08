@@ -48,8 +48,9 @@ inline bool& state_broken() { return t_stateBroken; }
 // those), so "the next draw has the same bindings" costs the renderer one read. A full draw clears both.
 extern thread_local bool t_immediateBroken;
 inline bool& immediate_broken() { return t_immediateBroken; }
-// the uniform registers that changed since the last full draw: bit 0 the pixel stage's bank (mmSQ_ALU_CONSTANT0_0),
-// bit 1 the vertex stage's (+ 0x400). Only these need the shader's packed block repacked.
+// the uniform inputs that changed since the last full draw: bit 0 the pixel stage's bank (mmSQ_ALU_CONSTANT0_0),
+// bit 1 the vertex stage's (+ 0x400), bit 2 the alpha-test reference (SX_ALPHA_REF, a loose value of the pixel
+// stage's packed block). Only these need a packed block repacked.
 extern thread_local uint32_t t_aluChanged;
 inline uint32_t& alu_changed() { return t_aluChanged; }
 // (2026-12-08) the vertex-shader uniform block addresses changed since they were last handled: bit i, block i.
@@ -65,6 +66,14 @@ inline uint32_t& vs_buffers_changed() { return t_vsBuffersChanged; }
 // (2026-12-08) the register (or op) that last set immediate_broken(), for the [dk] line's decline report
 extern thread_local uint32_t t_brokeReg;
 inline uint32_t& broke_reg() { return t_brokeReg; }
+// (2026-12-08) the fetch shader's program registers changed since the last full draw: the continuation resolves
+// it again (get_fetch_shader is memoized) and rebuilds the vertex layout from it, instead of ending the sequence
+extern thread_local bool t_fsChanged;
+inline bool& fs_changed() { return t_fsChanged; }
+// (2026-12-08) the pixel stage's uniform block addresses changed: the continuation rebinds that stage's blocks
+// (and repacks its block), the same way it does for the vertex stage
+extern thread_local uint32_t t_psBlocksChanged;
+inline uint32_t& ps_blocks_changed() { return t_psBlocksChanged; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches
 using CanHold = bool (*)(const uint32_t* regs);
