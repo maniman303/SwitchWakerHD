@@ -1255,15 +1255,29 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
                                           "no shader", "zero block", "support mode", "scratch cap", "scratch full",
                                           "no block change", "state changed", "unread block"};
     static_assert(sizeof kRunWhy / sizeof kRunWhy[0] == uint32_t(deko_batch::Decline::kCount), "a name per reason");
-    char why[224];
-    int n = 0;
+    char why[224], aluWhy[224];
+    int n = 0, an = 0;
     why[0] = 0;
+    aluWhy[0] = 0;
     for (uint32_t i = 0; i < uint32_t(deko_batch::Decline::kCount) && n < int(sizeof why) - 32; ++i)
         if (run.why[i]) n += snprintf(why + n, sizeof why - n, "%s%s %.1f", n ? ", " : "", kRunWhy[i], perFrame(run.why[i]));
+    for (uint32_t i = 0; i < uint32_t(deko_batch::Decline::kCount) && an < int(sizeof aluWhy) - 32; ++i)
+        if (run.aluWhy[i])
+            an += snprintf(aluWhy + an, sizeof aluWhy - an, "%s%s %.1f", an ? ", " : "", kRunWhy[i],
+                           perFrame(run.aluWhy[i]));
     LOG("[dk] draw runs per frame: %.1f replayed (%.0f pieces, %.0f direct, %.0f blocks, %.1f KiB, %.0f support pushes); "
-        "declined: %s",
+        "declined: %s; the uniform/index/vertex continuation declined: %s (last break %08X)",
         perFrame(run.runs), perFrame(run.pieces), perFrame(run.direct), perFrame(run.blocks),
-        perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none");
+        perFrame(run.bytes) / 1024.0, perFrame(run.supportPushes), n ? why : "none", an ? aluWhy : "none",
+        draw_batch::broke_reg());
+    {
+        char breaks[128];
+        int bn = 0;
+        breaks[0] = 0;
+        for (const auto& b : run.aluBroke)
+            if (b.count) bn += snprintf(breaks + bn, sizeof breaks - bn, "%s%08X %.0f", bn ? ", " : "", b.reg, perFrame(b.count));
+        if (bn) LOG("[dk] the continuation's breaks, the writes that end it: %s", breaks);
+    }
     // what the detection itself costs (same_state_continue's is_occlusion): programs asked about per frame, and how many
     // of those needed the program-hash map instead of the per-program memo
     // (diagnostics: only with WWHD_DK_RUNS_TIME, which is what pays for them)
@@ -1916,9 +1930,11 @@ bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint3
 // draws it (and becomes the new reference).
 bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                   uint32_t baseVertex, uint32_t instances) {
-    if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
-    if (!g_aluDraw.valid || !g_aluDraw.vs) return false;
-    if (draw_batch::immediate_broken()) return false;
+    if (g_traceFrame || g_captureDraws || g_capture)  // (the trace wants every draw's own path)
+        return deko_batch::note_alu_decline(deko_batch::Decline::kTrace);
+    if (!g_aluDraw.valid || !g_aluDraw.vs) return deko_batch::note_alu_decline(deko_batch::Decline::kNoShader);
+    if (draw_batch::immediate_broken())
+        return deko_batch::note_alu_decline(deko_batch::Decline::kStateChanged);
     const uint32_t alu = draw_batch::alu_changed();  // bit 0: the pixel stage's bank, bit 1: the vertex stage's
     // the vertex stage's blocks that moved since they were last handled (gx2 keeps this where the registers are
     // written): each caster's matrix block is its own
@@ -1931,28 +1947,30 @@ bool alu_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t ind
     if (!alu && !changed && !buffers && !indexMoved) return false;
     // mode 2 keeps a shader's slice address for the frame: the binding the last full draw made is still the right one.
     // Mode 1 moves it and would need a rebind (it is the slower mode anyway: docs/resource-stage-cost.md, R3).
-    if (g_ufMode != 2) return false;
+    if (g_ufMode != 2) return deko_batch::note_alu_decline(deko_batch::Decline::kSupportMode);
     if (s.frame != R.frame || s.stateEpoch != R.stateEpoch || s.epoch != gs.epoch || s.streamGen != R.streamGen)
-        return false;
+        return deko_batch::note_alu_decline(deko_batch::Decline::kStateChanged);
     if (instances != 1 || s.instances != 1 || prim != s.prim || indexType != s.indexType || baseVertex != s.baseVertex)
-        return false;
+        return deko_batch::note_alu_decline(deko_batch::Decline::kGeometry);
     if (r[mmSQ_PGM_START_VS] != s.vsProgram || r[mmSQ_PGM_START_VS + 1] != s.vsSize ||
         r[mmSQ_PGM_START_PS] != s.psProgram || r[mmSQ_PGM_START_PS + 1] != s.psSize)
-        return false;
-    if (is_occlusion(r, true) || is_occlusion(r, false)) return false;  // (the AO fix changes what the pack holds)
+        return deko_batch::note_alu_decline(deko_batch::Decline::kNoShader);
+    if (is_occlusion(r, true) || is_occlusion(r, false))  // (the AO fix changes what the pack holds)
+        return deko_batch::note_alu_decline(deko_batch::Decline::kAo);
     static StageBindings vsBindings;  // prepare_stage resets its masks and fills every slot they name
     if (changed || (alu & 2)) {
         // the vertex stage's own resources, resolved again (its blocks moved): prepare_stage's memos make the
         // unchanged slots free, and bind_stage binds only the ones that differ
         Lap lap{};
-        if (!prepare_stage(r, s.vs, gs.colors, gs.depth, vsBindings, lap)) return false;
+        if (!prepare_stage(r, s.vs, gs.colors, gs.depth, vsBindings, lap))
+            return deko_batch::note_alu_decline(deko_batch::Decline::kScratchFull);
         RunsTimer packTimer{&g_packNs, &g_packCalls};
         if (s.vs->bindings.ufBlockSlot >= 0) {
             // sameState: the vertex stage's uniform registers did not change since its last pack (alu_changed's bit is
             // only cleared at a full draw, which packs it), so a block that did not move copies what it copied then
             const StreamSlice u = pack_uniforms_cached(2, true, *s.vs, r, g_drawScale, g_drawScale,
                                                        g_unitScale[kVertexStage], false, !(alu & 2));
-            if (!u) return false;
+            if (!u) return deko_batch::note_alu_decline(deko_batch::Decline::kScratchFull);
             vsBindings.ubo[s.vs->bindings.ufBlockSlot] = {u.gpu, u.size};
             vsBindings.uboMask |= 1u << s.vs->bindings.ufBlockSlot;
         }

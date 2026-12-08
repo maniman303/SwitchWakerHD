@@ -44,6 +44,12 @@ struct Stats {
     uint64_t coverScans = 0;       // submitted-block coverage searches (`covers()`, a binary search over the snapshot)
     uint64_t coverHits = 0;        // of those asks: answered by the per-snapshot memo (no search)
     uint64_t why[static_cast<uint32_t>(Decline::kCount)]{};
+    // (2026-12-08) the same for alu_continue (a draw whose only changes were uniform registers, blocks, vertex
+    // buffers or the index list), counted apart: the two continuations decline for different reasons
+    uint64_t aluWhy[static_cast<uint32_t>(Decline::kCount)]{};
+    // (2026-12-08) for the "state changed" ones, the register (or 0x10000000 | op) that broke it, the four most
+    // frequent: which write really ends the sequences the continuation could otherwise take
+    struct BrokeReg { uint32_t reg = 0, count = 0; } aluBroke[4]{};
 };
 
 bool runs_on();      // the Dev tab / WWHD_DK_RUNS switch
@@ -71,6 +77,7 @@ void install();
 
 // Render thread only (the draw path and the 5 s stats line).
 void note_decline(Decline why);
+bool note_alu_decline(Decline why);  // alu_continue's, counted apart (Stats::aluWhy); always false
 void note_replay(uint32_t pieces, uint32_t blocks, uint32_t bytes, uint32_t supportPushes, bool direct = false);
 Stats stats_take();
 

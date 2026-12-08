@@ -119,6 +119,24 @@ void install() {
 void note_decline(Decline why) {
     if (uint32_t(why) < uint32_t(Decline::kCount)) ++g_stats.why[uint32_t(why)];
 }
+// (2026-12-08) alu_continue's declines, counted apart from the same-state continuation's
+bool note_alu_decline(Decline why) {
+    if (uint32_t(why) < uint32_t(Decline::kCount)) ++g_stats.aluWhy[uint32_t(why)];
+    if (why == Decline::kStateChanged) {
+        // the four registers (or ops) that break the most of these, so the report says where they end
+        const uint32_t reg = draw_batch::broke_reg();
+        Stats::BrokeReg* slot = nullptr;
+        for (auto& s : g_stats.aluBroke) {
+            if (s.reg == reg) { slot = &s; break; }
+            if (!slot || s.count < slot->count) slot = &s;
+        }
+        if (slot) {
+            if (slot->reg != reg) *slot = {reg, 0};
+            ++slot->count;
+        }
+    }
+    return false;
+}
 
 void note_replay(uint32_t pieces, uint32_t blocks, uint32_t bytes, uint32_t supportPushes, bool direct) {
     ++g_stats.runs;

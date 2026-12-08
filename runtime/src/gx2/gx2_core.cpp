@@ -59,6 +59,7 @@ thread_local bool t_immediateBroken = false;  // (2026-12-08) the same, without 
 thread_local uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
 thread_local uint32_t t_vsBlocksChanged = 0;  // bit i: vertex-shader uniform block i's address changed
 thread_local uint32_t t_vsBuffersChanged = 0; // bit i: fetch-shader vertex buffer group i's registers changed
+thread_local uint32_t t_brokeReg = 0;          // the register or op that last ended a continuation (draw_batch.h)
 CanHold g_canHold = nullptr;
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
@@ -337,7 +338,8 @@ static inline bool vs_block_address(uint32 reg) {
 static inline void note_changed_reg(uint32 reg) {
     if (!draw_batch::state_broken() && !vs_block_address(reg)) draw_batch::state_broken() = true;
     // (2026-12-08) and the same for a continuation drawn now (draw_batch.h: immediate_broken)
-    if (!draw_batch::immediate_broken() && !vs_block_address(reg)) draw_batch::immediate_broken() = true;
+    if (!draw_batch::immediate_broken() && !vs_block_address(reg))
+        draw_batch::immediate_broken() = true, draw_batch::broke_reg() = reg;
 }
 // the commands that leave a same-state continuation possible: register writes (noted in apply_regs, which compares the
 // values) and draws (the renderer compares their arguments, programs and block addresses). Everything else may change
@@ -531,7 +533,7 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         if (outsideVsBlocks) {
             brokeOnce = true;
             draw_batch::state_broken() = true;  // some word of this write changed (same_words was false)
-            if (outsideVtxBuffers) draw_batch::immediate_broken() = true;
+            if (outsideVtxBuffers) draw_batch::immediate_broken() = true, draw_batch::broke_reg() = first;
         }
 #endif
         const bool nowork = brokeOnce && !classify;  // (no shader key bits, no category, not a block address)
@@ -1466,7 +1468,8 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
     // what each one changed) nor a draw (the renderer compares its arguments, programs and block addresses) may change
     // what a draw does without a register showing it: the next draw cannot continue the last one. Run detection has no
     // other business in the command loop.
-    if (!keeps_sequence(op)) draw_batch::state_broken() = true, draw_batch::immediate_broken() = true;
+    if (!keeps_sequence(op))
+        draw_batch::state_broken() = true, draw_batch::immediate_broken() = true, draw_batch::broke_reg() = 0x10000000u | uint32_t(op);
 #endif
     if (run_census::on()) [[unlikely]] {  // (diagnostics: draw_run_census.h)
         if (op == OP_SET_REGS) { if (n && p[0] < kNumRegs && n - 1 <= kNumRegs - p[0]) run_census::regs(g_regs, p[0], p + 1, n - 1); }
