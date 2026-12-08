@@ -2055,6 +2055,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             }
             for (const UniformCache::Op& op : c.ops) {
                 if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
+                g_ufStats.ops++;
                 const uint8_t* src;
                 if (op.block == ~0u) src = reinterpret_cast<const uint8_t*>(regs + op.src);
                 else {
@@ -2168,6 +2169,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 dkCmdBufPushConstants(R.cmd, c.gpu, c.bound, offset, bytes, data + offset);
                 g_ufStats.pushes++;
                 g_ufStats.pushBytes += bytes;
+                g_ufStats.granules += end - g;
                 g = end;
             }
         } else

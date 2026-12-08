@@ -628,6 +628,20 @@ void tab_developer() {
     help("Each switch applies from the next draw; the log marks each change with its frame.\n"
          "Not saved: they are on again at the next start. The reused color target is always initialized before its\n"
          "first draw (the flicker fix); WWHD_DK_CLEAR_NEW_TARGETS=0 only for tests.");
+    heading("Memory (A/B test)");
+    {
+        bool v;
+        const bool able = gfxsw::import_guest_available();
+        if (check("Import guest memory for the GPU (zero-copy buffers)", gfxsw::import_guest(), &v, able)) {
+            gfxsw::set_import_guest(v);
+            hostui::post([v] { hostui::set(kKeyImportGuest, v ? "1" : "0"); });
+        }
+        help("MEM2 becomes one deko3d block over the game's own memory: vertex, index and uniform\n"
+             "binds give the GPU those bytes directly instead of copying them every frame, as the\n"
+             "Wii U's GPU read game memory. The game's own cache flushes keep it coherent. Off: the\n"
+             "per-frame copies. Saved. Not available when the kernel cache operations are not\n"
+             "exposed to this process (the log says so); it then stays off.");
+    }
     heading("Shaders");
     {
         const int cur = gfxsw::shader_compile_threads();

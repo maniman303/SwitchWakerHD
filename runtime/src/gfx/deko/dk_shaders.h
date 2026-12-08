@@ -198,6 +198,8 @@ struct UniformPackStats {
     uint64_t unchanged = 0;   // ... whose values were all the same as the copy's (same frame)
     uint64_t slices = 0, sliceBytes = 0;  // new stream slices and their bytes
     uint64_t pushes = 0, pushBytes = 0;   // dkCmdBufPushConstants calls and their data bytes (mode 2)
+    uint64_t granules = 0;     // 16-byte granules in those pushes
+    uint64_t ops = 0;          // uniform entries compared/written (the per-shader op list)
     uint64_t inputMemoHits = 0;  // remapped inputs unchanged since this shader's previous draw
 };
 UniformPackStats uniform_pack_stats_take();

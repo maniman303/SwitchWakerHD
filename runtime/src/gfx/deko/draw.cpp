@@ -347,19 +347,24 @@ struct ResourcePerf {
 struct Lap {
     bool on;
     uint64_t at;
-    void operator()(uint64_t& total, fprof::Part part) {
+    uint64_t* stage;  // this sampled draw's raw ns per stage (lookup, index, resource, state, submit), or null
+    void operator()(uint64_t& total, fprof::Part part, fprof::Counter counter) {
         if (!on) return;
-        const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
+        const uint64_t now = now_ns(), raw = now - at, d = raw * kDrawTimeSample;
         total += d;
         fprof::add(part, d);  // (frame_profile.h: the sampled draw scaled to per-frame time)
+        fprof::count(counter, d);
+        if (stage) stage[int(counter) - int(fprof::kCountLookupNs)] += raw;
         at = now;
     }
     void sub(uint64_t& part) {
         if (!on) return;
-        const uint64_t now = now_ns(), d = (now - at) * kDrawTimeSample;
+        const uint64_t now = now_ns(), raw = now - at, d = raw * kDrawTimeSample;
         part += d;
         R.perf.resourceNs += d;
         fprof::add(fprof::kShading, d);
+        fprof::count(fprof::kCountResourceNs, d);
+        if (stage) stage[2] += raw;
         at = now;
     }
 };
@@ -890,7 +895,10 @@ template <int Type> IndexList convert_typed(const uint8_t* src, uint32_t count, 
             list.maxIndex = m;
             const uint32_t bytes = count * (Type == 0 ? 2 : 4);
             rprof::UploadKind kind(rprof::kUpIndex);
-            list.slice = stream_upload(src, bytes, 4);
+            // the GPU's index buffer can be the game's own list when MEM2 is imported (dk.h import_*)
+            DkGpuAddr gpu = 0;
+            list.slice = src && import_range(mem::guest(src), bytes, gpu) ? StreamSlice{gpu, bytes}
+                                                                          : stream_upload(src, bytes, 4);
             R.perf.indexBytes += bytes;
             return list;
         }
@@ -1190,8 +1198,8 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         "%.2f us each; table %.0f%% of %.0f/frame) + ufBlock %.2f + descriptors %.2f; binds (in state) %.2f us: "
         "textures %.2f calls %.2f handles of %.2f slots, uniform blocks %.2f calls %.2f buffers of %.2f slots; guest "
         "uniform blocks %.2f/draw (%.0f%% already in the stream, %.0f%% by the memo); ufBlock mode %d: %.0f/frame, "
-        "%.0f%% unchanged, %.0f slices (%.0f KiB) + %.0f pushes (%.1f KiB) per frame; state us "
-        "per draw: ordering/targets/binds %.2f + fixed %.2f (%.0f%% skipped) + vertices %.2f",
+        "%.0f%% unchanged, %.0f slices (%.0f KiB) + %.0f pushes (%.0f granules, %.1f KiB) per frame, %.1f ops/pack; "
+        "state us per draw: ordering/targets/binds %.2f + fixed %.2f (%.0f%% skipped) + vertices %.2f",
         us(p.targetNs), us(p.uboNs), us(p.textureNs), us(p.textureMissNs), perFrame(p.textureMisses),
         p.textureMisses ? double(p.textureMissNs) / 1e3 / double(p.textureMisses) : 0.0,
         pct(p.tableHits, p.tableLookups), perFrame(p.tableLookups), us(p.uniformNs), us(p.descriptorNs), us(p.bindNs),
@@ -1199,7 +1207,8 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         perDraw(p.uboBuffers), perDraw(p.uboWanted), perDraw(p.uboBlocks), pct(p.uboReused, p.uboBlocks),
         pct(p.uboMemoHits, p.uboBlocks), g_ufMode,
         perFrame(u.blocks), pct(u.unchanged, u.blocks), perFrame(u.slices), perFrame(u.sliceBytes) / 1024.0,
-        perFrame(u.pushes), perFrame(u.pushBytes) / 1024.0, us(p.stateBindNs), us(p.stateFixedNs),
+        perFrame(u.pushes), perFrame(u.granules), perFrame(u.pushBytes) / 1024.0,
+        u.blocks ? double(u.ops) / double(u.blocks) : 0.0, us(p.stateBindNs), us(p.stateFixedNs),
         100.0 * perDraw(p.fixedSkips), us(p.stateVertexNs));
     LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame", perFrame(u.inputMemoHits));
     LOG("[dk] round 40 per frame: depth-only draws without their pixel shader %.0f (%s), with it %.0f (alpha test "
@@ -1871,7 +1880,8 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         }
     }
     shaders_draw_seen();
-    Lap lap{timed, timed ? now_ns() : 0};
+    uint64_t stageNs[5] = {};
+    Lap lap{timed, timed ? now_ns() : 0, timed ? stageNs : nullptr};
     const uint64_t drawStart = lap.at;
     ((uint32_t*)r)[REGADDR::VGT_PRIMITIVE_TYPE] = prim;
 
@@ -2126,7 +2136,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         prefetch_shader(ps);
     }
     vs->drawnFrame = ps->drawnFrame = uint32_t(R.frame);  // (this fork, memory round 2) evict_idle_variants
-    lap(R.perf.lookupNs, fprof::kShading);
+    lap(R.perf.lookupNs, fprof::kShading, fprof::kCountLookupNs);
 
     // (WWHD_DK_RUNS) plan the replayed pieces; a decline here draws nothing and leaves consumed() false
     ReplayPlan replay;
@@ -2169,7 +2179,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     const bool indexed = indices.format >= 0;
     const uint64_t maxVertex = indexed ? uint64_t(indices.maxIndex) + baseVertex : uint64_t(baseVertex) + count - 1;
     const uint64_t firstVertex = indexed ? uint64_t(indices.minIndex) + baseVertex : uint64_t(baseVertex);
-    lap(R.perf.indexNs, fprof::kBaseShape);
+    lap(R.perf.indexNs, fprof::kBaseShape, fprof::kCountIndexNs);
 
     if (prefetch) {  // (their lines have had the index stage to arrive) what they point to, and the units' surfaces
         prefetch_shader_caches(vs);
@@ -2944,7 +2954,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         g_res.stateFixedNs += (vertexStart - fixedStart) * kDrawTimeSample;
         g_res.stateVertexNs += (now_ns() - vertexStart) * kDrawTimeSample;
     }
-    lap(R.perf.stateNs, fprof::kShading);
+    lap(R.perf.stateNs, fprof::kShading, fprof::kCountStateNs);
 
     rprof::mark(rprof::kVertex);
     // ---- draw
@@ -2997,9 +3007,9 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         if (depth && is_shadow_target(depth)) fprof::count(fprof::kCountShadowDraws);
         if (timed)
             fprof::draw_sample(now_ns() - drawStart, prim, drawn, r[mmSQ_PGM_START_VS] << 8, r[mmSQ_PGM_START_PS] << 8,
-                               indexBytes);
+                               indexBytes, stageNs);
     }
-    lap(R.perf.submitNs, fprof::kBaseShape);
+    lap(R.perf.submitNs, fprof::kBaseShape, fprof::kCountSubmitNs);
     rprof::mark(rprof::kRecord);
 
     if (run) {

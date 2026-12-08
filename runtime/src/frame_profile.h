@@ -46,6 +46,8 @@ enum Counter : int {
     kCountClears, kCountCopies, kCountScans, kCountInvalidates, kCountSubmits,
     kCountUploads, kCountUploadBytes, kCountShadowDraws,
     kCountShaderWaits, kCountSkippedShader, kCountShaderTranslations,
+    // the deko draw path's stages, per pass tag (ns): what the per-draw µs split is made of
+    kCountLookupNs, kCountIndexNs, kCountResourceNs, kCountStateNs, kCountSubmitNs,
     kCounters
 };
 
@@ -115,8 +117,10 @@ struct RenderTag {
 // render thread: OP_PROFILE_TAG executed (the game's tag for the commands that follow)
 void execute_tag(Tag t);
 
-// render thread: a sampled draw's cost (ns) and index bytes, for the window's histogram and slowest list
-void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32_t ps, uint32_t indexBytes);
+// render thread: a sampled draw's cost (ns), index bytes and stage ns (lookup, index, resource, state,
+// submit; scaled like the cost), for the window's histogram and slowest list
+void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32_t ps, uint32_t indexBytes,
+                 const uint64_t* stage);
 
 // the render thread, at each swap: counts frames and keeps the frame history; every 120 frames it
 // logs the window and resets it

@@ -121,6 +121,23 @@ StreamSlice stream_guest(uint32_t addr, uint32_t size, uint32_t alignment, uint3
 // stay on the render thread. On where the process has core 3, else off; WWHD_DK_ASYNC_COPY=0/1 ([dev]) decides
 // instead, and the Switch tab and the debug server's "asynccopy" switch it while the game runs.
 StreamSlice stream_guest_vertices(uint32_t addr, uint32_t size, uint32_t alignment);
+
+// ---- guest MEM2 import (memory.cpp; the Dev tab's WWHD_DK_IMPORT_GUEST, on by default): MEM2 is a deko3d
+// block over the guest memory itself, so vertex, index and uniform binds give the GPU the game's own bytes
+// instead of a per-frame copy (as the Wii U's GPU read game memory). The CPU cache is not coherent with the
+// GPU: the game's DCFlushRange/DCStoreRange/GX2Invalidate write the dirty lines back (import_clean), and a GPU
+// write is invalidated before the CPU reads it (import_invalidate). Off, or without the kernel cache
+// operations, everything falls back to the per-frame stream.
+extern std::atomic<bool> g_importGuest;
+bool import_guest();
+void set_import_guest(bool on);
+bool import_guest_available();  // the import exists (or could be made) on this host
+// the GPU address of guest [addr, addr + size) when MEM2 is imported (draw.cpp's index path)
+bool import_range(uint32_t addr, uint32_t size, DkGpuAddr& gpu);
+void import_clean(uint32_t addr, uint32_t size);
+void import_invalidate(uint32_t addr, uint32_t size);
+std::string import_report();  // the 5 s stats line (empty before the import)
+
 extern std::atomic<bool> g_asyncCopy;
 extern std::atomic<uint32_t> g_copySpinUs;  // the copy thread's spin before it sleeps, in us
 void stream_copies_finish();

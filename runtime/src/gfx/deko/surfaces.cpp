@@ -2401,7 +2401,12 @@ void invalidate(uint32_t flags, uint32_t addr, uint32_t size) {
     R.perf.invalidates++;
     fprof::count(fprof::kCountInvalidates);
     R.counts.invalidates++;
-    if (flags & 0x5) R.streamGen++;  // attribute buffers or uniform blocks
+    if (flags & 0x5) {
+        R.streamGen++;  // attribute buffers or uniform blocks
+        // the GPU reads guest memory directly now (dk.h import_*): write back what the CPU wrote. An
+        // "everything" invalidate is left to the game's own DCFlushRange calls, which are hooked.
+        if (addr && size <= 0x4000000) import_clean(addr, size);
+    }
     if (!(flags & 2) || size >= 0x10000000) return;
     const uint64_t begin = addr, end = uint64_t(addr) + size;
     guestRanges.update();

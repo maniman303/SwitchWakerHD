@@ -32,6 +32,8 @@
 #include <thread>
 #ifdef __SWITCH__
 #include "platform/main_switch.h"  // (this fork)
+#include "platform/settings_switch.h"  // (this fork) the saved renderer settings
+#include "gfx/switch_renderer.h"
 #endif
 #include <utility>
 #include <vector>
@@ -649,6 +651,10 @@ int main(int argc, char** argv) {
         std::string saved;
         rprof::start(hostui::get(rprof::kSettingKey, saved) && saved == "1");
         fprof::start();  // the frame profile (frame_profile.h; WWHD_FRAME_PROFILE, the Dev tab's switch)
+#ifdef __SWITCH__
+        // guest MEM2 imported for the GPU (dk.h import_*; the Dev tab's saved switch, on by default)
+        if (hostui::get(switch_settings::kKeyImportGuest, saved)) gfxsw::set_import_guest(saved != "0");
+#endif
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)
         // Settings > Graphics > Shader compile: off (default) / fast (background_shaders.h;

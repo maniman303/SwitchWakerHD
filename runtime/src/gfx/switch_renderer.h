@@ -98,6 +98,11 @@ int shader_compile_threads();
 void set_shader_compile_threads(int n);
 bool draw_opt(int which);
 void set_draw_opt(int which, bool on);
+// guest MEM2 imported for the GPU (zero-copy vertex, index and uniform buffers): on by default, saved; see
+// gfx/deko/dk.h import_*. Not available when the kernel cache operations are not exposed to the process.
+bool import_guest();
+void set_import_guest(bool on);
+bool import_guest_available();
 // texture eviction (gfx/deko/surfaces.cpp, issue #11): frames a texture may stay unused before it leaves the image
 // heap (0: only under memory pressure); evict_textures_now: every texture unused for a few frames goes at the next
 // frame. Any thread (the debug server's "evict")

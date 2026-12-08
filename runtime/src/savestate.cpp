@@ -92,6 +92,7 @@ namespace ss {class NativeRestorePipelineIssuer {public:
 
 
 #include "runtime.h"
+#include "platform/switch_cache.h"
 #include "build_info.h"
 #include "controller_reapply.h"
 #include "crashrec.h"
@@ -941,6 +942,9 @@ bool do_load(const std::shared_ptr<Snapshot>& s) {
         }
     }
     restore_memory(*s);s->load_applied=true;  // the host's controller choice stays (controller_reapply: the game follows it)
+    // the GPU may read guest memory directly (switch_cache.h): the restored bytes are dirty in the CPU's
+    // cache, so write them back before the next draw reads them (no-op when nothing is imported)
+    switchcache::clean_guest(mem::kMem2Start, mem::kMem2End - mem::kMem2Start);
     Reader r = s->section(kSecAllocs);
     mem::raise_runtime_top(r.u32());
     r = s->section(kSecHeaps);

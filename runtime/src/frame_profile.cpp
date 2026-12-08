@@ -65,6 +65,7 @@ constexpr int kHistBuckets = 32;
 uint64_t g_histDraw[kHistBuckets], g_histIndex[kHistBuckets], g_histDrawN = 0, g_histIndexN = 0;
 struct TopDraw {
     uint64_t ns = 0;
+    uint64_t stage[5]{};  // lookup, index, resource, state, submit (scaled as ns)
     uint32_t vs = 0, ps = 0, count = 0, indexBytes = 0;
     uint8_t prim = 0, tag = 0;
 };
@@ -121,7 +122,7 @@ void record_history(bool hold) {
         const uint64_t cur = g_sum[i].total.load(std::memory_order_relaxed);
         const uint64_t delta = cur >= g_lastPart[i] ? cur - g_lastPart[i] : 0;
         g_lastPart[i] = cur;
-        h.partMs100[i] = uint16_t(std::min<uint64_t>(delta / 10000, UINT16_MAX));
+        h.partMs100[i] = uint16_t(std::min<uint64_t>(delta / 100000, UINT16_MAX));  // 0.1 ms
     }
     uint64_t draws = 0;
     for (int t = 0; t < kTagCount; t++) draws += detail::g_counters.v[t][kCountDraws];
@@ -235,7 +236,8 @@ PassTag::~PassTag() { set_tag(prev); }
 
 void execute_tag(Tag t) { detail::t_tag = t >= 0 && t < kTagCount ? t : kTagOther; }
 
-void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32_t ps, uint32_t indexBytes) {
+void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32_t ps, uint32_t indexBytes,
+                 const uint64_t* stage) {
     if (!enabled() || !ns) return;
     g_histDraw[bucket(ns / 1000)]++;  // us
     if (indexBytes) {
@@ -244,7 +246,15 @@ void draw_sample(uint64_t ns, uint32_t prim, uint32_t count, uint32_t vs, uint32
     }
     ++g_histDrawN;
     if (ns <= g_top[kTopDraws - 1].ns) return;
-    TopDraw v{ns, vs, ps, count, indexBytes, uint8_t(prim), uint8_t(detail::t_tag)};
+    TopDraw v;
+    v.ns = ns;
+    v.vs = vs;
+    v.ps = ps;
+    v.count = count;
+    v.indexBytes = indexBytes;
+    v.prim = uint8_t(prim);
+    v.tag = uint8_t(detail::t_tag);
+    if (stage) memcpy(v.stage, stage, sizeof v.stage);
     int i = kTopDraws - 1;
     while (i > 0 && g_top[i - 1].ns < v.ns) {
         g_top[i] = g_top[i - 1];
@@ -351,6 +361,17 @@ void frame_end(bool hold) {
         item("shader translations", v[kCountShaderTranslations]);
         mib("index", v[kCountIndexBytes]);
         mib("uploaded", v[kCountUploadBytes]);
+        auto ms = [&](const char* name, uint64_t ns) {
+            if (!ns) return;
+            char b[48];
+            snprintf(b, sizeof b, "%s %s %.2f ms", s.empty() ? "" : ",", name, ns / 1e6 / double(kWindow));
+            s += b;
+        };
+        ms("lookup", v[kCountLookupNs]);
+        ms("indices", v[kCountIndexNs]);
+        ms("resources", v[kCountResourceNs]);
+        ms("state", v[kCountStateNs]);
+        ms("submit", v[kCountSubmitNs]);
         add_line("[fprof] %s: %s", kTagNames[t], s.c_str());
     }
 
@@ -359,9 +380,13 @@ void frame_end(bool hold) {
         char slowest[700] = "";
         int k = 0;
         for (int i = 0; i < kTopDraws && g_top[i].ns && k < int(sizeof slowest) - 100; i++)
-            k += snprintf(slowest + k, sizeof slowest - k, "%s %.0f us %s prim %u n %u idx %u vs %08X ps %08X",
+            k += snprintf(slowest + k, sizeof slowest - k,
+                          "%s %.0f us %s prim %u n %u idx %u vs %08X ps %08X [lookup %.0f index %.0f resource %.0f "
+                          "state %.0f submit %.0f]",
                           i ? ";" : "", g_top[i].ns / 1e3, kTagNames[g_top[i].tag], unsigned(g_top[i].prim),
-                          g_top[i].count, g_top[i].indexBytes, g_top[i].vs, g_top[i].ps);
+                          g_top[i].count, g_top[i].indexBytes, g_top[i].vs, g_top[i].ps, g_top[i].stage[0] / 1e3,
+                          g_top[i].stage[1] / 1e3, g_top[i].stage[2] / 1e3, g_top[i].stage[3] / 1e3,
+                          g_top[i].stage[4] / 1e3);
         add_line("[fprof] draw cost us (%llu sampled): ~p50 %llu ~p90 %llu ~p99 %llu; index bytes ~p50 %llu ~p90 %llu; slowest:%s",
                  (unsigned long long)g_histDrawN, (unsigned long long)percentile(g_histDraw, g_histDrawN, 0.50),
                  (unsigned long long)percentile(g_histDraw, g_histDrawN, 0.90),

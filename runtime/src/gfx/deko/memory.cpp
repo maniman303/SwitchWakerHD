@@ -5,6 +5,7 @@
 #include "dk.h"
 #include "render_prof.h"
 #include "../../platform/cores_switch.h"
+#include "../../platform/switch_cache.h"
 
 #include <algorithm>
 #include <atomic>
@@ -17,6 +18,13 @@
 #include "runtime.h"
 
 namespace gfxdk {
+
+// guest MEM2 imported for the GPU (dk.h): on unless WWHD_DK_IMPORT_GUEST=0 (the Dev tab switches it)
+std::atomic<bool> g_importGuest{[] {
+    const char* e = getenv("WWHD_DK_IMPORT_GUEST");
+    return !(e && *e == '0');
+}()};
+
 namespace {
 
 // deko3d aborts the process when a creation fails (release library: diagAbortWithResult, 2359-xxxx; the debug
@@ -175,6 +183,8 @@ void chunk_free(Chunk& c, uint32_t offset, uint32_t size) {
 
 }  // namespace
 
+namespace { bool import_ready(); }  // the guest MEM2 import, defined with the upload cache below
+
 void memory_init() {
     // command buffer memory: fed as the command buffer asks (usage measured in 64 KB steps)
     DkCmdBufMaker cm;
@@ -207,6 +217,8 @@ void memory_init() {
     g_queries = make_block(kQuerySize, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached, "queries");
     if (!add_chunk(kImageChunkSize))  // the first image heap chunk now: its size shows in the start-up memory figures
         fatal("[dk] image heap: no memory for its first chunk");
+    // the guest MEM2 import, made now (before the first frame) so its one-time cache clean is at boot
+    if (g_importGuest.load(std::memory_order_relaxed)) import_ready();
 }
 
 void frame_begin(uint64_t frame) {
@@ -462,10 +474,102 @@ AsyncCopyStats async_copy_stats_take() {
     return s;
 }
 
+// ---- guest MEM2 import (dk.h import_*): the GPU reads the game's own memory, as on the Wii U, instead of a
+// copy per frame. MEM2 is a backed guest range (guest_memory_ranges.h) mapped by the process; deko3d gets a
+// block over it with the CPU's cached access, and the game's own cache flushes/invalidates keep it coherent.
+namespace {
+constexpr uint32_t kImportStart = mem::kMem2Start;
+constexpr uint32_t kImportSize = mem::kMem2End - mem::kMem2Start;
+DkMemBlock g_importBlock = nullptr;
+uint8_t* g_importCpu = nullptr;
+DkGpuAddr g_importGpu = 0;
+bool g_importFailed = false;
+uint64_t g_importHits = 0, g_importBytes = 0, g_importMisses = 0;
+
+bool import_ready() {
+    if (g_importFailed || !g_importGuest.load(std::memory_order_relaxed)) return false;
+    if (g_importBlock) return true;
+    if (!switchcache::available()) {
+        g_importFailed = true;
+        LOG("[dk] guest memory import off: the kernel cache operations are not available to this process "
+            "(WWHD_DK_IMPORT_GUEST); vertex, index and uniform data keep their per-frame copies");
+        return false;
+    }
+    g_importCpu = mem::ptr(kImportStart);
+    if (reinterpret_cast<uintptr_t>(g_importCpu) & (DK_MEMBLOCK_ALIGNMENT - 1) || (kImportSize & (DK_MEMBLOCK_ALIGNMENT - 1))) {
+        g_importFailed = true;
+        LOG("[dk] guest memory import off: MEM2 is not aligned for deko3d");
+        return false;
+    }
+    g_importBlock = make_block(kImportSize, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached,
+                               "guest MEM2 (zero-copy vertex, index and uniform data)", g_importCpu);
+    g_importGpu = dkMemBlockGetGpuAddr(g_importBlock);
+    switchcache::watch_guest(kImportStart, kImportSize);  // the only range the flush hooks clean
+    const uint64_t t0 = now_ns();
+    // what the game wrote before the import is in the CPU's cache: write it back once
+    if (!switchcache::clean(g_importCpu, kImportSize)) {
+        dkMemBlockDestroy(g_importBlock);
+        g_importBlock = nullptr;
+        g_importGpu = 0;
+        g_importFailed = true;
+        switchcache::watch_guest(0, 0);
+        LOG("[dk] guest memory import off: the initial cache clean failed");
+        return false;
+    }
+    LOG("[dk] guest MEM2 at %08X imported for the GPU at %p: %u MiB, cache cleaned in %.1f ms (WWHD_DK_IMPORT_GUEST)",
+        kImportStart, reinterpret_cast<void*>(g_importGpu), kImportSize >> 20, double(now_ns() - t0) / 1e6);
+    return true;
+}
+bool range_for_gpu(uint32_t addr, uint32_t size, DkGpuAddr& gpu) {
+    if (!size || addr < kImportStart || uint64_t(addr) + size > uint64_t(kImportStart) + kImportSize) {
+        g_importMisses++;
+        return false;
+    }
+    if (!import_ready()) {
+        g_importMisses++;
+        return false;
+    }
+    gpu = g_importGpu + (addr - kImportStart);
+    g_importHits++;
+    g_importBytes += size;
+    return true;
+}
+}  // namespace
+
+bool import_range(uint32_t addr, uint32_t size, DkGpuAddr& gpu) { return range_for_gpu(addr, size, gpu); }
+
+bool import_guest() { return g_importGuest.load(std::memory_order_relaxed); }
+void set_import_guest(bool on) { g_importGuest.store(on, std::memory_order_relaxed); }
+// cheap (no block made: the menu asks this every frame)
+bool import_guest_available() { return g_importBlock != nullptr || (!g_importFailed && switchcache::available()); }
+// the game wrote [addr, addr + size) (DCFlushRange/DCStoreRange/GX2Invalidate): write it back for the GPU
+void import_clean(uint32_t addr, uint32_t size) {
+    if (!size || !g_importBlock || addr < kImportStart || uint64_t(addr) + size > uint64_t(kImportStart) + kImportSize) return;
+    switchcache::clean(mem::ptr(addr), size);
+}
+// the GPU wrote [addr, addr + size): drop the CPU's lines before it reads them
+void import_invalidate(uint32_t addr, uint32_t size) {
+    if (!size || !g_importBlock || addr < kImportStart || uint64_t(addr) + size > uint64_t(kImportStart) + kImportSize) return;
+    switchcache::invalidate(mem::ptr(addr), size);
+}
+std::string import_report() {
+    if (!g_importBlock) return {};
+    char b[192];
+    snprintf(b, sizeof b, "guest MEM2 import: %llu buffer ranges reused (%.1f MiB) this window, %llu not imported",
+             (unsigned long long)g_importHits, g_importBytes / 1048576.0, (unsigned long long)g_importMisses);
+    g_importHits = g_importBytes = g_importMisses = 0;
+    return b;
+}
+
 namespace {
 StreamSlice guest_upload(uint32_t addr, uint32_t size, uint32_t alignment, uint32_t zeroTail, bool async) {
     const uint64_t key = uint64_t(addr) | uint64_t(alignment) << 32 | uint64_t(zeroTail) << 48;
     const uint64_t stamp = R.frame + 1;  // the frame being recorded
+    // the GPU reads the guest bytes directly (import_*): no copy, no stream
+    if (!zeroTail) {
+        DkGpuAddr gpu = 0;
+        if (range_for_gpu(addr, size, gpu)) return {gpu, size};
+    }
     const UploadEntry* e = g_uploads.find(key, stamp);
     if (e->stamp == stamp && e->gen == R.streamGen && e->size >= size) {
         R.perf.reusedBytes += size;

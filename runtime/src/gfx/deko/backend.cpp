@@ -1112,6 +1112,7 @@ void frame_stats() {
             (unsigned long long)p.rescales, ds.imagesUsed, ds.samplersUsed, (unsigned long long)ds.imageWrites,
             (unsigned long long)ds.samplerWrites, (unsigned long long)ds.samplerHits,
             (unsigned long long)ds.samplerEvictions, (unsigned long long)g_hitches);
+        if (std::string imported = import_report(); !imported.empty()) LOG("[dk] %s", imported.c_str());
         LOG("[dk] internal resolution %.2f (requested %.2f; dynamic %s); %llu render targets resampled, %llu from kept "
             "images (%zu MiB kept); HUD at full resolution in %.0f%% of frames; FXAA %s, in %.0f%% of frames (at the "
             "game's HUD start in %.0f%%, at the frame's end in %.0f%%%s)",
@@ -2033,6 +2034,9 @@ void set_bloom(bool on) { gfxdk::set_bloom(on); }
 bool distance_blur() { return gfxdk::blur_enabled(); }
 void set_distance_blur(bool on) { gfxdk::set_blur(on); }
 float dynamic_res_scale() { return gfxdk::res_scale_shown(); }  // the internal resolution in use (dynamic or not)
+bool import_guest() { return gfxdk::import_guest(); }
+void set_import_guest(bool on) { gfxdk::set_import_guest(on); }
+bool import_guest_available() { return gfxdk::import_guest_available(); }
 bool draw_opt(int which) {
     using namespace gfxdk;
     switch (which) {
