@@ -106,46 +106,33 @@ directly.
   copy for ranges that are not mapped, and care with the GPU's view of cached CPU memory.
 - This is a supported deko3d feature, not an OS hack.
 
-### O2. Shadow-pass specialization (the largest single pass)
+### O2. Shadow-pass specialization - tried, no effect, removed
 
-The shadow pass is 56% of draws and 21 ms of sampled GPU time. 3,735 of 4,065 shadow draws keep a
-full pixel shader only because of alpha test. An alpha-only pixel-shader variant (keep the alpha
-expression and `discard`, drop the RGB chain that no color target ever sees) is visually identical
-and would cut both shader work and per-draw uniform/texture setup. It needs a second shader variant
-with its own cache identity, so it is a real piece of work, not a flag.
+An alpha-only pixel-shader variant for depth-only draws (keep alpha and `discard`, zero the RGB of
+each color output so uam removes what only fed RGB) was implemented with its own shader identity.
+Measured on the console: no effect on performance in real use. Removed.
 
 ### O3. Shader combination and texture lookup caches
 
 The combination table hits only 26%; the texture table 55%. Each miss pays a state hash
 (1.33 us), a validation (1.31 us) or a full texture lookup (5 us). RAM is plentiful: more ways, a
 better key split (program pair first, state second), and a larger texture table are safe changes.
-Expected: 2-4 ms of render-thread time.
+Implemented: 16,384 sets x 4 ways and an 8,192-entry texture table, behind a saved Dev-tab switch.
+Of the O2+O3 pair's measured gain, this is the one that survived.
 
-### O4. Take work off the single render thread
+### O5. Fewer deko3d calls per draw - tried, no effect, reverted
 
-Core 0 is ~40% busy and core 3 only runs the copy thread. The Vulkan renderer already has a record
-worker; a second command-recording thread with ordered hand-off, or pre-resolving independent
-command chunks, would use cores the Wii U never had. High complexity, but the only way to break the
-one-core ceiling without changing the picture.
+Skipping color/blend/color-write state for draws without a color target. Measured: no effect.
+Reverted.
 
-### O5. Fewer deko3d calls per draw
+### O7. Uniform packing - tried, slower, removed
 
-State is already heavily diffed; the remaining calls per draw (shaders, targets, blend/depth state,
-vertex buffers, textures, UBOs, draw) are the cost measured as `state`. Batching descriptor writes,
-binding UBO ranges in one call, and avoiding rebinds when only the data address changed are
-incremental but safe.
-
-### O6. Offline precomputation into the extra RAM
-
-Shaders and pipelines are already precompiled offline. The RAM advantage could also hold
-pre-converted index lists, larger translation records, and the whole shader/pipeline set for a scene,
-removing runtime conversion and lookup work. Load time grows; frame time drops.
-
-### O7. Uniform packing
-
-`ufBlock` is the largest resource item (1.15-1.44 us/draw). The NEON compare is in; more can be
-done by grouping the op list by destination and by skipping packs whose submitted inputs are
-unchanged (the input memo already does this for 46% of blocks).
+The op list was stable-sorted by destination and contiguous runs were gathered, compared and written
+in bulk. Measured: slower than the per-granule path. Removed. The likely reason is that gathering
+adds a copy per entry and the bulk `memcmp`/`memcpy` calls cost more than the inlined per-granule
+compare for the short runs that dominate; sorting also trades the original order's source locality
+for destination locality. The `ops/pack` and `granules` figures added to the `[dk]` line stay, so a
+different grouping could be judged next time.
 
 ## What not to do
 
@@ -163,9 +150,9 @@ unchanged (the input memo already does this for 46% of blocks).
 
 ## Recommended next step
 
-O1 first (biggest structural win, supported API), then O2. O3 is a small, low-risk companion.
-O4 is the only direction that can beat the one-core ceiling, but it should wait until O1/O2 have
-shown what the render thread still costs.
+O1 (zero-copy MEM2; implemented, +1 fps in one scene) and O3 (larger lookup tables; implemented,
+the surviving gain of the pair) are what remains. O2 and O5 measured no effect and O7 measured a
+regression; all three are removed.
 
 ## Reference: Cemu-nx's Switch deko3d renderer
 

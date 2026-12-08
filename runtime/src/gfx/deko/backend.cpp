@@ -2057,6 +2057,7 @@ bool draw_opt(int which) {
     case kOptDrawRuns: return deko_batch::runs_on();
     case kOptDrawReplay: return deko_batch::replay_on();
     case kOptDrawDirect: return deko_batch::direct_on();
+    case kOptBigLookup: return g_bigLookup.load(std::memory_order_relaxed);
     default: return false;
     }
 }
@@ -2076,7 +2077,8 @@ void set_draw_opt(int which, bool on) {
         "vertex copies on the copy thread (WWHD_DK_ASYNC_COPY)",
         "recent draw caches (WWHD_DK_INDEX_DIRECT, WWHD_DK_RECENT_SHADERS, WWHD_DK_UBO_INPUT_MEMO)",
         "same-state draw runs (WWHD_DK_RUNS)", "replay held runs (WWHD_DK_REPLAY)",
-        "a continuation replays itself, without the planner (WWHD_DK_DIRECT)"};
+        "a continuation replays itself, without the planner (WWHD_DK_DIRECT)",
+        "the larger shader and texture lookup tables (WWHD_DK_BIG_LOOKUP)"};
     switch (which) {
     case kOptFixedSkip: g_fixedSkip = on; break;
     case kOptDepthOnly: g_depthOnly = on; break;
@@ -2100,6 +2102,7 @@ void set_draw_opt(int which, bool on) {
     case kOptDrawRuns: deko_batch::set_runs(on); break;
     case kOptDrawReplay: deko_batch::set_replay(on); break;
     case kOptDrawDirect: deko_batch::set_direct(on); break;
+    case kOptBigLookup: g_bigLookup = on; break;
     }
     LOG("[dk] A/B: %s %s from frame %llu (menu)", names[which], on ? "ON" : "OFF", (unsigned long long)R.frame + 1);
 }

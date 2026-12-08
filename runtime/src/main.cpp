@@ -652,8 +652,10 @@ int main(int argc, char** argv) {
         rprof::start(hostui::get(rprof::kSettingKey, saved) && saved == "1");
         fprof::start();  // the frame profile (frame_profile.h; WWHD_FRAME_PROFILE, the Dev tab's switch)
 #ifdef __SWITCH__
-        // guest MEM2 imported for the GPU (dk.h import_*; the Dev tab's saved switch, on by default)
+        // guest MEM2 imported for the GPU (dk.h import_*) and the larger lookup tables: the Dev tab's saved
+        // switches, on by default
         if (hostui::get(switch_settings::kKeyImportGuest, saved)) gfxsw::set_import_guest(saved != "0");
+        if (hostui::get(switch_settings::kKeyBigLookup, saved)) gfxsw::set_draw_opt(gfxsw::kOptBigLookup, saved != "0");
 #endif
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)

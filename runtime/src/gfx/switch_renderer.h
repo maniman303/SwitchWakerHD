@@ -89,6 +89,10 @@ enum DrawOpt : int {
     // (docs/grass-batching-o1-replay-plan.md). kOptDrawDirect: a continuation copies its block, binds it and draws
     // instead of going through the 2-piece planner (docs/grass-batching-o1-draw-time.md 6.5; WWHD_DK_DIRECT).
     kOptDrawRuns, kOptDrawReplay, kOptDrawDirect,
+    // the 2026-12-08 optimization that stayed, an A/B switch saved in settings.ini: the larger shader and
+    // texture lookup tables (O3). (The depth-only pixel variant and the color-state skip measured no effect,
+    // and grouped ufBlock writes regressed: removed.)
+    kOptBigLookup,
     kDrawOpts
 };
 // shader compile threads for the shaders draws ask for (gfx/deko/shaders_dk.cpp helper_main): 0 auto (the default:

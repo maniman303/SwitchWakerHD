@@ -121,9 +121,6 @@ uint64_t shader_state_hash(const uint32_t* regs, bool vertex, uint64_t* core);
 // stages (each shared word once, the texture units' state two to a word), with the primitive-type word given
 // (the draw path passes its primitive class). Equal keys mean equal shader_state_hash values of both stages.
 uint64_t shader_combo_state_hash(const uint32_t* regs, uint32_t primitive);
-// no color target is bound: a depth-only draw (the shadow maps). Its pixel shader's color outputs are
-// never written, so the depth-only variant drops their RGB work (translate's alphaOnly).
-bool depth_only_state(const uint32_t* regs);
 // where get_fetch_shader reads the fetch shader (false: there is none); program_hash_ref(address, size) is
 // the entry whose hash is get_fetch_shader's key
 bool fetch_shader_range(const uint32_t* regs, uint32_t& address, uint32_t& size, bool* compact = nullptr);
@@ -131,10 +128,8 @@ bool fetch_shader_range(const uint32_t* regs, uint32_t& address, uint32_t& size,
 // code memory (the cache files' and this session's) and otherwise queued for the worker. Never blocks on uam
 // (unless WWHD_DK_SHADER_BUDGET=0 asks for that). null only when the registers describe no program (no
 // address or size).
-// alphaOnly: the depth-only variant (no color target): a pixel shader's color outputs keep only alpha, so
-// uam removes what fed their RGB. It has its own identity (a different base), so the color variant stays.
 Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, uint64_t fsKey, uint64_t frame,
-                  uint64_t coreHash, bool alphaOnly);
+                  uint64_t coreHash);
 // a draw was skipped because sh is pending: raises its priority in the worker's queue
 void shader_wanted(Shader* sh);
 // save state loaded / guest programs replaced: forget the memos (R.shaderEpoch++); compiled shaders stay

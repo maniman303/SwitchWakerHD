@@ -589,7 +589,7 @@ void tab_developer() {
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",
         "Skip unchanged target/state registers", "Skip the TV picture (Off-TV Play)", "Target memo by state words",
         "Vertex copies on a copy thread", "Recent draw caches", "Same-state draw runs", "Replay same-state draws",
-        "Replay continuations directly"};
+        "Replay continuations directly", "Larger lookup tables"};
     static_assert(sizeof optNames / sizeof optNames[0] == gfxsw::kDrawOpts, "a name per switch");
     static const char* const optWhat[] = {
         "Skips setting the GPU's fixed state (blend, depth, culling) again when a draw's is the same as the last.",
@@ -613,12 +613,18 @@ void tab_developer() {
         "draw path. Off: they are recognized but every draw takes the full path (the A/B's middle window).",
         "A replayed continuation copies its one changed block, binds it and draws, instead of planning a 2-piece\n"
         "run (a 16-block scan and a scratch slice per piece). Off: every continuation goes through the planner.",
+        "The shader combination table (16k sets x 4 ways instead of 8k x 2) and the texture lookup table\n"
+        "(8192 entries instead of 1024): fewer collisions, using the Switch's spare RAM.",
     };
     static_assert(sizeof optWhat / sizeof optWhat[0] == gfxsw::kDrawOpts, "a text per switch");
     auto opt_switch = [](int i, int column) {
         bool on;
         if (column % 2) ImGui::SameLine(0, 30);
-        if (check(optNames[i], gfxsw::draw_opt(i), &on)) gfxsw::set_draw_opt(i, on);
+        if (check(optNames[i], gfxsw::draw_opt(i), &on)) {
+            gfxsw::set_draw_opt(i, on);
+            // the 2026-12-08 optimization is saved; the older A/B switches are not
+            if (i == gfxsw::kOptBigLookup) hostui::post([on] { hostui::set(kKeyBigLookup, on ? "1" : "0"); });
+        }
         help(optWhat[i]);
     };
     heading("Draw optimizations (A/B test)");
@@ -628,7 +634,7 @@ void tab_developer() {
     help("Each switch applies from the next draw; the log marks each change with its frame.\n"
          "Not saved: they are on again at the next start. The reused color target is always initialized before its\n"
          "first draw (the flicker fix); WWHD_DK_CLEAR_NEW_TARGETS=0 only for tests.");
-    heading("Memory (A/B test)");
+    heading("Renderer optimizations (A/B test)");
     {
         bool v;
         const bool able = gfxsw::import_guest_available();
@@ -639,9 +645,12 @@ void tab_developer() {
         help("MEM2 becomes one deko3d block over the game's own memory: vertex, index and uniform\n"
              "binds give the GPU those bytes directly instead of copying them every frame, as the\n"
              "Wii U's GPU read game memory. The game's own cache flushes keep it coherent. Off: the\n"
-             "per-frame copies. Saved. Not available when the kernel cache operations are not\n"
-             "exposed to this process (the log says so); it then stays off.");
+             "per-frame copies. Not available when the kernel cache operations are not exposed to\n"
+             "this process (the log says so); it then stays off.");
     }
+    for (int i = gfxsw::kOptBigLookup, column = 1; i < gfxsw::kDrawOpts; i++, column++) opt_switch(i, column);
+    help("Both switches here are saved (settings.ini); the other A/B groups above are not.\n"
+         "O1 imports guest memory; O3 enlarges the shader and texture lookup tables.");
     heading("Shaders");
     {
         const int cur = gfxsw::shader_compile_threads();

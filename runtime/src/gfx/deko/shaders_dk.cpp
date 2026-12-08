@@ -1241,12 +1241,6 @@ uint64_t shader_state_hash(const uint32_t* regs, bool vertex, uint64_t* core) {
     return *core ^ texture_state_hash(regs, vertex, (1u << LATTE_NUM_MAX_TEX_UNITS) - 1) * 0x9E3779B97F4A7C15ull;
 }
 
-bool depth_only_state(const uint32_t* regs) {
-    for (int i = 0; i < 8; i++)
-        if (regs[mmCB_COLOR0_BASE + i]) return false;
-    return true;
-}
-
 uint64_t shader_combo_state_hash(const uint32_t* regs, uint32_t primitive) {
     // the shared words once, each stage's own words, then both stages' texture unit states two to a word
     std::array<uint32_t, 2 * kStateWords + LATTE_NUM_MAX_TEX_UNITS> state;
@@ -1254,10 +1248,7 @@ uint64_t shader_combo_state_hash(const uint32_t* regs, uint32_t primitive) {
     count = gather_state(regs, false, 0, false, true, state.data(), count);
     for (uint32_t t = 0; t < LATTE_NUM_MAX_TEX_UNITS; t++)
         state[count++] = texture_unit_state(regs, true, t) << 16 | texture_unit_state(regs, false, t);
-    uint64_t h = hash_words4(state.data(), count, 0x3333);
-    // a depth-only draw's pixel shader is the alpha-only variant (translate): its own combination
-    if (depth_only_state(regs)) h ^= 0xA1FA5EEDull;
-    return h;
+    return hash_words4(state.data(), count, 0x3333);
 }
 
 namespace {
@@ -1342,42 +1333,12 @@ ShaderMemory shader_memory() {
 // the known pixel programs whose source got the upscaled-target fix, logged once each
 std::unordered_set<uint64_t> g_areaFixLogged;
 
-// A depth-only pixel shader writes no color: keep the alpha of each color output, zero its RGB, and uam's
-// dead-code elimination removes the chain that only fed the RGB. Only a complete one-line assignment is
-// touched, so the source stays syntactically valid.
-static bool alpha_only_glsl(std::string& glsl) {
-    std::string out;
-    out.reserve(glsl.size() + 128);
-    bool changed = false;
-    for (size_t at = 0; at < glsl.size();) {
-        size_t eol = glsl.find('\n', at);
-        if (eol == std::string::npos) eol = glsl.size();
-        out.append(glsl, at, eol - at);
-        out += '\n';
-        size_t start = at;
-        while (start < eol && (glsl[start] == ' ' || glsl[start] == '\t')) start++;
-        const size_t sp = glsl.find(" = ", start);
-        const size_t semi = sp == std::string::npos ? std::string::npos : glsl.find(';', sp);
-        if (sp != std::string::npos && sp < eol && semi != std::string::npos && semi <= eol &&
-            glsl.compare(start, 14, "passPixelColor") == 0) {
-            out.append(glsl, start, sp - start);
-            out += ".rgb = vec3(0.0);\n";
-            changed = true;
-        }
-        at = eol + 1;
-    }
-    if (changed) glsl = std::move(out);
-    return changed;
-}
-
 Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, uint64_t fsKey, uint64_t frame,
-                  uint64_t coreHash, bool alphaOnly) {
+                  uint64_t coreHash) {
     uint32_t start = vertex ? mmSQ_PGM_START_VS : mmSQ_PGM_START_PS;
     uint32_t address = regs[start] << 8, size = regs[start + 1] << 3;
     if (!address || !size || size > 0x100000 || uint64_t(address) + size > 0x100000000ull) return nullptr;
     uint64_t base = program_hash(address, size, frame) ^ (vertex ? 0x1111 : 0x2222);
-    // the depth-only pixel variant's own identity: its own map entry, translation record and GLSL hash
-    if (alphaOnly && !vertex) base ^= 0x51AD0A11ull;
     // the key holds the texture state of only the units the program samples (known after its first
     // translation), as gfx/gl. Declared inputs no fetch attribute fills turn the decompiler's strict multiplication
     // on: they are in the key (the keys and translation records of the other shaders stay as they were).
@@ -1485,8 +1446,6 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);
     }
-    // the depth-only variant: no color target, so only the alpha of the color outputs is ever written
-    if (alphaOnly && !vertex) alpha_only_glsl(glsl);
     shader->glslHash = hash_bytes(glsl.data(), glsl.size(), vertex ? 0x1111 : 0x2222);
     for (int i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
         if (shader->mapping.uniformBuffersBindingPoint[i] >= 0) shader->uboBytes[i] = declared_block_bytes(glsl, vertex, i);
@@ -2095,16 +2054,16 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 // A non-zero block not wholly held by this immutable display-list snapshot still reads guest memory.
                 stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= blockSize[slot]);
             }
+            auto source = [&](const UniformCache::Op& op) -> const uint8_t* {
+                if (op.block == ~0u) return reinterpret_cast<const uint8_t*>(regs + op.src);
+                const uint32_t slot = op.blockSlot;
+                if (blockSrc[slot] && op.src + 16 <= blockSize[slot]) return blockSrc[slot] + op.src;
+                return blockAddr[slot] ? static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src)) : zeros;
+            };
             for (const UniformCache::Op& op : c.ops) {
                 if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
                 g_ufStats.ops++;
-                const uint8_t* src;
-                if (op.block == ~0u) src = reinterpret_cast<const uint8_t*>(regs + op.src);
-                else {
-                    const uint32_t slot = op.blockSlot;
-                    if (blockSrc[slot] && op.src + 16 <= blockSize[slot]) src = blockSrc[slot] + op.src;
-                    else src = blockAddr[slot] ? static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src)) : zeros;
-                }
+                const uint8_t* src = source(op);
                 if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
                     uint8_t v[16];
                     memcpy(v, src, 16);
