@@ -96,6 +96,9 @@ extern std::string (*g_draw_context_provider)();
 std::string current_draw_context();
 // emit a command (records into the active display list, or executes now)
 void emit(Op op, const uint32_t* payload, uint32_t n);
+// (frame_profile.h) the pass tag of the commands that follow: host-only, never recorded into a display
+// list (a recorded tag is replayed when the list is called, out of the order it was written in)
+void profile_tag(uint32_t tag);
 inline void emit(Op op, std::initializer_list<uint32_t> payload) { emit(op, payload.begin(), (uint32_t)payload.size()); }
 // Producer-thread state: recorded commands may be replayed after a mode change.
 bool recording_display_list();

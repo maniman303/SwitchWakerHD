@@ -1211,6 +1211,11 @@ static void emit_host(Op op, std::initializer_list<uint32> payload) {
     std::lock_guard<std::recursive_mutex> lk(g_exec_mutex);
     host::with_autorelease_pool([&] { execute_one(op, payload.begin(), (uint32)payload.size()); });
 }
+
+// (frame_profile.h) the pass tag: host-only, so it keeps the order it was written in even while a display
+// list is being recorded (a recorded tag is replayed when that list is called, not where it was written)
+void profile_tag(uint32 tag) { emit_host(OP_PROFILE_TAG, {tag}); }
+
 #ifdef WWHD_DECOMP_FAST
 // cheapib stage 2 (game thread, top level): a replayed pass's vertex writes, in order with its calls
 void cheapib_vtx_emit(void* writes) {

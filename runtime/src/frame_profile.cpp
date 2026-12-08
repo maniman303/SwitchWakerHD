@@ -43,7 +43,10 @@ struct Open {
 };
 thread_local Open t_open[32];
 thread_local int t_depth = 0;
-thread_local Tag t_emit = kTagOther;  // game thread: the tag the recorded commands carry now
+// the tag the commands carry now: process-wide, not per thread. The game records display lists on more than
+// one thread and the scene's lists are replayed later, so a per-thread "last tag" made one thread's tag stick
+// for everyone (every draw counted under the HUD once the first layout root was drawn).
+std::atomic<int> g_emitTag{kTagOther};
 
 std::mutex g_mutex;
 std::string g_report;
@@ -227,12 +230,14 @@ void wait_site(WaitSite s, uint64_t ns) {
 }
 
 void set_tag(Tag t) {
-    if (!enabled() || t == t_emit) return;
-    gx2::emit(gx2::OP_PROFILE_TAG, {uint32_t(t)});
-    t_emit = t;
+    if (!enabled()) return;
+    int was = g_emitTag.load(std::memory_order_relaxed);
+    while (was != int(t) && !g_emitTag.compare_exchange_weak(was, int(t), std::memory_order_relaxed)) {}
+    if (was == int(t)) return;               // already the tag: nothing to send
+    gx2::profile_tag(uint32_t(t));  // host-only: a recorded tag would be replayed with its list, out of order
 }
 
-PassTag::PassTag(Tag t) : prev(t_emit) { set_tag(t); }
+PassTag::PassTag(Tag t) : prev(Tag(g_emitTag.load(std::memory_order_relaxed))) { set_tag(t); }
 PassTag::~PassTag() { set_tag(prev); }
 
 void execute_tag(Tag t) { detail::t_tag = t >= 0 && t < kTagCount ? t : kTagOther; }
