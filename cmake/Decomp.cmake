@@ -489,8 +489,8 @@ function(wwhd_decomp_link target)
   if(WWHD_DECOMP_FAST AND (WWHD_DECOMP_FAST_HCALL OR WWHD_DECOMP_FAST_PTR_IC))  # gen.py's copy of wwhd_src/include first
     list(INSERT inc 3 "${WWHD_DECOMP_OUT}/hinc")
   endif()
-  if(DEFINED WWHD_DECOMP_REGION AND WWHD_DECOMP_REGION STREQUAL "EU" AND EXISTS "${WWHD_DECOMP_OUT}/euinc")
-    list(INSERT inc 3 "${WWHD_DECOMP_OUT}/euinc")  # EU build: gen.py's EU-addressed copy of wwhd_src/include first
+  if(EXISTS "${WWHD_DECOMP_OUT}/euinc" AND NOT (WWHD_DECOMP_FAST AND (WWHD_DECOMP_FAST_HCALL OR WWHD_DECOMP_FAST_PTR_IC)))
+    list(INSERT inc 3 "${WWHD_DECOMP_OUT}/euinc")  # gen.py's mirror of wwhd_src/include first (EU-addressed on EU builds; behind fast mode's hinc otherwise)
   endif()
   if(WWHD_SWITCH AND EXISTS "${WWHD_DECOMP_OUT}/gabifix/gabi.h")
     list(INSERT inc 1 "${WWHD_DECOMP_OUT}/gabifix")  # GCC: patched gabi.h (anonymous-aggregate copy assignment)

@@ -382,10 +382,17 @@ def gabi_fix(src, out, build=None, eu=False):
     return written
 
 
-def eu_headers(src, out, build):
-    """EU build: OUT/euinc mirrors DECOMP_DIR/wwhd_src/include with canonical addresses rewritten
-    to EU ones (headers are binding declarations: pattern positions plus bare in-bounds literals,
-    whose address-shaped constants are addresses); cmake puts euinc before wwhd_src/include.
+def eu_headers(src, out, build, eu=True):
+    """OUT/euinc mirrors DECOMP_DIR/wwhd_src/include; on EU canonical addresses are rewritten to
+    EU ones (headers are binding declarations: pattern positions plus bare in-bounds literals,
+    whose address-shaped constants are addresses). Mirroring on USA too (plain copies) keeps one
+    resolution path for every header: the gabifix copies then shadow the originals consistently
+    instead of a TU pulling both copies of a guard-less header (wwhd.h double-inclusion).
+    cmake puts euinc before wwhd_src/include (except behind fast mode's hinc).
+    On EU the headers beside the sources (outside include/) are mirrored the same way, both to
+    euinc (wwhd_src-relative, for "dir/name.h" spellings) and into the glued tree (for bare
+    same-directory spellings, which the current-file search finds first): none is included by a
+    game unit today, and mirroring keeps a future unit from leaking canonical literals on EU.
     Returns (files, rewrites)."""
     base = os.path.join(src, "wwhd_src", "include")
     skip = {rel[len("wwhd_src/include/"):] for rel, _ in GABIFIX_PATCHES if rel.startswith("wwhd_src/include/")}
@@ -401,9 +408,28 @@ def eu_headers(src, out, build):
             dst = os.path.join(out, "euinc", os.path.relpath(p, base))
             with open(p, encoding="utf-8", errors="surrogateescape") as fh:
                 text = fh.read()
-            new, k = eu_rewrite(text, build, bare=True)
+            new, k = eu_rewrite(text, build, bare=True) if eu else (text, 0)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             write_if_changed(dst, new, errors="surrogateescape")
+            nfiles += 1
+            ncalls += k
+    if not eu:
+        return nfiles, ncalls
+    base2 = os.path.join(src, "wwhd_src")
+    for d, _, fs in os.walk(base2):
+        if os.path.relpath(d, base2).split(os.sep)[0] == "include":
+            continue
+        for f in fs:
+            if not f.endswith(".h"):
+                continue
+            p = os.path.join(d, f)
+            rel = os.path.relpath(p, base2)
+            with open(p, encoding="utf-8", errors="surrogateescape") as fh:
+                text = fh.read()
+            new, k = eu_rewrite(text, build, bare=True)
+            for dst in (os.path.join(out, "euinc", rel), os.path.join(out, "glued", "wwhd_src", rel)):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                write_if_changed(dst, new, errors="surrogateescape")
             nfiles += 1
             ncalls += k
     return nfiles, ncalls
@@ -1398,9 +1424,9 @@ def _main():
         print("decomp: fast mode (%s): %d calls rewritten in the sources and %d in %d of %d headers (%s)" % (
             "+".join(x for x, on in (("hcall", a.hcall), ("ptr-ic", a.ptr_ic)) if on), n_hcall, nc, nf, nh,
             os.path.join(out, HCALL_DIR)))
-    if gluer.eu:
-        nh, nc = eu_headers(src, out, gluer.build)
-        print("decomp: EU build: %d headers mirrored to euinc, %d addresses rewritten" % (nh, nc))
+    nh, nc = eu_headers(src, out, gluer.build, gluer.eu)
+    print("decomp: %s build: %d headers mirrored to euinc, %d addresses rewritten"
+          % ("EU" if gluer.eu else "USA", nh, nc))
     if gabi_fix(src, out, gluer.build, gluer.eu):
         print("decomp: gabifix headers written (GCC/Switch fixes)")
     if skipped:
