@@ -854,6 +854,13 @@ static size_t queue_words() {
 }
 
 static bool g_q_waiting = false;
+// (2026-12-10, docs/core1-wait-plan.md P4') how long the render thread spins (hint instruction iterations) before it
+// sleeps: ~4,000 `yield` hints are a few tens of microseconds, the range of one queue wake
+static constexpr int kQueueSpinHints = 4000;
+// (2026-12-10, docs/core1-wait-plan.md P4') Is there work queued? Written by the publishers and cleared by the render
+// thread when it takes the queue; read by the render thread's bounded spin, which needs it without the queue's mutex
+// (reading g_q_queue.empty() there would race with the publishers).
+static std::atomic<bool> g_q_ready{false};
 static uint64_t g_fence_issued = 0, g_fence_done = 0;
 static std::atomic<uint64_t> g_render_wait_ns{0};
 uint64_t render_thread_wait_ns() { return g_render_wait_ns.load(std::memory_order_relaxed); }
@@ -904,6 +911,24 @@ static void render_thread_main() {
                 fprof::Scope fprofWait(fprof::kRenderWait);  // (frame_profile.h)
                 g_progress.idle.store(true, std::memory_order_relaxed);
                 auto waitStart = std::chrono::steady_clock::now();
+                // (2026-12-10, docs/core1-wait-plan.md P4') A short spin before sleeping. The game publishes a command
+                // block every few hundred microseconds of its frame and this thread has ~7 ms of idle per frame, so it
+                // is usually asleep when a block arrives: the notify is a kernel wake, and the game thread's
+                // GX2DrawDone then waits for a fence this thread has not reached yet (0.70 ms a frame, 100% of the game
+                // thread's blocking wait). A bounded spin on the hint instruction avoids most of those wakes. It runs
+                // only while the queue is empty (it can never delay work) and is short enough not to delay a due
+                // present by more than tens of microseconds.
+                {
+                    lk.unlock();
+                    for (int i = 0; i < kQueueSpinHints && !g_q_ready.load(std::memory_order_acquire); i++) {
+#if defined(__aarch64__)
+                        asm volatile("yield");
+#elif defined(__x86_64__)
+                        __builtin_ia32_pause();
+#endif
+                    }
+                    lk.lock();
+                }
 #ifdef WWHD_VK_SMOOTH
                 const gfxvk::frame_breakdown::Scope idlePart(gfxvk::frame_breakdown::Idle);  // (gfx/vulkan/frame_breakdown.h)
 #endif
@@ -949,6 +974,7 @@ static void render_thread_main() {
             }
             g_q_waiting = false;
             g_q_work.swap(g_q_queue);  // (the buffers to execute; the queue is empty again)
+            g_q_ready.store(false, std::memory_order_release);  // (P4: nothing queued now)
         }
         {
             std::lock_guard<std::recursive_mutex> lk(g_exec_mutex);
@@ -1030,6 +1056,7 @@ void publish_staged() {
         // buffer back (or a fresh one) for the next block.
         g_q_queue.push_back(std::move(s.words));
         s.words = take_buffer();
+        g_q_ready.store(true, std::memory_order_release);  // (P4': the render thread's spin sees it without the mutex)
         g_publishes.fetch_add(1, std::memory_order_relaxed);
         g_staged.fetch_add(s.staged, std::memory_order_relaxed);
         g_merged.fetch_add(s.merged, std::memory_order_relaxed);
@@ -1124,6 +1151,7 @@ static void enqueue(Op op, const uint32* payload, uint32 n) {
     std::vector<uint32>& b = g_q_queue.back();
     b.push_back(op | (n << 8));
     b.insert(b.end(), payload, payload + n);
+    g_q_ready.store(true, std::memory_order_release);  // (P4: the render thread's spin sees it without the mutex)
     if (g_q_waiting) g_q_cv.notify_one();
 }
 
