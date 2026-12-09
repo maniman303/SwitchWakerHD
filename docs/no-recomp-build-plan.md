@@ -509,4 +509,20 @@ edited here); full save states on the Switch.
 
 ## Results
 
-*(filled in during implementation, per repo convention)*
+### EU hybrid decomp build (2026-12-09)
+
+Implemented EU support in the existing hybrid decomp build (plain mode; fast mode + EU is refused at
+configure) and verified it in Eden: the EU Switch NRO boots through the shader-loading and load
+screens to the title screen without crashing (75 s smoke, no input). Numbers on the EU build: 38,537
+canonical functions listed decompiled, of which 38,472 run decompiled and 65 stay recompiled
+(instruction-hook keeps); 20 functions are excluded via `tools/decomp_build/source_usa_only.txt`
+(18 EU body-drift functions from `builds/eu.json`, `hdSound_buildPaths` whose baked USA region slot
+built `Cafe/US/...` paths on EU, and entries inside differing functions), with their `VERIFY`/`HostFn`
+registrations stripped so gabi address calls fall through to the recompiled bodies. 154,815 canonical
+addresses are rewritten to EU addresses in glued sources; mirrored headers live in `euinc/`.
+Bugs found by the smoke test and fixed on the way: canonical `gabi::lcall` leaks, bare-literal and
+7-digit literal misses in the rewrite, guest-window placement for decomp static initializers, the
+`_start`-bound `null_based` and window-aware `ea()` in the gabifix `gabi.h` (the Switch/Eden window
+base is not 2^32-aligned). Open: fast-mode EU, six sibling headers beside sources still carrying
+canonical literals, USA hybrid compile/Eden regression, and on-console input/perf testing (Eden
+performance is not representative).

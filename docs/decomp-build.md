@@ -19,8 +19,8 @@ works together with the recompiled game, which is still built from your own copy
 game data some decompiled units need (the model data of the ship's sail, the grid sail, the finish-line
 flag and the buoy flags), and the guest addresses of their string literals and tables, are read from
 your own copy of the game when the build is configured, as the decompilation's own tools do; they stay
-in the build directory. The decomp build
-needs the **USA** game (version 0), the build the decompilation was made from.
+in the build directory. The decompilation was made from the
+**USA** game (version 0); on Switch, a **European** dump also works in plain mode (see "Switch (deko3d)" below).
 
 The decomp build is **opt-in and experimental**: the normal (recompiled) build is the default and
 recommended way to play. The decomp build plays the same game; it exists to run, test and improve the
@@ -28,8 +28,7 @@ decompiled source in the real game, and to make the game code readable and chang
 
 ## What runs decompiled
 
-Every function the decompilation has verified (38,828 functions in 3,486 unit specifications at
-`78fc1fc0`), except:
+Every function the decompilation has verified at the pinned submodule, except:
 
 - functions the port's runtime replaces itself (its hooks for 60 fps, the camera, the controls and so
   on: `tools/recomp/hooks*.txt`) - the port's version stays in charge;
@@ -46,10 +45,10 @@ Settings (`F1`) > System and in the performance report ends in `decomp`.
 
 ## Status
 
-- The submodule is pinned to `78fc1fc0` (2026-11-28). Upstream's macOS/Android/desktop integration is
-  included; the Switch integration and its generator tests are present, but a complete Switch decomp
-  build still needs a **USA version-0 dump**. The European dump used for the normal Switch build cannot
-  prepare the decompiled units.
+- The submodule is pinned to `8359c95`. Upstream's macOS/Android/desktop integration is
+  included. On Switch, both a **USA version-0 dump** and a **European dump** prepare the decompiled
+  units; the European build runs in plain mode only (fast mode is refused at configure). It reached
+  the title screen in Eden on 2026-12-09; console testing is still outstanding.
 - Upstream tested the decomp build on macOS (Apple M3 Max, Metal): a scripted session from the title
   screen through the file select into the game and 30 s of walking and jumping matched the normal build
   step by step (Link, camera, random numbers, sound starts, every game object after every update, the
@@ -90,9 +89,20 @@ function list (after a submodule update: translate again with the new list).
 
 ### Switch (deko3d)
 
-The Switch build supports the decomp version directly. It still requires the **USA version-0 game**;
-a European or Japanese dump cannot prepare the decompiled units. `tools/switch/build_switch.py` accepts
-`WWHD_DECOMP=ON`, `WWHD_DECOMP_GAME=<USA game folder>` and `WWHD_GEN_DIR=build/gen-decomp`:
+The Switch build supports the decomp version directly. It accepts a **USA version-0 game** or a
+**European game** folder; a Japanese dump is refused. `tools/switch/build_switch.py` accepts
+`WWHD_DECOMP=ON`, `WWHD_DECOMP_GAME=<game folder>` and `WWHD_GEN_DIR=build/gen-decomp`:
+
+The European build is **plain mode only** (`WWHD_DECOMP_FAST=OFF`; configuring fast mode with an EU
+game is refused). `gen.py` identifies the region from the RPX, glue-checks the decompiled sources
+against a synthetic canonical-addressed image built from the EU RPX, rewrites canonical addresses to
+EU addresses in the glued sources and mirrored headers, and writes an EU-native guest image. Functions
+whose USA form does not hold on EU are listed in `tools/decomp_build/source_usa_only.txt` (`recomp`:
+excluded from the EU decomp list and recompiled; `adapt-nocheck`: kept, glue check skipped) — an
+unlisted mismatch or a stale entry fails the configure. Keep EU builds in their own directories
+(e.g. `build/gen-decomp-eu`, `build/switch-decomp-eu`) so they never mix with the USA or normal builds.
+Known gap: six headers beside the sources (outside `wwhd_src/include/`) still carry canonical address
+literals and are not yet mirrored/rewritten for EU; code paths through them are untested on EU.
 
 ```powershell
 $env:WWHD_DECOMP = "ON"
