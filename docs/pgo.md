@@ -72,6 +72,13 @@ that the performance test can judge the result on places the profile never saw; 
   cutscene ended the game where the renderer should have skipped one draw).
 - Forcing night on the Outset benchmark states makes the game halt on its own assertion (`d_event_data.cpp:1103`); the
   trainer uses night only for states that survive it.
+- **A Windows-built training build dumps nothing** (2026-12-10): GCC joins the profile dir to the mangled gcda name
+  with its host separator, a backslash, and libgcov splits paths on `/` only, cannot create directories on this
+  target (`create_file_directory` is a no-op without TARGET_POSIX_IO) and the FS rejects backslash components - every
+  `pgo dump` succeeds and writes no file (26 scenes trained, 0 fetched). `runtime/src/platform/pgo_switch.cpp` now
+  rewrites each `gcov_info` filename's backslashes to slashes before dumping, and `cmake/SwitchPgo.cmake` generates
+  the mangled subdirectory list (`pgo_dirs.h`) that `prepare_dir` creates. GCOV_PREFIX env changes do not help:
+  libgcov reads them once at init, before the debug server registers the command.
 - Training needs the console at any clock, but compare speed only at stock clocks (sys-clk off, GPU profile default).
 
 ## Is the generated code the same on every player's computer? (issue #90)

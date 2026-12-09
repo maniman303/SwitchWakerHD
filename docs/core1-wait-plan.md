@@ -210,8 +210,21 @@ Three recompiler items, measured one build at a time in the fixture above (905 m
 | P4 DrawDone deferral, port-side (`WWHD_DD_DEFER`, fence now / wait at next DrawDone) | `render_sync` wait 0.70 ms → 0.00 ms in `[gx2] render_sync per second` | fps unchanged (the time reappears as vsync sleep) - **reverted** (risk without gain; the decomp build's guarded version remains for that build) - the committed render-thread spin stays |
 | imp calls through the vol path (`leaflocal.py`, LI = ARG_MASK) | stores −7,205 | **crashed** (Prepare Thread, bad `ld32` in `f_027BDF7C`): saved registers may live only in caller locals (the plain-call elision), and an imp call that re-enters guest code reads them from the struct - unsound as implemented, **reverted** |
 
-Net state: **28.85 fps at 7,260 draws (4.774 µs/draw)** in the fixture, against 28.75 at 7,259 (4.792) before the
-codegen round. The frame's tail is the chain (worker drain ~1.25 ms, render execution, present grid), and every
-removal of main-thread self time is absorbed there; the remaining ~1.2 ms to 30 fps would need the job bodies
-themselves faster (codegen) or the fence wait removed *with* its readback guards (the decomp build's drawoff), both
-larger undertakings than the items above.
+Net state after the codegen round: **28.85 fps at 7,260 draws (4.774 µs/draw)** in the fixture, against 28.75 at
+7,259 (4.792) before it. The frame's tail is the chain (worker drain ~1.25 ms, render execution, present grid), and
+every removal of main-thread self time is absorbed there.
+
+## PGO (2026-12-10): 30.00 fps in the fixture
+
+Retrained on the current tree/gen (`tools/switch/pgo_train.py`, 26 scenes, 449 .gcda files) and built with
+`WWHD_PGO=USE`: **30.00 fps at 7,234-7,248 draws (4.60 µs/draw)**, twice, against 28.85 at 7,260 (4.774) for the
+non-PGO build - the game + runtime profile at profiled-layout sizes, main thread 76.4% game code. That is the
+~1.2 ms the fixture needed, from block layout/register allocation on the *same* code - which is why it is not
+absorbed by the waits: it shortens the job bodies and the submission path the waits wait on.
+
+Getting the dumps off a Windows-built training build took a fix worth recording (also in `docs/pgo.md`): GCC joins
+the profile dir to the mangled gcda name with its host separator, a backslash on Windows, and libgcov on this target
+cannot create directories (`create_file_directory` is a no-op without TARGET_POSIX_IO) and the FS rejects backslash
+paths - so a Windows-built GEN dumps nothing, silently. `pgo_switch.cpp` now rewrites each `gcov_info` filename's
+backslashes to slashes before dumping, and `cmake/SwitchPgo.cmake` generates the mangled subdirectory list the
+dump needs (`pgo_dirs.h`), created in `prepare_dir`.

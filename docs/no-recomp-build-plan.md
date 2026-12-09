@@ -137,11 +137,87 @@ true-60 any-N). The submodule update below is small; it is still its own commit,
    `unit_opts` from `cmake/Decomp.cmake`, which carry no `-ffixed-x28`: units today use the
    global-var `ppc_mem_base()` path (`runtime/include/ppc.h:27-32`, C++ side) and may
    save/restore callee-saved x28 around calls — correct (callee-saved preservation) but off the
-   fast path, and no complete hybrid Switch build has run yet (it still needs the USA dump,
-   docs/decomp-build.md Status).
+   fast path. Units also miss gamecode's other Switch tuning: `-O3` (units are `-O2`, `:465-466`),
+   `switch_code_align.h` 64-byte alignment (`SwitchPort.cmake:48`, gamecode only) and hot-section
+   ordering. No complete hybrid Switch build has run yet (docs/decomp-build.md Status).
 7. **Player tooling knows only the recompiled NRO.** `tools/switch/make_sd.py` has no decomp path
    at all; `wwhd_debug.py deploy` defaults `--remote wwhd.nro` whatever local file it uploads
    (a source-build deploy would silently overwrite the recompiled NRO's name on the SD card).
+
+### Hybrid build today: gaps found by analysis (2026-12-09)
+
+The existing hybrid (`WWHD_DECOMP=ON`) is the substrate this variant builds on, so its gaps are
+this plan's preconditions. All items below are from code reading and the measured EU/USA audits
+above; no build was run for this list.
+
+**USA hybrid — works in tools, unproven end-to-end on Switch:**
+
+- **H1 Unit flag parity** (#6 above): units lack `-ffixed-x28`, `-O3`, `switch_code_align.h`,
+  hot ordering. Fix: step 2 audit (add `-ffixed-x28` under `WWHD_SWITCH_BASE_REG` — the option
+  must be hoisted to `SwitchPort.cmake` top level, it is currently defined inside
+  `switch_port_executable` after `wwhd_decomp_link` runs; `-O3`/align A/B in step 6).
+- **H2 Decl table needs a host `clang++` the Switch env doesn't provide.** decl_lint shells out
+  to literal `clang++` (`decomp/tools/verify/decl_lint.py` compile workers); `build_switch.py`'s
+  `clean_env` PATH is toolchain + installer-python + System32 only — a host LLVM install is
+  invisible, and there is no zig-c++ shim step as upstream's Linux setup has. A fresh FAST
+  configure therefore fails inside decl_table (a warm `build/decomp-cache` masks it). Plain mode
+  is unaffected. Fix: shim (zig `c++` wrapper script in the build dir prepended for the decl
+  step) or degrade to a clear configure error naming the missing `clang++`.
+- **H3 Plain `WWHD_DECOMP_THINLTO=ON` is not refused at configure on Switch** (only
+  `FAST_LTO` is, `Decomp.cmake:40-42`); it reaches `-flto=thin` (`:669-672`) and fails in GCC.
+  Fix: configure refusal (step 3).
+- **H4 Guest mods are unwired in the hybrid Switch flow.** `build_switch.py` forwards neither
+  `WWHD_RECOMP_MOD_HOOKS_ONLY` (the recompiled checks) nor `WWHD_DECOMP_GUEST_HOOKS` (the CMake
+  var exists, `Decomp.cmake:131`) nor `WWHD_GUEST_MODS_DIR`, and `make_sd.py` has no decomp path
+  at all. A hybrid NRO built the documented way reports guest mods "not running: not loaded: the
+  game code has no mod hooks" — the refusal is honest, but nothing in the flow can do better
+  without manual env wrangling. Fix: step 4/5 (forwarding in `build_source.py`; subtraction
+  rule in "What stands in the way" #3 applies to the hybrid's plain mode too).
+- **H5 Region is never actually identified** in `build_switch.py`'s decomp branch — the "USA
+  version-0" failure is a file-existence message (`:222-225`), so an EU folder passed today
+  fails later inside gen.py/recomp.py with less clear errors. Fix: identify via
+  `builds.identify`, refuse JP, name the EU path once it exists.
+- **H6 Fork sync lag vs upstream decomp tooling:** `longpaths.py` missing (Windows deep-path
+  risk, upstream added it for exactly this), `port_sites.py` lacks the camera-invert `INVERT_*`
+  sites and the `unwired()` category (0 vs upstream 7/2 mentions — those sites' functions stay
+  recompiled in the hybrid; works, just slower), `gen.py` lacks `-X utf8` handling. Fix: sync
+  via the repo's upstream-sync process; track in step 1.
+- **H7 No CI compiles Switch units.** `decomp.yml` is manual-only, informational, tools tests on
+  macOS; `decomp-windows.yml` is manual-only since 2026-12-01 and cross-compiles with llvm-mingw
+  from `--no-game` glue. GCC-specific unit breakage (H1-class issues) surfaces only in a local
+  build. Fix: a `--no-game` unit compile check with the pinned aarch64 GCC on Linux CI (step 3).
+- **H8 PGO silently partial-trains on variant mismatch** (`SwitchPgo.cmake:62-66,151-152`):
+  fingerprint is over `code_hot_*.c`, which differs per variant/region; `build_switch.py`
+  defaults PGO OFF ✓, but a `make_sd` PGO-USE run must refuse decomp variants explicitly.
+- **H9 `build_switch.py` rewrites mtimes across the whole checkout** (`future_dates_to_now`,
+  observed 2026-12-09): harmless for one build, hostile to parallel sessions/builds sharing the
+  tree. Fix: scope to build dirs or gate behind an env opt-out.
+
+**EU hybrid — blocked today at exactly these points (solutions in "Regions"):**
+
+- **E1** `recomp.py:210-212` refuses non-USA builds for `--decomp-hooks`.
+- **E2** `# moved-site`/`# hooked-body` lines parsed as raw canonical addresses (`recomp.py:219-253`);
+  plain entries already resolve via `read_hooks`/`build.code()`.
+- **E3** Kept-set canonicalisation (`recomp.py:602`, `canon_of` populated only from runtime hooks)
+  and import-call canonicalisation (`:608`) emit canonical addresses; runtime compares against
+  build addresses (slots, guest PCs) — both must emit build addresses (USA-identical output).
+- **E4** gen.py is canonical throughout: slot addresses (`:785`), `functions.tsv`, `frame_exact`,
+  `kGuestHooked`, glued-source patterns, header include tree, Glue image identity. Solutions:
+  synthetic canonical regs for glue checks + EU-native `image.bin` for `native_rules.py`,
+  registry subtraction, pattern rewrite last, `euinc` header copy, `region.txt` for CMake.
+- **E5** Fast mode on EU is deferred (decl table keying + hcall/ptr-ic header rewrites on EU
+  addresses); plain EU is the v1 target, FAST+EU is a configure error until then.
+- **Measured OK, no action:** address map exact (0/39,713 mismatches); import slots identical
+  USA↔EU at symbol level (439 symtab symbols, only `.module_id` moves — `C000xxxx` literals
+  need no rewrite); layouts 0; assets byte-identical; relocated pointers all resolve.
+
+**Process/scripts:**
+
+- `make_sd.py` has no decomp path (hybrid player install today = manual `build_switch.py` +
+  hand-copying); `tools/switch/build.sh` has no decomp support either (0 mentions) — the env-var
+  `build_switch.py` route is the only entry. `perf_test.py` A/B via `--nro`/`ab` works for any
+  prebuilt NRO; auto-building variants in `compare-to` needs a flag. Docs: `decomp-build.md`'s
+  library sentence is stale (see above) and its Switch section predates any EU path.
 
 Unaffected, verified host-side: deko3d renderer and GX2 HLE, ImGui overlay/settings, debug server,
 shader template/manifest (code-free by design), content/Cemu mods, portable save states (format;
@@ -345,10 +421,11 @@ to `wwhd.nro`); the default invocation is unchanged. Eden runs the same NRO path
    with the ≤5% check), the `@`-site table, and the USA-only candidate list (from the committed
    `builds/*.json` drift lists plus the EU glue audit — both already measured 2026-12-09, see
    "What stands in the way" #5; the tooling reruns them so the list stays regenerated, not
-   hand-copied) to this doc's Results. Add `-ffixed-x28` to Switch
-   unit opts under `WWHD_SWITCH_BASE_REG` (perf; verify by disassembly that units neither
-   save/restore x28 nor reload the global per access) — this touches the hybrid build too, so its
-   configure gates rerun here.
+   hand-copied) to this doc's Results. Unit flag parity for the hybrid too (H1): add
+   `-ffixed-x28` to Switch unit opts under `WWHD_SWITCH_BASE_REG` (hoist that option to
+   `SwitchPort.cmake` top level first; verify by disassembly that units neither save/restore x28
+   nor reload the global per access), and assess `switch_code_align.h` + `-O3` for units
+   (A/B in step 6). These touch the hybrid build, so its configure gates rerun here.
 3. **Remainder mode + regions:** `recomp.py --decomp-source-only` (no bodies for listed functions;
    forwarders preserved; flag-off output byte-identical — `diff` gate), gen.py slot
    `orig = nullptr` option, `decomp::call` null guard, CMake `WWHD_DECOMP_SOURCE_ONLY` +

@@ -1,0 +1,29 @@
+# source_usa_only.txt -- decompiled functions/data whose USA form does not hold on the EU build.
+# Used by tools/decomp_build/gen.py in EU mode (docs/no-recomp-build-plan.md, "Regions"):
+#   recomp        excluded from the EU decomp list; the EU build recompiles it (the remainder)
+#   adapt-nocheck kept decompiled on EU, but its glue table check is skipped (the EU bytes are
+#                 the correct EU data; only the USA initializer differs)
+# Format: ADDRESS DISPOSITION REASON   (canonical/USA address, 8 hex digits)
+# The EU source build fails on a mismatch that is not listed here, and on a stale entry.
+# --- EU codegen drift: body differs between USA and EU (tools/recomp/builds/eu.json
+#     differing_functions, derived by mkbuildmap.py; re-verified 2026-12-09) ---
+0202EABC recomp EU body differs (eu.json differing_functions)
+020EE200 recomp EU body differs (eu.json differing_functions)
+021B0B5C recomp EU body differs (eu.json differing_functions)
+02593B10 recomp EU body differs (eu.json differing_functions); also function-hooked
+02595C6C recomp EU body differs (eu.json differing_functions)
+025986DC recomp EU body differs (eu.json differing_functions)
+0259A5B0 recomp EU body differs (eu.json differing_functions)
+025B8800 recomp EU body differs (eu.json differing_functions)
+025F7980 recomp EU body differs (eu.json differing_functions)
+025F8618 recomp EU body differs (eu.json differing_functions)
+025F9448 recomp EU body differs (eu.json differing_functions); also function-hooked
+025FC3D0 recomp EU body differs (eu.json differing_functions)
+026AED68 recomp EU body differs (eu.json differing_functions)
+026B3F18 recomp EU body differs (eu.json differing_functions)
+026B699C recomp EU body differs (eu.json differing_functions)
+026FE228 recomp EU body differs (eu.json differing_functions)
+0271FBE8 recomp EU body differs (eu.json differing_functions)
+0275E9A0 recomp EU body differs (eu.json differing_functions)
+# --- EU data drift (glue audit 2026-12-09: only checked item that differs) ---
+100E1300 adapt-nocheck defaultPlayerName table (d/hd_text_unit_line.cpp): EU bytes differ; treated as opaque wide string
