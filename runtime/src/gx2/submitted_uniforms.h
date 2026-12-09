@@ -65,6 +65,17 @@ public:
     std::sort(calls.begin(), calls.end());
     calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
     std::lock_guard<std::mutex> lk(mutex_);
+    // (2026-12-09) one count and one reserve before the merge: appending a called list's ranges one list at a
+    // time could reallocate the whole vector (a memmove of every range)
+    {
+      size_t total = blocks.size();
+      for (uint32_t call : calls) {
+        if (call == start) continue;
+        auto it = lists_.find(call);
+        if (it != lists_.end()) total += it->second.blocks.size();
+      }
+      blocks.reserve(total);
+    }
     for (uint32_t call : calls) {
       if (call == start) continue;
       auto it = lists_.find(call);
@@ -73,15 +84,27 @@ public:
     dedupe(blocks);
     auto& e = lists_[start];
     e.size = size;
+    e.serial = ++serial_;
     e.blocks = std::move(blocks);
   }
   // The blocks of the list starting at `start`; false if none was published there or a call goes
-  // past its recorded end (then the call reads guest memory as before).
-  bool blocks(uint32_t start, uint32_t size, std::vector<Range>& out) const {
+  // past its recorded end (then the call reads guest memory as before). serialOut: the entry's publish serial,
+  // so a caller can keep the ranges and reuse them until that list is published again (submit_snapshot's memo:
+  // the copy ran at every call of a list, ~0.9 ms of the game thread a frame).
+  bool blocks(uint32_t start, uint32_t size, std::vector<Range>& out, uint64_t* serialOut = nullptr) const {
     std::lock_guard<std::mutex> lk(mutex_);
     auto it = lists_.find(start);
     if (it == lists_.end() || size > it->second.size) return false;
+    if (serialOut) *serialOut = it->second.serial;
     out.insert(out.end(), it->second.blocks.begin(), it->second.blocks.end());
+    return true;
+  }
+  // the entry's publish serial, without copying its ranges (submit_snapshot's memo checks it on a hit)
+  bool serial_of(uint32_t start, uint32_t size, uint64_t& out) const {
+    std::lock_guard<std::mutex> lk(mutex_);
+    auto it = lists_.find(start);
+    if (it == lists_.end() || size > it->second.size) return false;
+    out = it->second.serial;
     return true;
   }
   void clear() {
@@ -96,10 +119,12 @@ public:
 private:
   struct List {
     uint32_t size = 0;
+    uint64_t serial = 0;
     std::vector<Range> blocks;
   };
   mutable std::mutex mutex_;
   std::unordered_map<uint32_t, List> lists_;
+  uint64_t serial_ = 0;  // bumped at every publish: a list's ranges stay valid until its own serial changes
 };
 
 // The submitted bytes of a call's uniform blocks. Built on the submitting thread, then read only by

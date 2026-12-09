@@ -145,14 +145,31 @@ Expected values are main-thread milliseconds; ranges are honest (evidence-backed
   sead workers execute game code too, so the elision shortened the work the main thread waits for.
 - **Step 5a (fctiwz clamp+cast) - in.** Verified identical to the old branch chain on 23 edge cases
   (NaN, ±inf, ±0, denormals, overflow).
-- **Step 2 (compare -> branch fusion) - implemented, validated, enabled.** 38,471 fused branches.
-  The first build that had it crashed after the shader cache loaded (bundled with step 5b); the fusion
-  itself was then validated with a dedicated build that keeps the compare store and asserts
-  `fused condition == CR bit` at every fused branch (`docs/findings-30fps.md`, section E): the title
-  screen and ~2 minutes of the scene ran with zero mismatches.
+- **Step 2 (compare -> branch fusion) - implemented, validated, enabled, measured.** 38,471 fused
+  branches; **28.8-29.0 fps** at 6,927 draws (the frame ~34.5 ms). The first build that had it crashed
+  after the shader cache loaded (bundled with step 5b); the fusion was then validated with a dedicated
+  build that keeps the compare store and asserts `fused condition == CR bit` at every fused branch: the
+  title screen and ~2 minutes of the scene ran with zero mismatches. Gated by `WWHD_RECOMP_CR_FUSE=1`,
+  the validator by `WWHD_RECOMP_CR_VERIFY=1`.
 - **Step 5b (callee-saved elision at indirect calls) - reverted as unsound.** An indirect call can reach
   any of the 223 save/restore helpers that deliberately change callee-saved registers (only direct calls
   are excluded from `is_plain`), so the stores are required.
+- **Step 3 (worker wake latency) - moot.** With step 1 the worker spin left the profile; the deferred
+  wakes deliver at the 500 us tick and no longer show.
+- **The submitted-uniform ranges memo - tried, neutral, reverted.** Keeping each list's ranges instead of
+  copying them per call changed nothing: normalised by draw count the per-draw cost is identical (4.99 vs
+  4.98 us), and `memmove` stayed at ~2.5% - the copy that costs is `Snapshot::build`'s block *bytes*, not
+  the ranges.
+- **The DrawDone deferral (`WWHD_DRAWOFF=1`, the port's own careful path) - tried, no win in this scene.**
+  `svcWaitProcessWideKeyAtomic` stayed at 1.87%, i.e. the waits were not the kind it defers here (the
+  linear-buffer/readback conditions), and its bookkeeping added a little. Reverted.
+
+Result: **28.8-29.0 fps in the scene, from 27.4-28.5 at the start** (+1-1.5 ms on the limiter). 30 fps
+needs ~1.2 ms more; the remaining measured items are the MEM2 write-backs (1.1 ms, inherent to the
+zero-copy import), the submission machinery (`emit` + snapshot bytes ~1.2 ms) and the DrawDone waits
+(~1.3 ms, which this game's readback pattern forces). The next honest lever is the plan's step 7: the
+declared-ABI hook mechanism, which is what makes the game-side mods (lighting-loop hoist 0.5-0.8 ms,
+collision descent 0.4-0.8 ms) affordable.
 
 ## Review 1 - the evidence audit (every number against its source)
 
