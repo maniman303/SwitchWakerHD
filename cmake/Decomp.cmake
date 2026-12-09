@@ -40,6 +40,9 @@ option(WWHD_DECOMP_FAST_LTO "decomp build: fast mode with ThinLTO inside each ga
 if(WWHD_SWITCH AND WWHD_DECOMP_FAST_LTO)
   message(FATAL_ERROR "WWHD_DECOMP_FAST_LTO is not supported by the Switch's GCC toolchain; use WWHD_DECOMP_FAST without ThinLTO")
 endif()
+if(WWHD_SWITCH AND WWHD_DECOMP_THINLTO)
+  message(FATAL_ERROR "WWHD_DECOMP_THINLTO is not supported by the Switch's GCC toolchain (it would only fail at compile time); use WWHD_DECOMP_FAST without ThinLTO, or the plain decomp build")
+endif()
 # Fast mode, unit isolation in the IR (tools/decomp_build/unit_ir.py: llvm-link of the unit's bitcode, hidden definitions
 # internal) instead of `ld -r` + hidden -> local. WWHD_DECOMP_FAST_UNIT_IR: each unit still optimised alone (native
 # object; the baseline of the next one, e.g. for a toolchain without `ld -r` such as ld64.lld); WWHD_DECOMP_FAST_WHOLE_LTO
@@ -295,6 +298,18 @@ function(wwhd_decomp_configure)
     message(FATAL_ERROR "WWHD_DECOMP: tools/decomp_build/gen.py failed:\n${out}\n${err}")
   endif()
   message(STATUS "${out}")
+  # the game region gen.py identified from the RPX (region.txt; absent in a runtime-only build):
+  # EU is plain mode only for now (fast-mode EU address keying is not implemented)
+  set(_wwhd_region "USA")
+  if(EXISTS "${WWHD_DECOMP_OUT}/region.txt")
+    file(READ "${WWHD_DECOMP_OUT}/region.txt" _wwhd_region)
+    string(STRIP "${_wwhd_region}" _wwhd_region)
+  endif()
+  set(WWHD_DECOMP_REGION "${_wwhd_region}" CACHE STRING "decomp build: game region (gen.py)" FORCE)
+  if(WWHD_DECOMP_REGION STREQUAL "EU" AND WWHD_DECOMP_FAST)
+    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now; reconfigure with -DWWHD_DECOMP_FAST=OFF")
+  endif()
+  message(STATUS "decomp: game region ${WWHD_DECOMP_REGION}")
   include("${WWHD_DECOMP_OUT}/units.cmake")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${WWHD_DECOMP_GEN_DEPENDS})
   set(list "${WWHD_DECOMP_OUT}/decomp_hooks.txt")
@@ -364,7 +379,23 @@ function(wwhd_decomp_configure)
     # The per-unit cache (tools/decomp_build/decl_cache.py) recomputes only what a change touches and is shared by
     # build directories (WWHD_DECOMP_BUILD_CACHE above)
     cmake_host_system_information(RESULT ncpu QUERY NUMBER_OF_LOGICAL_CORES)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/decomp_build/decl_table.py"
+    # decl_lint compiles every unit for a syntax audit with a literal `clang++` from PATH; the Switch
+    # build's cleaned environment has none (devkitA64's GCC is a cross compiler). Shim it with the
+    # pinned toolchain's zig c++ (as upstream's Linux setup does), or fail here with a clear message.
+    find_program(WWHD_DECL_CLANGXX clang++)
+    set(decl_cmd_env "")
+    if(NOT WWHD_DECL_CLANGXX)
+      find_program(WWHD_ZIG_EXE zig HINTS "${DEVKITPRO}/../zig" "${DEVKITPRO}/../../zig" NO_DEFAULT_PATH)
+      if(WWHD_ZIG_EXE)
+        set(decl_shim_dir "${CMAKE_BINARY_DIR}/decl-shim")
+        file(WRITE "${decl_shim_dir}/clang++.cmd" "@echo off\r\n\"${WWHD_ZIG_EXE}\" c++ %*\r\n")
+        set(decl_cmd_env "${CMAKE_COMMAND}" -E env "PATH=${decl_shim_dir};$ENV{PATH}")
+        message(STATUS "decomp: declaration table compiles through a zig c++ shim (${WWHD_ZIG_EXE})")
+      else()
+        message(FATAL_ERROR "WWHD_DECOMP_FAST needs a host clang++ for the declaration table (decl_lint syntax-audits every unit with it): install LLVM/clang++, put zig on PATH, pass -DWWHD_DECOMP_DECL_TABLE=<file>, or build plain (-DWWHD_DECOMP_FAST=OFF)")
+      endif()
+    endif()
+    execute_process(COMMAND ${decl_cmd_env} "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/decomp_build/decl_table.py"
                             "${WWHD_DECOMP_DIR}" "${GEN_DIR}" "${WWHD_DECOMP_OUT}/verify/image.bin"
                             "${WWHD_DECOMP_GAME}/code/cking.rpx" "${WWHD_DECOMP_OUT}/decl" --jobs ${ncpu} ${cache_args}
                     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -458,12 +489,23 @@ function(wwhd_decomp_link target)
   if(WWHD_DECOMP_FAST AND (WWHD_DECOMP_FAST_HCALL OR WWHD_DECOMP_FAST_PTR_IC))  # gen.py's copy of wwhd_src/include first
     list(INSERT inc 3 "${WWHD_DECOMP_OUT}/hinc")
   endif()
+  if(DEFINED WWHD_DECOMP_REGION AND WWHD_DECOMP_REGION STREQUAL "EU" AND EXISTS "${WWHD_DECOMP_OUT}/euinc")
+    list(INSERT inc 3 "${WWHD_DECOMP_OUT}/euinc")  # EU build: gen.py's EU-addressed copy of wwhd_src/include first
+  endif()
+  if(WWHD_SWITCH AND EXISTS "${WWHD_DECOMP_OUT}/gabifix/gabi.h")
+    list(INSERT inc 1 "${WWHD_DECOMP_OUT}/gabifix")  # GCC: patched gabi.h (anonymous-aggregate copy assignment)
+  endif()
   # as the decompilation's harness compiles them (exact floating point: no contraction, no fast math);
   # these options come after the configuration's, so they win. GABI_GAME_BUILD: gabi.h's game-build forms
   # (its per-thread state in one block, guest memory accessed inline), which the harness never uses;
   # GABI_SHARED_TLS: that block is one for all units (glue/0.cpp defines it; real native calls between units).
   set(opts -O2 -g0 -w -fvisibility=hidden -fvisibility-inlines-hidden -ffp-contract=off -fno-fast-math -fwrapv
            -fno-strict-aliasing -DGABI_GAME_BUILD=1 -include "${CMAKE_SOURCE_DIR}/tools/decomp_build/frames_vis.h")
+  if(WWHD_SWITCH AND WWHD_SWITCH_BASE_REG)
+    # the guest base register is fixed in the runtime and the recompiled code (-ffixed-x28 in
+    # SwitchPort.cmake); units without it save/restore x28 around calls and reload the base global
+    list(APPEND opts -ffixed-x28)
+  endif()
   # real native calls (gabi.h): one thread-local block for all units, and the units' native entries for calls
   # between units (both on by default; off only to measure what they cost)
   option(WWHD_DECOMP_SHARED_TLS "decomp build: one gabi thread-local block for all game units" ON)

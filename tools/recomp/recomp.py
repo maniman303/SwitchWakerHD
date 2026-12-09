@@ -207,17 +207,44 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
     def _decomp_hooks(self, path):
         """The decomp build's functions (see --decomp-hooks): hooked like the runtime's own hooks, unless
         the recompiler has to keep them."""
-        if not self.build.canonical:
-            raise SystemExit("--decomp-hooks: the decomp build is made from the USA game only (this is the %s "
-                             "build); the decompiled code uses the USA build's addresses" % self.build.name)
+        # the list's region (gen.py writes "# region EU" for an EU build; no line = USA, as before):
+        # the list must be made for this build, or plain entries would resolve to the wrong code
+        region = None
+        for line in open(path, encoding="utf-8"):
+            m = re.match(r"#\s*region\s+(\w+)", line)
+            if m:
+                region = m.group(1)
+                break
+        if self.build.name == "JP":
+            raise SystemExit("--decomp-hooks: the decomp build is not made for the JP game (USA and EU only; "
+                             "see tools/decomp_build/source_usa_only.txt)")
+        if region is not None and region != self.build.name:
+            raise SystemExit("--decomp-hooks: %s is a %s list but this is the %s build; regenerate it with "
+                             "gen.py against this build's game" % (path, region, self.build.name))
+        if not self.build.canonical and region != self.build.name:
+            raise SystemExit("--decomp-hooks: the decomp build's list was made for the USA game (no region "
+                             "line), but this is the %s build; regenerate it with gen.py against this "
+                             "build's game" % self.build.name)
         entries, _ = game_builds.read_hooks([path], self.build)
         if not entries:
             raise SystemExit("--decomp-hooks: %s lists no functions" % path)
         self._bounds()
         # `# moved-site ADDR` (fast mode, tools/decomp_build/fast_hooks.py; game build, tools/decomp_build/port_sites.py):
         # the decompiled function calls that port hook itself, so the site does not keep its function recompiled (the recompiled original still has it)
-        moved = {int(m.group(1), 16) for m in (re.match(r"#\s*moved-site\s+([0-9A-Fa-f]{8})\b", l)
-                                               for l in open(path, encoding="utf-8")) if m}
+        # moved-site lines carry canonical addresses; resolve them to this build (identity for USA).
+        # a site inside a function this build compiled differently has no mapping: its function is
+        # kept below anyway, so the site simply stays unmoved there
+        moved = set()
+        for m in (re.match(r"#\s*moved-site\s+([0-9A-Fa-f]{8})\b", l) for l in open(path, encoding="utf-8")):
+            if not m:
+                continue
+            canon = int(m.group(1), 16)
+            if self.build.body_differs(canon):
+                continue
+            try:
+                moved.add(self.build.code(canon))
+            except ValueError:
+                continue
         if moved - self.sites:
             raise SystemExit("%s: moved-site %s is not an instruction hook" % (
                 path, " ".join("%08X" % x for x in sorted(moved - self.sites))))
@@ -235,6 +262,11 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
             if i < len(sites) and sites[i] < self.func_end(addr):
                 self.decomp_kept.append((addr, "contains instruction hook @%08X" % sites[i]))
                 continue
+            if self.build.body_differs(canon):
+                # this build compiled the function differently: the decompiled body (written against
+                # the canonical one) must not run here (EU: also in source_usa_only.txt, belt and braces)
+                self.decomp_kept.append((addr, "body differs in this build"))
+                continue
             self.decomp.add(addr)
         # `# hooked-body ADDR` (gen.py --hooked-bodies, the decomp build's fast mode): a function the runtime hooks keeps
         # hook_X; its f_X_orig enters the decompiled body (hookorig_X, the runtime's slot), the recompiled code becomes
@@ -243,9 +275,16 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
             m = re.match(r"#\s*hooked-body\s+([0-9A-Fa-f]{8})\b", line)
             if not m:
                 continue
-            addr = int(m.group(1), 16)
+            canon = int(m.group(1), 16)
+            try:
+                addr = self.build.code(canon)  # hooked-body lines carry canonical addresses
+            except ValueError:
+                raise SystemExit("%s: hooked-body %08X has no entry in this build" % (path, canon))
             if addr not in self.hooks:
-                raise SystemExit("%s: hooked-body %08X is not a runtime hook" % (path, addr))
+                raise SystemExit("%s: hooked-body %08X is not a runtime hook" % (path, canon))
+            if self.build.body_differs(canon):
+                self.decomp_kept.append((addr, "hooked body differs in this build"))
+                continue
             i = bisect.bisect_left(sites, addr)
             if i < len(sites) and sites[i] < self.func_end(addr):
                 self.decomp_kept.append((addr, "hooked body contains instruction hook @%08X" % sites[i]))
@@ -599,13 +638,16 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
             else:
                 f.write("void f_%08X_orig(Cpu* __restrict c) { ppc_unimplemented(c, 0x%08Xu, 0); }  /* %s */\n" % (
                     self.sym(a), a, why))
-        kept = sorted(self.canon_of.get(a, a) for a, _ in self.decomp_kept)
+        # build addresses: the runtime compares the kept set against slot addresses, which are this
+        # build's (identical to canonical for the USA build)
+        kept = sorted(a for a, _ in self.decomp_kept)
         f.write("const uint32_t g_recomp_decomp_kept[] = {%s};\n" % (", ".join("0x%08Xu" % a for a in kept) or "0u"))
         f.write("const unsigned g_recomp_decomp_kept_count = %d;\n" % len(kept))
         # every call of an imported function (bl, REL24 into an import section) -> its import slot: the code in
         # guest memory is not relocated there, so the runtime cannot tell which import a bl calls
         # (runtime/src/decomp: the LR of a decompiled function's guest call is the original's return address)
-        calls = sorted((self.canon_of.get(a) or self.build.canon_code(a), slot) for a, (_, _, slot) in self.p.import_calls.items())
+        # build addresses: the runtime matches call sites against guest PCs in this build
+        calls = sorted((a, slot) for a, (_, _, slot) in self.p.import_calls.items())
         f.write("const uint32_t g_recomp_decomp_import_calls[][2] = {%s};\n" % (
             ", ".join("{0x%08Xu, 0x%08Xu}" % c for c in calls) or "{0u, 0u}"))
         f.write("const unsigned g_recomp_decomp_import_call_count = %d;\n" % len(calls))

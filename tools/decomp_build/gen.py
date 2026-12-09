@@ -259,7 +259,416 @@ def header_calls(src, out, hcall=True, ptr_ic=False):
     return n, nfiles, ncalls
 
 
+GABIFIX_PATCHES = [
+    ("tools/verify/include/gabi.h", [
+        ("be& operator=(const be& o) { set(o.get()); return *this; }", "be& operator=(const be&) = default;"),
+        ("gptr& operator=(const gptr& o) { v.set(o.v.get()); return *this; }", "gptr& operator=(const gptr&) = default;"),
+        # __ehdr_start is not provided by the Switch link (custom specs): bound null_based by
+        # _start instead (the entry point sits at the image base, like the ELF header); without a
+        # bound every host pointer below 4 GB looks guest-based (gabi.h #178: __construct_array)
+        ("#ifdef __ELF__\nextern \"C\" __attribute__((visibility(\"hidden\"))) const char __ehdr_start[];\ninline bool null_based(uintptr_t a) { return a < 0x100000000ull && a < (uintptr_t)__ehdr_start; }\n#else\ninline bool null_based(uintptr_t a) { return a < 0x100000000ull; }\n#endif",
+         "#if defined(__SWITCH__)\nextern \"C\" const char _start[];\ninline bool null_based(uintptr_t a) { return a < 0x100000000ull && a < (uintptr_t)_start; }\n#elif defined(__ELF__)\nextern \"C\" __attribute__((visibility(\"hidden\"))) const char __ehdr_start[];\ninline bool null_based(uintptr_t a) { return a < 0x100000000ull && a < (uintptr_t)__ehdr_start; }\n#else\ninline bool null_based(uintptr_t a) { return a < 0x100000000ull; }\n#endif"),
+        # ea() must not subtract the window base from null-based pointers: desktop bases are
+        # multiples of 2^32 so the subtraction wrapped harmlessly there, but the Switch/Eden
+        # window base is a runtime ASLR address with low bits set, which corrupted numeric guest
+        # addresses assigned through gptr (TEXTURE_TRANSFORM_VTABLE 0x1016EFC4 stored as 7D2EEFC4,
+        # then RenderUniformPair::prepare branched to 0). Window pointers convert by subtraction;
+        # anything else already carries the guest address.
+        ("inline u32 ea(const void* p) { return p ? (u32)((const uint8_t*)p - PPC_MEM_BASE) : 0u; }",
+         "inline u32 ea(const void* p) {\n    if (!p) return 0u;\n    const uintptr_t a = (uintptr_t)p;\n    if (a - (uintptr_t)PPC_MEM_BASE < 0x100100000ull) return (u32)(a - (uintptr_t)PPC_MEM_BASE);\n    return (u32)a;\n}"),
+    ]),
+    ("wwhd_src/include/SSystem/SComponent/c_lib_callsig_t60.h", [
+        ("#if !defined(_WIN32)\n#include <dlfcn.h>\n#else\n",
+         "#if defined(__SWITCH__)\n/* Switch: no <dlfcn.h>/dladdr; t60cs_off is a debug-log offset only */\n#elif !defined(_WIN32)\n#include <dlfcn.h>\n#else\n"),
+        ("#else\n    Dl_info i;\n",
+         "#elif defined(__SWITCH__)\n    (void)p;\n    return 0ul;\n#else\n    Dl_info i;\n"),
+    ]),
+    # math/libjpeg types with a user-defined copy assignment of pure word copies: GCC rejects
+    # them as members of anonymous aggregates (clang accepts); defaulted is memberwise-identical
+    ("wwhd_src/include/SSystem/SComponent/c_xyz.h", [
+        ("DEFAULT-ASSIGN", r"cXyz& operator=\(const cXyz& o\)"),
+    ]),
+    ("wwhd_src/include/SSystem/SComponent/c_m2d_g_box.h", [
+        ("DEFAULT-ASSIGN", r"cXy& operator=\(const cXy& other\)"),
+    ]),
+    ("wwhd_src/include/c/c_damagereaction.h", [
+        ("DEFAULT-ASSIGN", r"DamageAngle& operator=\(const DamageAngle& x\)"),
+    ]),
+    ("wwhd_src/include/wwhd.h", [
+        ("DEFAULT-ASSIGN", r"Quaternion& operator=\(const Quaternion& o\)"),
+    ]),
+    ("wwhd_src/include/libjpeg/jpeglib.h", [
+        ("DEFAULT-ASSIGN", r"jpeg_method &operator=\(const jpeg_method &rhs\)"),
+    ]),
+    ("wwhd_src/include/libjpeg/jdhuff.h", [
+        ("DEFAULT-ASSIGN", r"savable_state& operator=\(const savable_state& rhs\)"),
+    ]),
+]
+
+
+def _default_copy_assign(text, sig_pattern, rel):
+    """Replace the (single) copy-assignment definition matching sig_pattern with `= default;`:
+    GCC will not put a type with a user-defined copy assignment in an anonymous union/struct
+    (clang accepts it). The bodies patched this way are pure word copies, so the defaulted
+    memberwise assignment is identical. Brace matching skips strings and comments."""
+    ms = list(re.finditer(sig_pattern, text))
+    if len(ms) != 1:
+        sys.exit("gen.py: gabifix: expected exactly one %r in %s (the header changed? update gen.py)"
+                 % (sig_pattern, rel))
+    m = ms[0]
+    i = text.index("{", m.end())
+    depth, j, n = 0, i, len(text)
+    while j < n:
+        c = text[j]
+        if c == '"' or c == "'":
+            j += 1
+            while j < n and text[j] != c:
+                j += 2 if text[j] == "\\" else 1
+        elif c == "/" and j + 1 < n and text[j + 1] == "/":
+            j = text.find("\n", j)
+            if j < 0:
+                break
+            continue
+        elif c == "/" and j + 1 < n and text[j + 1] == "*":
+            j = text.find("*/", j + 2)
+            if j < 0:
+                break
+            j += 2
+            continue
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[:m.start()] + m.group(0).rstrip() + " = default;" + text[j + 1:]
+        j += 1
+    sys.exit("gen.py: gabifix: unbalanced braces in %s at %r" % (rel, sig_pattern))
+
+
+def gabi_fix(src, out, build=None, eu=False):
+    """OUT/gabifix: copies of decompilation headers with GCC/Switch fixes (the originals stay in
+    the submodule untouched; cmake puts gabifix first only where the compiler is GCC — Switch):
+
+    - gabi.h: be<>/gptr<> copy assignment defaulted. GCC rejects a member with a non-trivial copy
+      assignment operator in an anonymous union/struct (clang, which upstream builds with,
+      accepts it); the decompiled headers use be<>/gptr<> fields in anonymous aggregates all over
+      (J3DModel, JAudio vtables). A defaulted copy assignment copies the raw bytes, which is
+      exactly what the get/set round trip of the originals does for a full-width assignment.
+    - SSystem/SComponent/c_lib_callsig_t60.h: no <dlfcn.h>/dladdr on the Switch (its only use is
+      a debug-log module offset, which reports 0 there).
+    On EU the copies also get the canonical->EU address rewrite. Returns files written."""
+    written = 0
+    patches = GABIFIX_PATCHES
+    for rel, subs in patches:
+        p = os.path.join(src, *rel.split("/"))
+        if not os.path.isfile(p):
+            continue
+        with open(p, encoding="utf-8", errors="surrogateescape") as fh:
+            text = fh.read()
+        for old, new in subs:
+            if old == "DEFAULT-ASSIGN":
+                text = _default_copy_assign(text, new, rel)
+            elif text.count(old) == 1:
+                text = text.replace(old, new)
+            else:
+                sys.exit("gen.py: gabifix: expected exactly one %r in %s (the header changed? update gen.py)" % (old, rel))
+        if eu:
+            text, _ = eu_rewrite(text, build, bare=True)
+        dst = os.path.join(out, "gabifix", *rel.split("/")[2:]) if rel.startswith("wwhd_src/") \
+            else os.path.join(out, "gabifix", os.path.basename(rel))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        write_if_changed(dst, text, errors="surrogateescape")
+        written += 1
+    return written
+
+
+def eu_headers(src, out, build):
+    """EU build: OUT/euinc mirrors DECOMP_DIR/wwhd_src/include with canonical addresses rewritten
+    to EU ones (headers are binding declarations: pattern positions plus bare in-bounds literals,
+    whose address-shaped constants are addresses); cmake puts euinc before wwhd_src/include.
+    Returns (files, rewrites)."""
+    base = os.path.join(src, "wwhd_src", "include")
+    skip = {rel[len("wwhd_src/include/"):] for rel, _ in GABIFIX_PATCHES if rel.startswith("wwhd_src/include/")}
+    nfiles = ncalls = 0
+    for d, _, fs in os.walk(base):
+        for f in fs:
+            p = os.path.join(d, f)
+            if os.path.relpath(p, base).replace(os.sep, "/") in skip:
+                stale = os.path.join(out, "euinc", os.path.relpath(p, base))
+                if os.path.isfile(stale):
+                    os.remove(stale)  # our own earlier mirror of a now-gabifix header
+                continue  # gabifix provides this header (patched); a second copy here would double-include
+            dst = os.path.join(out, "euinc", os.path.relpath(p, base))
+            with open(p, encoding="utf-8", errors="surrogateescape") as fh:
+                text = fh.read()
+            new, k = eu_rewrite(text, build, bare=True)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            write_if_changed(dst, new, errors="surrogateescape")
+            nfiles += 1
+            ncalls += k
+    return nfiles, ncalls
+
+
 STATIC_DECL = re.compile(r"^static\s+[^;(=\n]*?\b(\w+)\s*(?:\[[^\]\n]*\]\s*)*[;=({]", re.M)
+
+
+def usa_only_registry():
+    """tools/decomp_build/source_usa_only.txt -> (recomp addresses, adapt-nocheck addresses), canonical.
+
+    The EU build's list of decompiled functions/data whose USA form does not hold on EU
+    (docs/no-recomp-build-plan.md, "Regions"): `recomp` functions are excluded from the EU decomp
+    list (they join the recompiled remainder), `adapt-nocheck` data tables keep their bodies but
+    skip the glue check against the EU image. An unknown disposition is a hard error."""
+    recomp, nocheck = set(), set()
+    path = os.path.join(HERE, "source_usa_only.txt")
+    if os.path.isfile(path):
+        for line in open(path, encoding="utf-8"):
+            t = line.split("#")[0].split()
+            if len(t) < 2:
+                continue
+            addr, disp = int(t[0], 16), t[1]
+            if disp == "recomp":
+                recomp.add(addr)
+            elif disp == "adapt-nocheck":
+                nocheck.add(addr)
+            else:
+                sys.exit("gen.py: source_usa_only.txt: unknown disposition %r (want recomp or adapt-nocheck)" % disp)
+    return recomp, nocheck
+
+
+def _shift_runs(steps):
+    """[(build_lo, build_hi|None, canon_lo)] placement runs of a piecewise shift map (tools/recomp/builds.py)"""
+    runs = []
+    for i, (cs, sh) in enumerate(steps):
+        ce = steps[i + 1][0] if i + 1 < len(steps) else None
+        runs.append((cs + sh, (ce + sh) if ce is not None else None, cs))
+    return runs
+
+
+def _canon_of(runs, a):
+    for lo, hi, clo in runs:
+        if a >= lo and (hi is None or a < hi):
+            return clo + (a - lo)
+    return None
+
+
+def _canon_image(rpx_path, build):
+    """(regs, bss) of an EU RPX's sections placed at canonical addresses, relocated pointer words
+    translated to canonical targets: what autoglue/assets check against in EU mode (the glued
+    sources are canonical; the build rewrites their addresses to EU ones afterwards). The
+    EU-native image.bin file (mkimage's) is untouched: native_rules.py reads that one.
+    Differing functions' EU ranges are left out (their sizes differ between the builds)."""
+    from rpx import Rpx, SHT_NOBITS
+    r = Rpx(rpx_path)
+    druns, cruns = _shift_runs(build.data_steps()), _shift_runs(build.code_steps())
+    ptr = {}
+    for sec, addr, typ, sym, add in r.relocs:
+        if typ != 1:  # R_PPC_ADDR32
+            continue
+        tgt = (sym.value + add) & 0xFFFFFFFF
+        if 0x02000000 <= tgt < 0x03000000:
+            if build.build_only(tgt):
+                continue
+            try:
+                tgt = build.canon_code(tgt)
+            except Exception:
+                continue
+        else:
+            tgt = _canon_of(druns, tgt)
+            if tgt is None:
+                continue
+        da = _canon_of(druns, addr)
+        if da is not None:
+            ptr[da] = tgt
+    differing = [(b, b + s) for _, _, b, s in build.differing]
+
+    def runs_of(lo, hi, runs):
+        for elo, ehi, clo in runs:
+            a, b = max(lo, elo), hi if ehi is None else min(hi, ehi)
+            if a < b:
+                yield clo + (a - elo), a, b - a
+
+    def without_differing(lo, hi):
+        spans = [(lo, hi)]
+        for dlo, dhi in differing:
+            spans = [(a, min(b, dlo)) if a < dlo else None for a, b in spans] + \
+                    [(max(a, dhi), b) if b > dhi else None for a, b in spans]
+            spans = [x for x in spans if x and x[0] < x[1]]
+        return spans
+
+    regs, bss = [], []
+    for s in r.sections:
+        if s.type == SHT_NOBITS and s.addr:
+            for clo, elo, ln in runs_of(s.addr, s.addr + s.file_size, druns):
+                bss.append((clo, ln))
+            continue
+        if not s.data or s.name not in (".syscall", ".text", ".rodata", ".data", ".module_id", ".sdata"):
+            continue
+        code = s.name in (".text", ".syscall")
+        spans = without_differing(s.addr, s.addr + len(s.data)) if code else [(s.addr, s.addr + len(s.data))]
+        for slo, shi in spans:
+            for clo, elo, ln in runs_of(slo, shi, cruns if code else druns):
+                buf = bytearray(s.data[elo - s.addr: elo - s.addr + ln])
+                if not code:
+                    for k in range(0, ln - 3, 4):
+                        t = ptr.get(clo + k)
+                        if t is not None:
+                            buf[k:k + 4] = t.to_bytes(4, "big")
+                regs.append((clo, bytes(buf)))
+    return regs, bss
+
+
+_TPL = r"<(?:[^<>]|<[^<>]*>)*>"
+# 7 or 8 hex digits: decomp sources also write guest addresses short (0x24EFE94u for 0x024EFE94);
+# an 8-digit-only match left those canonical on EU (branch to an unmapped address in daPy_lk_ct).
+_EU_PATTERNS = [
+    r"\b(WWHD_GLUE_FUNC(?:_R)?\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"\b(VERIFY_NAMED\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"\b(VERIFY\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::call" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::hcall" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::lcall<)0x([0-9A-Fa-f]{7,8})(\s*,)",
+    r"(gabi::hcall<)0x([0-9A-Fa-f]{7,8})(\s*,)",
+    r"(callWithLinkage" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::object_at" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::at" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"(gabi::local_static" + _TPL + r"\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"\b(wwhd_str_\d+\(\s*)0x([0-9A-Fa-f]{7,8})",
+    r"\b(PORT_\w+\(\s*)0x([0-9A-Fa-f]{7,8})",
+]
+
+
+def eu_rewrite(text, build, bare=False):
+    """Canonical (USA) guest addresses in glued source text -> this build's, in the syntactic
+    positions that carry addresses (function entries, call targets, guest views of statics,
+    string registrations, port-site arguments). Range decides code vs data; import slots
+    (0xC000xxxx, identical in USA and EU at symbol level) and non-address constants are left
+    alone. With bare=True, every remaining in-bounds literal outside strings/comments is also
+    rewritten (bodies and headers carry addresses as plain call arguments and in procedure
+    tables; verified against the corpus: in-bounds literals are addresses there). Returns
+    (text, rewrites)."""
+    n = [0]
+    clo, chi = build.bounds["code"]
+    dlo, dhi = build.bounds["data"]
+
+    def conv(a):
+        return _eu_conv(build, a)
+
+    def sub1(m):
+        a = int(m.group(2), 16)
+        na = conv(a)
+        if na != a:
+            n[0] += 1
+        tail = m.group(3) if len(m.groups()) >= 3 and m.group(3) else ""
+        return m.group(1) + "0x%08X" % na + tail
+
+    spans = []
+    if bare:
+        # bare literals first, but never the ones the pattern passes below own (an EU address is
+        # itself in canonical bounds, so a second conversion would corrupt it)
+        for p in _EU_PATTERNS:
+            spans += [m.span() for m in re.finditer(p, text)]
+        spans += [m.span() for m in re.finditer(r"sinit_header_statics\([^)]*\)", text)]
+        spans.sort()
+    if bare:
+        # bare literals first, but never the ones the pattern passes below own (an EU address is
+        # itself in canonical bounds, so a second conversion would corrupt it)
+        for p in _EU_PATTERNS:
+            spans += [m.span() for m in re.finditer(p, text)]
+        spans += [m.span() for m in re.finditer(r"sinit_header_statics\([^)]*\)", text)]
+        spans.sort()
+    for p in _EU_PATTERNS:
+        text = re.sub(p, sub1, text)
+
+    def sinit(m):
+        def one(mm):
+            a = int(mm.group(1), 16)
+            na = conv(a)
+            if na != a:
+                n[0] += 1
+            return "0x%08X" % na
+        return "sinit_header_statics(" + re.sub(r"0x([0-9A-Fa-f]{7,8})", one, m.group(1)) + ")"
+
+    text = re.sub(r"sinit_header_statics\(([^)]*)\)", sinit, text)
+    if bare:
+        # every remaining in-bounds literal is an address in practice (procedure tables, call
+        # arguments, cast addresses): rewrite all of them, but never inside strings or comments
+        out = []
+        i = 0
+        hexre = re.compile(r"0x([0-9A-Fa-f]{7,8})")
+        while i < len(text):
+            c = text[i]
+            if c == '"' or c == "'":
+                j = i + 1
+                while j < len(text) and text[j] != c:
+                    j += 2 if text[j] == "\\" else 1
+                out.append(text[i:j + 1])
+                i = j + 1
+            elif c == "/" and i + 1 < len(text) and text[i + 1] == "/":
+                j = text.find("\n", i)
+                if j < 0: j = len(text)
+                out.append(text[i:j]); i = j
+            elif c == "/" and i + 1 < len(text) and text[i + 1] == "*":
+                j = text.find("*/", i + 2)
+                j = len(text) if j < 0 else j + 2
+                out.append(text[i:j]); i = j
+            elif c == "0":
+                m = hexre.match(text, i)
+                if m:
+                    a = int(m.group(1), 16)
+                    in_span = any(s0 <= i < s1 for s0, s1 in spans)
+                    na = a if in_span else (conv(a) if (clo <= a < chi or dlo <= a < dhi) else a)
+                    if na != a:
+                        n[0] += 1
+                    out.append("0x%08X" % na)
+                    i = m.end()
+                else:
+                    out.append(c); i += 1
+            else:
+                out.append(c); i += 1
+        text = "".join(out)
+    return text, n[0]
+
+
+def _eu_unmappable(build, a):
+    """EU: canonical address a has no EU mapping (inside a differently-compiled function, removed)"""
+    if build.body_differs(a):
+        return True
+    try:
+        build.code(a)
+        return False
+    except ValueError:
+        return True
+
+
+def _eu_conv(build, a):
+    clo, chi = build.bounds["code"]
+    dlo, dhi = build.bounds["data"]
+    if clo <= a < chi:
+        try:
+            return build.code(a)
+        except ValueError:
+            return a
+    if dlo <= a < dhi:
+        return build.data(a)
+    return a
+
+
+def eu_residue(before, after, build):
+    """canonical addresses the rewrite missed, as a before/after multiset comparison per pattern:
+    every pattern literal in `before`, converted, must appear in `after` (EU addresses are
+    themselves in the canonical range, so a value-only rescan cannot tell them apart)."""
+    out = []
+    for p in _EU_PATTERNS:
+        want = sorted(_eu_conv(build, int(m.group(2), 16)) for m in re.finditer(p, before))
+        got = sorted(int(m.group(2), 16) for m in re.finditer(p, after))
+        if want != got:
+            for a in want:
+                if a in got:
+                    got.remove(a)
+                else:
+                    out.append(a)
+    return out
 
 
 class Glue:
@@ -271,6 +680,9 @@ class Glue:
         self.image = os.path.join(out, "verify", "image.bin")
         self.include = os.path.join(out, "include")
         self.mods = None
+        self.build = game_builds.canonical_build()  # the identified game build (set in load)
+        self.eu = False  # EU game: glue against a canonical-remapped image, rewrite addresses after
+        _, self.nocheck_addrs = usa_only_registry()
 
     def load(self):
         if self.mods:
@@ -314,6 +726,20 @@ class Glue:
             i += 8
             regs.append((a, d[i:i + n]))
             i += n
+        # the game build this RPX is (gen.py's lists are canonical USA addresses; EU is remapped)
+        try:
+            self.build = game_builds.identify(self.rpx)
+        except Exception:
+            sys.exit("gen.py: cannot identify the game build of %s (expected the USA or EU cking.rpx)" % self.rpx)
+        if self.build.name == "JP":
+            sys.exit("gen.py: the decomp build is not made for the JP game (USA and EU only; "
+                     "tools/decomp_build/source_usa_only.txt)")
+        self.eu = self.build.name == "EU"
+        bss = None
+        if self.eu:
+            # glue checks against the EU bytes placed at canonical addresses (image.bin itself stays
+            # EU-native for native_rules.py, which keys everything by build address)
+            regs, bss = _canon_image(self.rpx, self.build)
         if assets:
             assets.IMAGE, assets.OUT, assets._image = self.image, os.path.join(self.include, "assets"), regs
             assets.RPX = self.rpx  # (its own default: the decompilation's game/code/cking.rpx)
@@ -321,7 +747,9 @@ class Glue:
         # autoglue's bss_ranges() (the zero-filled sections, for initialised views there) reads the RPX at the
         # decompilation's own game/code/cking.rpx, a link the decompilation as it ships does not have: its sections
         # from the RPX given here instead
-        if hasattr(autoglue, "bss_ranges"):
+        if bss is not None:
+            autoglue._bss = bss
+        elif hasattr(autoglue, "bss_ranges"):
             from rpx import Rpx, SHT_NOBITS
             autoglue._bss = [(s.addr, s.file_size) for s in Rpx(self.rpx).sections
                              if s.type == SHT_NOBITS and s.addr]
@@ -379,10 +807,19 @@ class Glue:
         _, autoglue = self.load()
         with open(os.path.join(self.src, rel), encoding="utf-8", errors="replace") as fh:
             text = fh.read()
+        if self.eu and self.nocheck_addrs:
+            # source_usa_only.txt `adapt-nocheck` tables: the EU bytes are the correct EU data
+            # (read at runtime from the EU image as views), only the USA initializer check fails
+            for addr in self.nocheck_addrs:
+                text = re.sub(r"(?mi)^(data\s+\w+\s+%08X(?:\s+guard\s+[0-9A-Fa-f]{8})?)(?:\s+nocheck)?(\s*(?:#.*)?)$" % addr,
+                              r"\1 nocheck\2", text)
         try:
             res = autoglue.transform(text, rel)
         except autoglue.GlueError as e:
             sys.exit("gen.py: autoglue: %s" % e)
+        # GCC rejects a duplicated `static` specifier that clang accepts (one source in the
+        # decompilation has it: d_a_obj_htetu1.cpp's __sinit); collapse it in the glued text
+        res = re.sub(r"(?m)^static\s+static\s+", "static ", res)
         headers = [text] + [t for _, t in autoglue.include_closure(text, rel)]
         externs = set()
         for t in headers:
@@ -414,7 +851,14 @@ def link_statics(text, statics):
     `static`. In the harness every verify unit is its own program, but a game unit here can join several
     verify units' sources (d_a_npc_ji1_*.cpp, each with its own `static ... l_hio`): the views of
     `statics` get the internal linkage of the statics they stand for back."""
-    return FILE_SCOPE_VIEW.sub(lambda m: ("static " if (m.group(2) or m.group(3)) in statics else "") + m.group(1), text)
+    def _link(m):
+        # autoglue keeps the `static` of the source declaration in its view at this pin, so strip an
+        # existing one before re-adding it (instead of `static static`)
+        body = m.group(1)
+        if body.startswith("static "):
+            body = body[len("static "):]
+        return ("static " if (m.group(2) or m.group(3)) in statics else "") + body
+    return FILE_SCOPE_VIEW.sub(_link, text)
 
 
 TU_DATA = re.compile(r"^const gc_tu_data gc_tu\s*=\s*\{", re.M)
@@ -461,7 +905,9 @@ def shared_tu_data(comps, texts):
             elif weak.get(s):
                 sys.exit("gen.py: %s: gc_tu is needed strong in %s and weak in %s" % (s, c, ", ".join(weak[s])))
     for s in weak:
-        texts[s] = TU_DATA.sub(lambda m: "__attribute__((weak)) " + m.group(0), texts[s], count=1)
+        # extern: a namespace-scope const has internal linkage, and GCC rejects a weak declaration
+        # with internal linkage (clang accepts it); the weak definition must be public to be overridden
+        texts[s] = TU_DATA.sub(lambda m: "__attribute__((weak)) extern " + m.group(0), texts[s], count=1)
     return set(weak)
 
 
@@ -483,6 +929,19 @@ def runtime_hooks():
     entries, _ = game_builds.read_hooks(game_builds.hook_files(d) + game_builds.decomp_only_hook_files(d),
                                         game_builds.canonical_build())
     return {canon for site, canon, _, _ in entries if not site}
+
+
+def runtime_hook_symbols():
+    """hook_<ADDR> defined in the runtime sources (runtime/src/**/*.cpp), canonical addresses.
+
+    gen.py must not generate its own (strong) slot entry for those: a few weak probe hooks
+    (model_probe.cpp, interp_fx.cpp) define symbols the hooks lists do not name -- dead in the
+    recompiled build, but a generated strong definition collides with them at link."""
+    out = set()
+    for p in glob.glob(os.path.join(ROOT, "runtime", "src", "**", "*.cpp"), recursive=True):
+        t = open(p, encoding="utf-8", errors="replace").read()
+        out.update(int(x, 16) for x in re.findall(r"\bhook_([0-9A-F]{8})\s*\([^)]*\)\s*\{", t))
+    return out
 
 
 def write_if_changed(path, text, errors=None):
@@ -509,8 +968,29 @@ def cmake_path(p):
 def decomp_revision(src):
     try:
         r = subprocess.run(["git", "-C", src, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
-        return r.stdout.strip() if r.returncode == 0 else ""
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
+        pass
+    # no git on PATH (the Switch build runs with a cleaned environment): read the gitdir directly
+    try:
+        gd = open(os.path.join(src, ".git"), encoding="utf-8").read().strip()
+        if gd.startswith("gitdir:"):
+            gd = gd[len("gitdir:"):].strip()
+        if not os.path.isabs(gd):
+            gd = os.path.normpath(os.path.join(src, gd))
+        head = open(os.path.join(gd, "HEAD"), encoding="utf-8").read().strip()
+        if head.startswith("ref:"):
+            ref = head[len("ref:"):].strip()
+            p = os.path.join(gd, ref)
+            if os.path.isfile(p):
+                return open(p, encoding="utf-8").read().strip()
+            for line in open(os.path.join(gd, "packed-refs"), encoding="utf-8"):
+                if line.rstrip("\n").endswith(" " + ref):
+                    return line.split()[0]
+            return ""
+        return head
+    except OSError:
         return ""
 
 
@@ -533,6 +1013,7 @@ def inputs_stamp(argv, src, out, game):
             files += [os.path.join(dp, f) for f in sorted(fs) if not hidden(f)]
     for d in (HERE, os.path.join(ROOT, "tools", "recomp")):
         files += [os.path.join(d, f) for f in sorted(os.listdir(d)) if os.path.isfile(os.path.join(d, f)) and not hidden(f)]
+    files += sorted(glob.glob(os.path.join(ROOT, "runtime", "src", "**", "*.cpp"), recursive=True))  # runtime_hook_symbols
     files += [os.path.join(ROOT, "tools", "rpx.py")] + ([game] if game else [])
     if "--guest-hooks" in argv[:-1]:  # (its content: a code-mod set change regenerates hooks.cpp and the rules)
         files.append(os.path.abspath(argv[argv.index("--guest-hooks") + 1]))
@@ -626,7 +1107,7 @@ def _main():
     ap = argparse.ArgumentParser(usage=__doc__.strip().splitlines()[3][7:])
     ap.add_argument("src")
     ap.add_argument("out")
-    ap.add_argument("--game", help="cking.rpx of your own copy of the game (USA)")
+    ap.add_argument("--game", help="cking.rpx of your own copy of the game (USA or EU)")
     ap.add_argument("--no-game", action="store_true",
                     help="compile checks only (windows_compile_check.py): no game; the glue reads placeholder strings "
                          "and zeros, the checks against the game are skipped; the result must not be built into a game")
@@ -660,7 +1141,8 @@ def _main():
 
     units, skipped = read_units(src)
     write_if_changed(os.path.join(out, "skipped.txt"), "".join("%-40s %s\n" % x for x in skipped))
-    hooks = runtime_hooks()
+    hooks = runtime_hooks() | runtime_hook_symbols()
+    recomp_only, _ = usa_only_registry()  # EU only: functions that stay recompiled on EU
     gluer = Glue(src, out, os.path.abspath(a.game) if a.game else None, a.no_game)
     texts = {}          # source (relative) -> its text as compiled
     glued = {}          # glued source -> (file-scope statics, extern names of it and its headers)
@@ -673,6 +1155,11 @@ def _main():
             to_glue.append(s)
     if to_glue:
         n_assets = gluer.assets()  # also the game image, before the workers read it
+    write_if_changed(os.path.join(out, "region.txt"), gluer.build.name + "\n")
+    if gluer.eu and (a.hooked_bodies or a.hcall or a.ptr_ic or a.stackarg):
+        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast-mode EU address keying is "
+                 "not implemented); drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
+    if to_glue:
         # autoglue takes most of the time: the sources in parallel (each worker loads the image once)
         with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, a.jobs), initializer=_glue_worker_init,
                                                     initargs=(src, out, gluer.rpx, a.no_game)) as ex:
@@ -724,18 +1211,11 @@ def _main():
                 rewritten.add(s)
                 n_sa += k
         print("decomp: fast mode (stackarg): %d do_call sites as do_call_sa" % n_sa)
-    compiled = {}       # source (relative) -> the file that is compiled: itself or its rewritten copy
-    for s in texts:
-        if s in rewritten:
-            compiled[s] = os.path.join(out, "glued", s)
-            os.makedirs(os.path.dirname(compiled[s]), exist_ok=True)
-            write_if_changed(compiled[s], texts[s])
-        else:
-            compiled[s] = os.path.join(src, s)
-    n_glued = len(glued)
+    n_glued = len(glued)  # (the glued copies are written below, after the EU rewrite)
 
     owner = {}          # addr -> (unit, name, used)
     excluded = []       # (addr, unit, name, why)
+    eu_recomp = set()   # EU: addresses whose USA body must not run at all (registry + unmappable)
     for c in sorted(comps):
         for s in comps[c][1]:
             for addr, name in verify_marks_text(texts[s]):
@@ -743,12 +1223,32 @@ def _main():
                     if owner[addr][0] != c:
                         excluded.append((addr, c, name, "also verified in %s (kept there)" % owner[addr][0]))
                     continue
-                if addr in hooks and not a.hooked_bodies:
+                if gluer.eu and addr in recomp_only:
+                    excluded.append((addr, c, name, "USA-only on EU (source_usa_only.txt): recompiled there"))
+                    eu_recomp.add(addr)
+                    owner[addr] = (c, name, False)
+                elif gluer.eu and _eu_unmappable(gluer.build, addr):
+                    # an entry inside (or at the start of) a function EU compiled differently has no
+                    # EU address mapping and cannot run its USA body on EU: recompiled there
+                    excluded.append((addr, c, name, "inside a function whose EU body differs: recompiled there"))
+                    eu_recomp.add(addr)
+                    owner[addr] = (c, name, False)
+                elif addr in hooks and not a.hooked_bodies:
                     excluded.append((addr, c, name, "already a runtime hook"))
                     owner[addr] = (c, name, False)
                 else:
                     owner[addr] = (c, name, True)
     listed = sorted(x for x, v in owner.items() if v[2])
+    if gluer.eu:
+        stale = sorted(recomp_only - set(owner))
+        if stale:
+            sys.exit("gen.py: source_usa_only.txt `recomp` entries are not decompiled at this pin: %s "
+                     "(update or remove them)" % ", ".join("%08X" % x for x in stale))
+        missing = [a for a in sorted(gluer.nocheck_addrs)
+                   if not any(re.search(r"(?mi)^data\s+\w+\s+%08X\b.*nocheck" % a, t) for t in texts.values())]
+        if missing:
+            sys.exit("gen.py: source_usa_only.txt `adapt-nocheck` entries not found as data lines: %s"
+                     % ", ".join("%08X" % x for x in missing))
     units_used = sorted({owner[x][0] for x in listed})
     uidx = {u: i for i, u in enumerate(units_used)}
     rev = decomp_revision(src)
@@ -757,8 +1257,56 @@ def _main():
     # f_X_orig runs the decompiled body (recomp.py renames the recompiled one f_X_orig_rc, the slot's original). Listed
     # as `# hooked-body ADDR` comment lines, which only recomp.py reads (the runtime's hook stays the guest entry).
     hooked = sorted(x for x in listed if x in hooks)
+    if gluer.eu:
+        # canonical addresses -> EU addresses in the glued texts (the lists above stay canonical;
+        # recomp.py resolves them, the tables below carry build addresses where the runtime keys by them)
+        # An excluded function's body stays in its glued source (same-TU direct calls compile), but its
+        # VERIFY/HostFn registrations must go: autoglue emits them for every VERIFY mark, and a gabi call
+        # by address would find the USA body and run it on EU (0202EABC __sinit_hd_sound_paths_cpp set the
+        # US/ path part on EU, so JaiInit.aaf was looked up under Cafe/US/ and JAISoundTable::init never ran).
+        if eu_recomp:
+            alt = "|".join("%08X" % a for a in sorted(eu_recomp))
+            strip = re.compile(r"(?m)^[^\S\n]*(?:VERIFY(?:_NAMED)?\(\s*0x(?i:%s)\b.*|static\s+gabi::HostFn\s+wwhd_fn_(?i:%s)\b.*);\s*$\n?" % (alt, alt))
+            n_stripped = 0
+            for s in sorted(texts):
+                texts[s], k = strip.subn("", texts[s])
+                n_stripped += k
+            print("decomp: EU build: %d VERIFY/HostFn registrations stripped for %d excluded functions (they stay recompiled)"
+                  % (n_stripped, len(eu_recomp)))
+        changed, total = set(), 0
+        residue = []
+        for s in sorted(texts):
+            before = texts[s]
+            texts[s], k = eu_rewrite(before, gluer.build, bare=True)
+            if k:
+                changed.add(s)
+                total += k
+            residue += [(s, a) for a in eu_residue(before, texts[s], gluer.build)]
+        rewritten |= changed
+        residue = residue[:10]
+        if residue:
+            sys.exit("gen.py: EU address rewrite left canonical addresses in patterns: %s"
+                     % ", ".join("%s %08X" % r for r in residue))
+        print("decomp: EU build: %d canonical addresses rewritten to EU addresses in %d sources" % (total, len(changed)))
+    compiled = {}       # source (relative) -> the file that is compiled: itself or its rewritten copy
+    for s in texts:
+        if s in rewritten:
+            compiled[s] = os.path.join(out, "glued", s)
+            os.makedirs(os.path.dirname(compiled[s]), exist_ok=True)
+            write_if_changed(compiled[s], texts[s])
+        else:
+            compiled[s] = os.path.join(src, s)
+    def baddr(x):
+        if not gluer.eu:
+            return x
+        try:
+            return gluer.build.code(x)
+        except ValueError:  # subtracted above on EU; unreachable unless the registry changed mid-run
+            return x
     lines = ["# generated by tools/decomp_build/gen.py: the decompiled functions of the decomp build",
              "# (canonical addresses; recomp.py --decomp-hooks)%s" % (" from decomp %s" % rev if rev else "")]
+    if gluer.eu:
+        lines.append("# region EU")
     lines += ["%08X  # %s %s" % (x, owner[x][0], owner[x][1]) for x in listed if x not in hooks]
     lines += ["# hooked-body %08X  # %s %s" % (x, owner[x][0], owner[x][1]) for x in hooked]
     lines += ["# moved-site %08X  # in %08X (tools/decomp_build/fast_hooks.py)" % x for x in sorted(moved_sites)]
@@ -772,7 +1320,7 @@ def _main():
         "%08X %-28s %-40s %s\n" % e for e in sorted(excluded)))
     write_if_changed(os.path.join(out, "hooked.txt"), "".join("%08X\n" % x for x in hooked))
     write_if_changed(os.path.join(out, "functions.tsv"), "".join(
-        "%08X\t%s\t%s\n" % (x, owner[x][0], owner[x][1]) for x in listed))
+        "%08X\t%s\t%s\n" % (baddr(x), owner[x][0], owner[x][1]) for x in listed))
 
     h = ["// generated by tools/decomp_build/gen.py", '#include "decomp/decomp.h"', "", 'extern "C" {']
     h += ["void f_%08X_orig%s(Cpu*);" % (x, "_rc" if x in hooks else "") for x in listed]
@@ -782,18 +1330,18 @@ def _main():
     al = sorted((u, c) for u, c in alias.items() if c in uidx)
     h += ["    {%s, %d}," % (c_string(u), uidx[c]) for u, c in al]
     h += ["};", "const unsigned kNumAliases = %d;" % len(al), "Slot g_slots[] = {"]
-    h += ["    {0x%08Xu, %d, %s, f_%08X_orig%s%s}," % (x, uidx[owner[x][0]], c_string(owner[x][1]), x,
+    h += ["    {0x%08Xu, %d, %s, f_%08X_orig%s%s}," % (baddr(x), uidx[owner[x][0]], c_string(owner[x][1]), x,
           "_rc, nullptr, nullptr, 0, 0, 0, 1" if x in hooks else "", "") for x in listed]
     fx = sorted(frame_exact(src) & set(listed))
-    write_if_changed(os.path.join(out, "frame_exact.txt"), "".join("%08X  # %s %s\n" % (x, owner[x][0], owner[x][1]) for x in fx))
+    write_if_changed(os.path.join(out, "frame_exact.txt"), "".join("%08X  # %s %s\n" % (baddr(x), owner[x][0], owner[x][1]) for x in fx))
     h += ["};", "const unsigned kNumSlots = %d;" % len(listed)]
     # --guest-hooks (fast mode): the decompiled functions code mods hook; native_rules.py reads guest_hooked.txt, the
     # runtime kGuestHooked (decomp_mods.cpp: a hook outside it means this build binds its callers natively)
     gh = sorted(guest_hooks(a.guest_hooks) & set(listed)) if a.guest_hooks else []
-    write_if_changed(os.path.join(out, "guest_hooked.txt"), "".join("%08X\n" % x for x in gh))
-    h += ["const uint32_t kGuestHooked[] = {%s};" % ", ".join(["0x%08Xu" % x for x in gh] or ["0u"]),
+    write_if_changed(os.path.join(out, "guest_hooked.txt"), "".join("%08X\n" % baddr(x) for x in gh))
+    h += ["const uint32_t kGuestHooked[] = {%s};" % ", ".join(["0x%08Xu" % baddr(x) for x in gh] or ["0u"]),
           "const unsigned kNumGuestHooked = %d;" % len(gh)]
-    h += ["const uint32_t kFrameExact[] = {%s};" % ", ".join(["0x%08Xu" % x for x in fx] or ["0u"]),
+    h += ["const uint32_t kFrameExact[] = {%s};" % ", ".join(["0x%08Xu" % baddr(x) for x in fx] or ["0u"]),
           "const unsigned kNumFrameExact = %d;" % len(fx), "}  // namespace decomp", "", 'extern "C" {']
     entries = ["void hook_%08X(Cpu* c) { decomp::call(c, %d); }" % (x, i) for i, x in enumerate(listed) if x not in hooks]
     # a hooked function's original (recomp.py: f_X_orig calls hookorig_X): the decompiled body, else f_X_orig_rc
@@ -850,6 +1398,11 @@ def _main():
         print("decomp: fast mode (%s): %d calls rewritten in the sources and %d in %d of %d headers (%s)" % (
             "+".join(x for x, on in (("hcall", a.hcall), ("ptr-ic", a.ptr_ic)) if on), n_hcall, nc, nf, nh,
             os.path.join(out, HCALL_DIR)))
+    if gluer.eu:
+        nh, nc = eu_headers(src, out, gluer.build)
+        print("decomp: EU build: %d headers mirrored to euinc, %d addresses rewritten" % (nh, nc))
+    if gabi_fix(src, out, gluer.build, gluer.eu):
+        print("decomp: gabifix headers written (GCC/Switch fixes)")
     if skipped:
         print("decomp: %d verify units skipped (not game code: %s)" % (len(skipped), os.path.join(out, "skipped.txt")))
 

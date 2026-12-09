@@ -7,6 +7,10 @@ else()
   set(WWHD_SWITCH OFF)
 endif()
 
+# (this fork) declared here, at include time, so cmake/Decomp.cmake's unit options can read it before
+# switch_port_executable() runs (the option() call inside the macro below is then a no-op)
+option(WWHD_SWITCH_BASE_REG "Switch: keep the guest memory base in x28" ON)
+
 # (this fork) profile-guided optimisation: WWHD_PGO=GEN|USE (docs/pgo.md); off by default
 include(${CMAKE_SOURCE_DIR}/cmake/SwitchPgo.cmake)
 

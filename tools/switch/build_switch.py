@@ -221,12 +221,29 @@ def main(argv=None):
                  "-DGEN_DIR=" + os.path.abspath(gen_dir).replace("\\", "/")]
     if decomp:
         game_dir = os.environ.get("WWHD_DECOMP_GAME") or os.path.join(ROOT, "game")
-        if not os.path.isfile(os.path.join(game_dir, "code", "cking.rpx")):
-            fail("WWHD_DECOMP=ON needs a USA version-0 game folder in WWHD_DECOMP_GAME (code/cking.rpx)")
+        rpx = os.path.join(game_dir, "code", "cking.rpx")
+        if not os.path.isfile(rpx):
+            fail("WWHD_DECOMP=ON needs a USA or EU game folder in WWHD_DECOMP_GAME (code/cking.rpx)")
+        # the region decides gen.py's mode (EU: address remap + registry, plain only); JP is refused
+        sys.path.insert(0, os.path.join(ROOT, "tools", "recomp"))
+        import builds as game_builds
+        try:
+            region = game_builds.identify(rpx).name
+        except Exception as e:
+            fail("cannot identify the game build of %s (%s); expected the USA or EU cking.rpx" % (rpx, e))
+        if region == "JP":
+            fail("the decomp build is not made for the JP game (USA and EU only)")
+        print("build_switch.py: decomp game region %s" % region, flush=True)
         configure += ["-DWWHD_DECOMP=ON",
                       "-DWWHD_DECOMP_GAME=" + os.path.abspath(game_dir).replace("\\", "/")]
         if os.environ.get("WWHD_DECOMP_FAST"):
             configure.append("-DWWHD_DECOMP_FAST=" + os.environ["WWHD_DECOMP_FAST"])
+        # guest mods on a decomp build (docs/decomp-build.md): the built-in mods' folder and the
+        # game functions they hook, forwarded explicitly (clean_env would drop them otherwise)
+        if os.environ.get("WWHD_DECOMP_GUEST_HOOKS"):
+            configure.append("-DWWHD_DECOMP_GUEST_HOOKS=" + os.path.abspath(os.environ["WWHD_DECOMP_GUEST_HOOKS"]).replace("\\", "/"))
+        if os.environ.get("WWHD_GUEST_MODS_DIR"):
+            configure.append("-DWWHD_GUEST_MODS_DIR=" + os.path.abspath(os.environ["WWHD_GUEST_MODS_DIR"]).replace("\\", "/"))
     if pgo_mode() == "USE":
         configure.append("-DWWHD_PGO_DIR=" + os.path.abspath(os.environ["WWHD_PGO_DIR"]).replace("\\", "/"))
     if WINDOWS:

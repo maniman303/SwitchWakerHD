@@ -7,6 +7,7 @@
 # The EU source build fails on a mismatch that is not listed here, and on a stale entry.
 # --- EU codegen drift: body differs between USA and EU (tools/recomp/builds/eu.json
 #     differing_functions, derived by mkbuildmap.py; re-verified 2026-12-09) ---
+0202DD2C recomp hdSound_buildPaths bakes the USA region slot (sPathParts[US]); guest selects the slot from build data (sinit/code identical USA/EU, disassembly 2026-12-09), so decompiled body builds Cafe/US paths on EU
 0202EABC recomp EU body differs (eu.json differing_functions)
 020EE200 recomp EU body differs (eu.json differing_functions)
 021B0B5C recomp EU body differs (eu.json differing_functions)
