@@ -19,6 +19,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "frame_pacing.h"  // (this fork, #23) hardware NWindow swap interval selection
 #include "../../platform/background_shaders_switch.h"  // (this fork) the counter's shader line
 #include "../../platform/thread_sampler.h"  // (this fork) the sampler's hitch mode
+#include "../../platform/switch_cache.h"  // (D2' of docs/submission-pipeline-design.md: the [mem] write-back line)
 #include "../../platform/saltynx_switch.h"  // (this fork) the overlays' frame rate
 
 #include <algorithm>

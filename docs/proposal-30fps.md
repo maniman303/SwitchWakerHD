@@ -161,8 +161,7 @@ Expected values are main-thread milliseconds; ranges are honest (evidence-backed
 - **The DrawDone deferral (`WWHD_DRAWOFF=1`, the port's own careful path) - tried, no win in this scene.**
   `svcWaitProcessWideKeyAtomic` stayed at 1.87%, i.e. the waits were not the kind it defers here (the
   linear-buffer/readback conditions), and its bookkeeping added a little. Reverted.
-- **Step 7 (declared hook ABI) - mechanism implemented, validated, and its first user measured.**
-  `tools/recomp/hookabi.py`: a hook declares `// hook-abi: <addr> reads=... writes=... calls=orig|lr=no`
+- **Step 7 (declared hook ABI) - mechanism implemented, validated, and its first user measured.**  `tools/recomp/hookabi.py`: a hook declares `// hook-abi: <addr> reads=... writes=... calls=orig|lr=no`
   in its source; the module scans `hook_<addr>` and every Cpu-taking function it calls (three levels,
   pointer calls mark the hook dynamic, which requires `calls=orig`) and **rejects** a declaration that
   covers less than the source mentions, so a declaration can only be too wide. `calleeregs.Summaries`
@@ -183,7 +182,57 @@ zero-copy import), the submission machinery (`emit` + snapshot bytes ~1.2 ms) an
 declared-ABI hook mechanism, which is what makes the game-side mods (lighting-loop hoist 0.5-0.8 ms,
 collision descent 0.4-0.8 ms) affordable.
 
+- **The publish-lock shrink (`submitted_uniforms.h`) - in.** The sort/merge/dedupe of a list's ranges moved out
+  of the mutex (two short lock takes); `svcArbitrateLock` left the top 10. 7,053-7,101 draws at 28.2-28.6 fps.
+- **The MEM2 write-backs (mark at flush, clean at import) - tried, neutral, reverted.** With a page bitmap, the
+  scene showed `2,670 flushes marked, 0 written back` (no syscall at all on the limiter: 1.15 ms of
+  `svcStoreProcessDataCache` removed) and **28.6 fps at 6,840 draws = 5.11 us/draw**, identical to the builds that
+  made 2,700 kernel calls. Third self-time removal absorbed (with the ranges memo and the DrawDone deferral), and
+  the second one where the numbers stayed flat to two decimals. Reverted (also because a read path bypassing the
+  import would go stale).
+- **Submission queue: the staging buffer is handed over instead of copied (D1 of
+  `docs/submission-pipeline-design.md`) - in, measured.** `gx2::publish_staged` no longer memcpys every staged block
+  into one flat queue under the mutex: the queue is a list of buffers with exactly one owner at a time (staging
+  thread -> queue -> render thread -> free list). Two things this exposed, both fixed:
+  `stage_regs` wrote the extended command header through a reference taken before a `vector::insert`/`push_back`
+  (a dangling write on reallocation - it had never fired because the staging vector was reserved once and reused;
+  it corrupted the heap on the first build with recycled buffers, which is the crash the console had), and the
+  staging buffer is now explicitly reserved to 2048 words after each publish, outside the queue's mutex.
+  Measured in the sea scene: **28.6-28.9 fps at ~7,070 draws = 4.92 us/draw**, against 4.99-5.01 before. About
+  +1%: it stays for the memcpy out of the critical section rather than for the fps.
+- **The deferred snapshot (D2) - implemented behind `WWHD_DK_DEFER_SNAPSHOT`, disproved, and reverted.** The game
+  binds the same uniform block address repeatedly within a frame, rewriting it between calls (J3D's per-shape and
+  per-material blocks), so building the snapshot at `OP_CALL` execution would give every draw of a batch the last
+  write's uniforms. Only the frame boundary is protected by `GX2DrawDone`.
+- **Batched MEM2 write-backs (D2' of `docs/submission-pipeline-design.md`) - in, mechanism verified, fps neutral, and
+  it found the limiter.** The flush HLEs now record the range (one ticket, one release store, no lock) and the render
+  thread writes the recorded ranges back in merged spans at the start of each chunk, the merge distance chosen from a
+  measured curve (4 KiB: 2,700 calls -> 327, 2.5 MiB written back, ~0.30 ms against 1.14). On the limiter
+  `svcStoreProcessDataCache` went **3.27% -> 0.00%** and the frame did not move (4.93 vs 4.92 us/draw) - because
+  `drainWorkerQueues` went **2.27% -> 6.61%** and `svcWaitProcessWideKeyAtomic` **1.92% -> 4.07%** in the same profile:
+  the game thread arrives ~1.15 ms earlier at the worker drain and waits there ~2.3 ms longer. **The frame is bound by
+  the sead worker round trip** (3.7 ms of wait, 1.3 ms short of 30 fps), which explains every neutral result tonight.
+  The next change is that round trip (`docs/submission-pipeline-design.md` D4): the shipping build has
+  `WWHD_MSGQ_FAST` off (measured -0.4 to -1.1 ms in the decomp fast build) and the workers lose to the boosted threads
+  on cores 0 and 2.
+
+
 ## Review 1 - the evidence audit (every number against its source)
+
+## The chain, and the design that follows (2026-12-09, after the measurements)
+
+Nine changes were measured on the console tonight. Three of them removed 0.9-1.3 ms of the main thread's *self* time
+each (the submitted-uniform ranges memo, the DrawDone deferral, the MEM2 write-backs) and moved fps by **zero**; the
+one that moved fps (step 1) also shortened the work the game thread *waits for*. The lesson is in
+`docs/submission-pipeline-design.md`, together with what remains: the staging buffer hand-over (done, D1), and then
+either the batched MEM2 write-backs (D2', ~1 ms, sound) or, if those measure neutral as well, the worker round trip
+(wake latency and core placement, section C of `docs/findings-30fps.md`) - not another self-time micro-optimization.
+
+Where the "absorption" explanation stands after tonight: it is **not** a law. The MEM2 experiment that removed 1.15 ms
+and showed nothing also inserted a global spinlock between the two threads, taken ~4,600 times a frame - the size of
+the win it removed. D2' is that experiment with the confound designed out, which is why it is worth one more
+measurement instead of being filed as neutral.
+
 
 Re-checked each figure in the plan against its file; what this changed:
 

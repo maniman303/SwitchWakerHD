@@ -1,10 +1,11 @@
-// Cache maintenance for GPU-visible guest memory (switch_cache.h): the kernel's data-cache syscalls
+﻿// Cache maintenance for GPU-visible guest memory (switch_cache.h): the kernel's data-cache syscalls
 // on Horizon, where the launcher hints them; nothing elsewhere.
 #include "switch_cache.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <vector>
 
 #include "../runtime.h"
 #ifdef __SWITCH__

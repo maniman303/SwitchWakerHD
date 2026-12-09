@@ -49,6 +49,39 @@ inline void place_thread(uint32_t core) {
     if (core % 3 == 1) set_thread_cores(1, 0x2);
     else set_thread_cores(core % 3, 0x5);
 }
+// (2026-12-09) A guest thread of emulated core 2 prefers host core 0. Host core 2 is where the render thread is pinned
+// (it runs at 0x2C against the guest threads' 0x3B), so on core 2 those threads only ran in its gaps (the
+// investigation measured a ~23% run share) while core 0 sat 33-35% busy. The emulated core is unchanged - the guest
+// still sees core 2, and its threads are still serialised by the emulated-core scheduler - only the host core moves.
+// WWHD_CORE2_HOST=2 restores the old placement.
+inline bool core2_prefers_core0() {
+#ifdef __SWITCH__
+    static const bool on = [] {
+        const char* e = getenv("WWHD_CORE2_HOST");
+        return !(e && *e == '2');
+    }();
+    return on;
+#else
+    return false;
+#endif
+}
+// the host core a thread of emulated core `emulated` runs on (also for the [thread] start line)
+inline uint32_t guest_host_core(uint32_t emulated) {
+    if (!core_layout_on()) return emulated % 3;
+    if (emulated % 3 == 1) return 1;
+    if (emulated % 3 == 2 && core2_prefers_core0()) return 0;
+    return emulated % 3;
+}
+inline void place_guest_thread(uint32_t emulated) {
+    if (!core_layout_on()) return set_thread_core(emulated);
+    const uint32_t hostCore = guest_host_core(emulated);
+    if (hostCore == 1) return set_thread_cores(1, 0x2);
+    // (2026-12-09) emulated core 2's threads are pinned to core 0 (not merely preferring it): with 0 and 2 both allowed
+    // they drifted back to core 2, where the render thread preempts them, and the point of the move is that they never
+    // do. Core 0 is 36% busy and its higher-priority threads (audio, update_ubo at 0x2B) still run first.
+    if (core2_prefers_core0() && emulated % 3 == 2) return set_thread_cores(0, 0x1);
+    set_thread_cores(hostCore, 0x5);
+}
 // libnx creates every pthread at priority 59, the only one Horizon time-slices (10 ms) on cores 0-2.
 // Host service threads (GX2 render, audio, alarms) move above the guest threads so they run as soon
 // as they have work instead of waiting for a busy guest thread's slice to end.

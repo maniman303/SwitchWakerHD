@@ -84,12 +84,11 @@ include(cmake/VkSmooth.cmake)  # (option WWHD_VK_SMOOTH; wwhd_vk_smooth below)
 
 # Cafe OS message queues (runtime/src/threads.cpp, WWHD_MSGQ_FAST): lock-free queue lookups, the wake gate in every
 # build and, in the decomp fast build, a short nap of the spinning receivers before they sleep. OFF = the code as before.
-# Default ON in the decomp fast build (phone pair 2026-11-11: logic -0.4 to -1.1 ms at the cliff), OFF otherwise.
-if(WWHD_DECOMP AND WWHD_DECOMP_FAST)
-  set(WWHD_MSGQ_FAST_DEFAULT ON)
-else()
-  set(WWHD_MSGQ_FAST_DEFAULT OFF)
-endif()
+# ON everywhere since 2026-12-09: the tail of the frame was measured to be the sead workers' wake-up (the main thread
+# spends ~3.7 ms a frame in drainWorkerQueues and in the waits for them, docs/submission-pipeline-design.md D4), and
+# this is the cheaper send/wake path for every build - the decomp fast build has measured it at -0.4 to -1.1 ms of
+# logic time since 2026-11-11. -DWWHD_MSGQ_FAST=OFF restores the old code.
+set(WWHD_MSGQ_FAST_DEFAULT ON)
 option(WWHD_MSGQ_FAST "cheaper OSSendMessage / OSReceiveMessage wake path (threads.cpp)" ${WWHD_MSGQ_FAST_DEFAULT})
 if(WWHD_MSGQ_FAST)
   set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/threads.cpp" APPEND PROPERTY COMPILE_DEFINITIONS WWHD_MSGQ_FAST=1)

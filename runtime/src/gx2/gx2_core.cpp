@@ -825,9 +825,34 @@ static std::mutex& g_q_mutex = g_q_mutex_store.value;
 static NoDestroy<std::condition_variable> g_q_cv_store, g_q_done_cv_store;
 static std::condition_variable& g_q_cv = g_q_cv_store.value;
 static std::condition_variable& g_q_done_cv = g_q_done_cv_store.value;
-static NoDestroy<std::vector<uint32>> g_q_pending_store, g_q_work_store;
-static std::vector<uint32>& g_q_pending = g_q_pending_store.value;
-static std::vector<uint32>& g_q_work = g_q_work_store.value;
+// (2026-12-09, docs/submission-pipeline-design.md D1) The queue is a list of command BUFFERS, not one flat stream:
+// a thread that stages commands hands its buffer over instead of copying every word into a shared vector (and taking
+// the queue's mutex for the copy). Each buffer has exactly one owner at a time - the staging thread, then the queue,
+// then the render thread's work list, then the free list - and no buffer is ever shared or swapped between two
+// threads. (A first attempt swapped the staging vector into the flat queue when it was empty and crashed: the
+// producer's new buffer was a recycled one with a small capacity, and stage_regs' stale header reference then wrote
+// into the freed heap on the first reallocation.)
+static NoDestroy<std::vector<std::vector<uint32>>> g_q_queue_store, g_q_free_store, g_q_work_store;
+static std::vector<std::vector<uint32>>& g_q_queue = g_q_queue_store.value;  // (published, waiting to be executed)
+static std::vector<std::vector<uint32>>& g_q_free = g_q_free_store.value;    // (executed, cleared, reusable)
+static std::vector<std::vector<uint32>>& g_q_work = g_q_work_store.value;    // (the render thread's, while it executes)
+// a recycled buffer as big as a full staging block, or a fresh one: a staging buffer never reallocates while a block
+// is being filled (stage_regs' index-into-the-buffer arithmetic relies on the block boundaries, kStageWords)
+constexpr size_t kStageReserve = 1024 + 1024;
+static std::vector<uint32> take_buffer() {
+    if (g_q_free.empty()) return std::vector<uint32>();
+    std::vector<uint32> b = std::move(g_q_free.back());
+    g_q_free.pop_back();
+    b.clear();
+    if (b.capacity() < kStageReserve) b.reserve(kStageReserve);
+    return b;
+}
+static size_t queue_words() {
+    size_t n = 0;
+    for (const std::vector<uint32>& b : g_q_queue) n += b.size();
+    return n;
+}
+
 static bool g_q_waiting = false;
 static uint64_t g_fence_issued = 0, g_fence_done = 0;
 static std::atomic<uint64_t> g_render_wait_ns{0};
@@ -875,7 +900,7 @@ static void render_thread_main() {
         {
             std::unique_lock<std::mutex> lk(g_q_mutex);
             g_q_waiting = true;
-            if (g_q_pending.empty()) {
+            if (g_q_queue.empty()) {
                 fprof::Scope fprofWait(fprof::kRenderWait);  // (frame_profile.h)
                 g_progress.idle.store(true, std::memory_order_relaxed);
                 auto waitStart = std::chrono::steady_clock::now();
@@ -885,7 +910,7 @@ static void render_thread_main() {
                 const uint64_t idle = rprof::enabled() ? rprof::now_ns() : 0;
                 // even frame delivery: a held frame is presented at its time while no commands come
                 // (a timed wait wakes up to a millisecond late: it ends 0.3 ms early, the rest yields)
-                for (int64_t due; g_q_pending.empty() && (due = render::present_due()) != 0;) {
+                for (int64_t due; g_q_queue.empty() && (due = render::present_due()) != 0;) {
                     const int64_t now = steady_ns();
                     if (now < due - 300'000) {
                         g_q_cv.wait_until(lk, std::chrono::steady_clock::time_point(std::chrono::nanoseconds(due - 300'000)));
@@ -905,7 +930,7 @@ static void render_thread_main() {
                     lk.lock();
                 }
                 // the game waits at its swap for depth-peek answers: retire their copy now (depth_peek.h)
-                while (g_q_pending.empty() && gfx::depth_peek::wanted()) {
+                while (g_q_queue.empty() && gfx::depth_peek::wanted()) {
                     lk.unlock();
                     {
                         std::lock_guard<std::recursive_mutex> ex(g_exec_mutex);
@@ -914,8 +939,8 @@ static void render_thread_main() {
                     lk.lock();
                     if (gfx::depth_peek::wanted()) g_q_cv.wait_for(lk, std::chrono::microseconds(200));
                 }
-                g_q_cv.wait(lk, [] { return !g_q_pending.empty() || gfx::depth_peek::wanted(); });
-                if (g_q_pending.empty()) { lk.unlock(); continue; }  // woken for depth-peek answers: retire them
+                g_q_cv.wait(lk, [] { return !g_q_queue.empty() || gfx::depth_peek::wanted(); });
+                if (g_q_queue.empty()) { lk.unlock(); continue; }  // woken for depth-peek answers: retire them
                 if (idle) rprof::add_idle(rprof::now_ns() - idle);
                 g_progress.idle.store(false, std::memory_order_relaxed);
                 g_render_wait_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -923,18 +948,30 @@ static void render_thread_main() {
                                            std::memory_order_relaxed);
             }
             g_q_waiting = false;
-            g_q_work.swap(g_q_pending);
+            g_q_work.swap(g_q_queue);  // (the buffers to execute; the queue is empty again)
         }
         {
             std::lock_guard<std::recursive_mutex> lk(g_exec_mutex);
             render::with_autorelease_pool([] {
-                execute(g_q_work.data(), (uint32)g_q_work.size());
+                // buffer by buffer: a command never spans two buffers (the staging thread only hands over whole
+                // commands), so executing them in order is the same stream as before
+                for (std::vector<uint32>& b : g_q_work) execute(b.data(), (uint32)b.size());
 #ifdef WWHD_NATIVE_DRAW
                 native_draw::flush_mdi();  // (the chunk's collected multi-draw batch: nothing outside the commands records it)
                 native_draw::flush_batch();  // (the chunk's collected shader-rewrite batch: nothing outside the commands records it)
                 native_draw::j3ddesc::d1::foreign();  // (J3D described draws' run: every reader outside the commands sees it)
 #endif
             });
+        }
+        {
+            // hand the buffers back for reuse (bounded: more than a frame's worth would only keep memory)
+            std::lock_guard<std::mutex> lk(g_q_mutex);
+            for (std::vector<uint32>& b : g_q_work) {
+                b.clear();
+                if (g_q_free.size() < 16) {
+                    g_q_free.push_back(std::move(b));
+                }
+            }
         }
         g_q_work.clear();
     }
@@ -988,7 +1025,11 @@ void publish_staged() {
     if (s.words.empty()) return;
     {
         std::lock_guard<std::mutex> lk(g_q_mutex);
-        g_q_pending.insert(g_q_pending.end(), s.words.begin(), s.words.end());
+        // (2026-12-09, docs/submission-pipeline-design.md D1) the block itself goes to the queue: no copy of its
+        // words, and the mutex is not held for a memcpy of the whole block any more. The thread takes a recycled
+        // buffer back (or a fresh one) for the next block.
+        g_q_queue.push_back(std::move(s.words));
+        s.words = take_buffer();
         g_publishes.fetch_add(1, std::memory_order_relaxed);
         g_staged.fetch_add(s.staged, std::memory_order_relaxed);
         g_merged.fetch_add(s.merged, std::memory_order_relaxed);
@@ -997,7 +1038,9 @@ void publish_staged() {
             g_wakes.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    s.words.clear();
+    // a block is filled up to kStageWords and published, so this buffer never grows while it is being filled (the
+    // reserve is here, outside the queue's mutex, and the buffer keeps it for as long as it lives)
+    if (s.words.capacity() < kStageReserve) s.words.reserve(kStageReserve);
     s.last = SIZE_MAX;
     s.staged = s.merged = 0;
 }
@@ -1013,20 +1056,24 @@ void staging_stats(uint64_t& publishes, uint64_t& wakes, uint64_t& staged, uint6
 }
 
 // a register write into the staging buffer: merged into the last command where it can be (round 45)
+// (2026-12-09) The header is never held as a reference across an insert/push_back: those can reallocate the buffer,
+// and writing the header through a pointer into the freed one corrupted the heap (it crashed on the console once the
+// staging buffer stopped being a per-thread vector reserved for ever - see publish_staged and the ownership queue).
 static bool stage_regs(Staging& s, uint32 first, const uint32* values, uint32 count) {
-    if (!g_coalesce || s.last == SIZE_MAX) return false;
-    uint32& hdr = s.words[s.last];
+    if (!g_coalesce || s.last == SIZE_MAX || s.last >= s.words.size()) return false;
+    const uint32 hdr = s.words[s.last];
     const uint32 lastOp = hdr & 0xFF, lastN = hdr >> 8;
-    if (lastOp == OP_SET_REGS && lastN >= 1 && s.words[s.last + 1] + (lastN - 1) == first && lastN + count < (1u << 24)) {
+    if (lastOp == OP_SET_REGS && lastN >= 1 && s.last + 1 < s.words.size() &&
+        s.words[s.last + 1] + (lastN - 1) == first && lastN + count < (1u << 24)) {
         s.words.insert(s.words.end(), values, values + count);  // the next registers: one longer write
-        hdr = OP_SET_REGS | ((lastN + count) << 8);
+        s.words[s.last] = OP_SET_REGS | ((lastN + count) << 8);
         s.merged++;
         return true;
     }
     if (count == 1 && lastOp == OP_SET_REG_PAIRS && lastN + 2 < (1u << 24)) {
         s.words.push_back(first);
         s.words.push_back(values[0]);
-        hdr = OP_SET_REG_PAIRS | ((lastN + 2) << 8);
+        s.words[s.last] = OP_SET_REG_PAIRS | ((lastN + 2) << 8);
         s.merged++;
         return true;
     }
@@ -1071,8 +1118,12 @@ static void enqueue(Op op, const uint32* payload, uint32 n) {
     }
     publish_staged();  // (a thread that stages never gets here)
     std::lock_guard<std::mutex> lk(g_q_mutex);
-    g_q_pending.push_back(op | (n << 8));
-    g_q_pending.insert(g_q_pending.end(), payload, payload + n);
+    // a command of a thread that does not stage (not the game's main thread): into the queue's last buffer, which
+    // keeps the order - or a recycled buffer when the queue is empty (the render thread has already taken the rest)
+    if (g_q_queue.empty()) g_q_queue.push_back(take_buffer());
+    std::vector<uint32>& b = g_q_queue.back();
+    b.push_back(op | (n << 8));
+    b.insert(b.end(), payload, payload + n);
     if (g_q_waiting) g_q_cv.notify_one();
 }
 
@@ -2314,7 +2365,7 @@ static void watchdog_thread() {
         {
             std::unique_lock<std::mutex> lk(g_q_mutex, std::defer_lock);
             if ((locked = lk.try_lock())) {
-                pending = g_q_pending.size();
+                pending = queue_words();
                 issued = g_fence_issued;
                 done = g_fence_done;
                 idle = g_q_waiting;

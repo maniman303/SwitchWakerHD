@@ -338,6 +338,16 @@ static void core_release(HostThread* t) {
 // Like Cafe OS (and Cemu): strict priority, and equal-priority threads round-robin every time slice
 // (games busy-wait on other threads of the same core and priority). Lower priorities never preempt.
 static constexpr auto kSlice = std::chrono::microseconds(500);
+// (2026-12-09) The deferred receiver wakes (below) are delivered on the tick thread's cadence, and the frame's tail is
+// the sead workers' wake-up (docs/submission-pipeline-design.md D4): a job batch sent to a sleeping worker starts up
+// to one cadence late. The cadence was the round-robin slice, 500 us; the deferred-wake part is nearly free when
+// nothing is queued (one atomic load), so it runs twice as often. The slice itself is unchanged (equal-priority
+// threads still round-robin every kSlice). WWHD_TICK_US overrides (0 keeps the old 500 us).
+static const auto kTickUs = [] {
+    const char* e = getenv("WWHD_TICK_US");
+    const long v = e && *e ? strtol(e, nullptr, 10) : 200;
+    return std::chrono::microseconds(v > 0 ? v : 500);
+}();
 
 static bool should_yield(CoreSched& k, HostThread* t) {  // k.m held
     HostThread* next = best_ready(k);
@@ -438,9 +448,9 @@ static void sched_tick_thread() {
     auto tick_start = std::chrono::steady_clock::now();
     uint64_t tick_cpu = tick_stats ? rprof::thread_cpu_ns() : 0, tick_wakes = 0;
     for (;;) {
-        // (this fork) the fixed 500 us cadence, not upstream's idle wait (g_tick.wait_idle): the deferred
+        // (this fork) the fixed cadence (kTickUs), not upstream's idle wait (g_tick.wait_idle): the deferred
         // wakes below are only flushed here
-        std::this_thread::sleep_for(kSlice);
+        std::this_thread::sleep_for(kTickUs);
         flush_deferred_wakes();
         ++tick_wakes;
 #ifdef WWHD_MSGQ_FAST
@@ -1031,8 +1041,8 @@ static void* thread_main(void* p) {
     // let macOS park them on efficiency cores, which showed up as the main thread holding its core
     // without getting CPU time
     host::boost_thread_priority();
-    LOG("[thread] start \"%s\" core %d prio %d affinity %X", name.c_str(), ht->core, (int)ld32(ht->guest + osthread::kBasePrio),
-        ld32(ht->guest + osthread::kAffinity));
+    LOG("[thread] start \"%s\" core %d prio %d affinity %X (host core %u)", name.c_str(), ht->core, (int)ld32(ht->guest + osthread::kBasePrio),
+        ld32(ht->guest + osthread::kAffinity), (unsigned)host::guest_host_core(ht->core));
     uint32_t rv = 0;
     // A thread resumed while another owner holds an authenticated freeze must
     // not execute its first guest instruction before passing the same gate.
