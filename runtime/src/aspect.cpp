@@ -667,6 +667,10 @@ static void calculate_aspect_pane(Cpu* c) {
     if (scaled) { stf32(pane + kPaneScale, sx); stf32(pane + kPaneScale + 4, sy); }
 }
 
+// (2026-12-09) Declared hook ABI (tools/recomp/hookabi.py): the hook reads r3 (the pane), writes r5 (the
+// dirty-matrix flag calculate_aspect_pane sets) and reaches the original, whose summary joins both sets. The
+// scan validates it: hook_028766CC and the Cpu-taking functions it calls mention no other guest register.
+// hook-abi: 028766CC reads=r3 writes=r5 calls=orig
 extern "C" void hook_028766CC(Cpu* c) {
     // HUD fades (mods/hud_fade.h): the hearts, rupees and magic bar fade by their own alpha (+0x45), which
     // the calculation passes on to the children that inherit alpha; set only for the call

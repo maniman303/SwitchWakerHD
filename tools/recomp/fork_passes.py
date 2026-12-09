@@ -18,6 +18,7 @@ CALL_TOKEN = re.compile(r"(?<!MUSTTAIL return )\b(?:f_[0-9A-F]{8}(?:_orig)?|imp_
 
 import calleeregs
 import crlive
+import hookabi
 import leaflocal
 import ppc2c
 import singleflow
@@ -466,12 +467,33 @@ class ForkPasses:
 
     def plain_callees(self):
         """The call names ("f_XXXXXXXX") of ordinary game functions: not hooked by the runtime, not a save/restore
-        helper (ELIDE_SAVED)."""
+        helper (ELIDE_SAVED). (2026-12-09) A hooked function whose declared ABI (hookabi.py) writes no callee-saved
+        register counts as plain too: its callers may elide those stores before it, exactly as for the game's own
+        function it wraps (which the saved_clobbers exclusion still covers through its _orig name)."""
         if not hasattr(self, "_plain"):
             hooked = {"f_%08X" % self.sym(a) for a in self.hooks}
-            self._plain = frozenset("f_%08X" % self.sym(a) for a in self.entries) - hooked - {
-                "f_%08X" % self.sym(a) for a in self.saved_clobbers}
+            clobbers = {"f_%08X" % self.sym(a) for a in self.saved_clobbers}
+            base = frozenset("f_%08X" % self.sym(a) for a in self.entries) - hooked - clobbers
+            declared = self.hook_declarations()
+            saved = sum(1 << n for n in range(14, 32)) | sum(1 << (32 + n) for n in range(14, 32))
+            self._plain = base | {name for name, d in declared.items()
+                                  if not d.writes & saved and (name + "_orig") not in clobbers}
         return self._plain
+
+    def hook_declarations(self):
+        """{hook name -> hookabi.Decl}: the declared register ABIs the runtime sources carry (validated there)."""
+        if not hasattr(self, "_hook_decls"):
+            root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "runtime", "src")
+            texts = []
+            for dp, dirs, fns in os.walk(root):
+                if not getattr(self, "decomp_hooks_file", None) and "hostrt" in dirs:
+                    dirs.remove("hostrt")
+                for fn in fns:
+                    if fn.endswith((".cpp", ".h", ".inc", ".c")):
+                        with open(os.path.join(dp, fn), errors="replace") as f:
+                            texts.append(f.read())
+            self._hook_decls = hookabi.parse(texts, lambda m: sys.stderr.write("hook-abi: %s\n" % m))
+        return self._hook_decls
 
     def fork_summaries(self):
         """run(), after fork_prepare and before any function is emitted: what every game function reads and writes
@@ -488,7 +510,9 @@ class ForkPasses:
         # minimap hooks), so no caller got the volatile write-back elision at all.
         modded = {"f_%08X" % self.sym(a) for a in self.sorted_entries if self.fork_mod_check(a)}
         abi = self.runtime_abi_hooks() & hooked
-        self.callee_summ_build = calleeregs.Summaries(unknown=(hooked - abi) | modded, abi_hooked=abi)
+        declared = self.hook_declarations()
+        self.callee_summ_build = calleeregs.Summaries(unknown=(hooked - abi) | modded, abi_hooked=abi,
+                                                      declared=declared)
         self.summary_pass = True
         for start in self.sorted_entries:
             self.emit_function(start)

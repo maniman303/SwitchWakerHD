@@ -134,9 +134,7 @@ Expected values are main-thread milliseconds; ranges are honest (evidence-backed
 - The main thread turning out to be vsync-waiting rather than compute-bound on the next console
   session (the earlier frame-time capture had a large vsync wait; the latest profile has ~3% waits).
 
-## Implementation log (2026-12-09, console)
-
-- **Step 1 (callee summaries with mods) - in, measured.** The shipping build elided nothing
+## Implementation log (2026-12-09, console)- **Step 1 (callee summaries with mods) - in, measured.** The shipping build elided nothing
   (`PPC_RELOAD_SKIPPED` 0) because two minimap functions switched the summaries off for all 39,713
   functions. With them seeded as unknown: 39,713 summaries, 33% of dirty volatile stores and 31,401
   read-backs elided. On the scene: **28.7 fps (status monitor 29) against 27.4-28.5 before, render thread
@@ -163,6 +161,20 @@ Expected values are main-thread milliseconds; ranges are honest (evidence-backed
 - **The DrawDone deferral (`WWHD_DRAWOFF=1`, the port's own careful path) - tried, no win in this scene.**
   `svcWaitProcessWideKeyAtomic` stayed at 1.87%, i.e. the waits were not the kind it defers here (the
   linear-buffer/readback conditions), and its bookkeeping added a little. Reverted.
+- **Step 7 (declared hook ABI) - mechanism implemented, validated, and its first user measured.**
+  `tools/recomp/hookabi.py`: a hook declares `// hook-abi: <addr> reads=... writes=... calls=orig|lr=no`
+  in its source; the module scans `hook_<addr>` and every Cpu-taking function it calls (three levels,
+  pointer calls mark the hook dynamic, which requires `calls=orig`) and **rejects** a declaration that
+  covers less than the source mentions, so a declaration can only be too wide. `calleeregs.Summaries`
+  takes it (`declared=`), `fork_passes.plain_callees` lets a declared hook whose writes miss the
+  callee-saved range act as a plain callee (its callers elide those stores), and the tests are
+  `build/test_hookabi.py`. First declaration: `hook_028766CC` (the aspect hook) - `reads=r3 writes=r5
+  calls=orig` - accepted by the scan, and its call site now emits `PPC_WB_SAVED(...)` for r30/r31.
+  **Finding: the payoff is small where it matters** - `LayoutPane::updateMatrix` is reached through a
+  *virtual* call, and an indirect call's callee is unknown by nature, so the declaration only removes
+  the two stores at its single direct call site. The mechanism is what the *direct-call* hooks need
+  (the survey's `dComIfGp_get`/`kanto_getEnvlight`/`atan2s` experiment), and those are the ones that
+  regressed when hooked without it.
 
 Result: **28.8-29.0 fps in the scene, from 27.4-28.5 at the start** (+1-1.5 ms on the limiter). 30 fps
 needs ~1.2 ms more; the remaining measured items are the MEM2 write-backs (1.1 ms, inherent to the

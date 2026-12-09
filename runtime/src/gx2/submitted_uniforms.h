@@ -64,28 +64,33 @@ public:
   void publish(uint32_t start, uint32_t size, std::vector<Range> blocks, std::vector<uint32_t> calls) {
     std::sort(calls.begin(), calls.end());
     calls.erase(std::unique(calls.begin(), calls.end()), calls.end());
-    std::lock_guard<std::mutex> lk(mutex_);
-    // (2026-12-09) one count and one reserve before the merge: appending a called list's ranges one list at a
-    // time could reallocate the whole vector (a memmove of every range)
+    // (2026-12-09) the merge, the sort and the dedupe ran inside the index's mutex, which the render thread's
+    // submitted-uniform lookups take too: the critical section is now two short lock takes (snapshot the called
+    // lists' ranges, then store the entry), and the work happens outside it.
+    std::vector<std::vector<Range>> called;
+    called.reserve(calls.size());
     {
-      size_t total = blocks.size();
+      std::lock_guard<std::mutex> lk(mutex_);
       for (uint32_t call : calls) {
         if (call == start) continue;
         auto it = lists_.find(call);
-        if (it != lists_.end()) total += it->second.blocks.size();
+        if (it != lists_.end()) called.push_back(it->second.blocks);
       }
+    }
+    {
+      size_t total = blocks.size();
+      for (const auto& v : called) total += v.size();
       blocks.reserve(total);
     }
-    for (uint32_t call : calls) {
-      if (call == start) continue;
-      auto it = lists_.find(call);
-      if (it != lists_.end()) blocks.insert(blocks.end(), it->second.blocks.begin(), it->second.blocks.end());
-    }
+    for (const auto& v : called) blocks.insert(blocks.end(), v.begin(), v.end());
     dedupe(blocks);
-    auto& e = lists_[start];
-    e.size = size;
-    e.serial = ++serial_;
-    e.blocks = std::move(blocks);
+    {
+      std::lock_guard<std::mutex> lk(mutex_);
+      auto& e = lists_[start];
+      e.size = size;
+      e.serial = ++serial_;
+      e.blocks = std::move(blocks);
+    }
   }
   // The blocks of the list starting at `start`; false if none was published there or a call goes
   // past its recorded end (then the call reads guest memory as before). serialOut: the entry's publish serial,

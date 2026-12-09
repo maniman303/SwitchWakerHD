@@ -236,12 +236,16 @@ class Summaries:
     changes gives the least fixed point (recursion included). A name that was not added (an import, a name in
     `unknown`: the hooked functions) is unknown, all volatile registers."""
 
-    def __init__(self, unknown=(), abi_hooked=()):
+    def __init__(self, unknown=(), abi_hooked=(), declared=None):
         self.nodes = {}
         self.unknown = set(unknown)
         # hooked functions whose hook (runtime C++) reads only argument registers before it calls the original
         # (fork_passes.runtime_abi_hooks checks that): they read those and what the original reads, and write anything
         self.abi_hooked = set(abi_hooked)
+        # (2026-12-09) hooked functions whose hook declares its register ABI (hookabi.py: reads/writes/calls-orig,
+        # validated against the hook's source): reads = the declaration plus what the original reads when it calls
+        # it, writes = the declaration plus the original's writes. Takes precedence over abi_hooked and unknown.
+        self.declared = dict(declared or {})
         self.li, self.md = {}, {}
         self.rounds = 0
 
@@ -249,6 +253,16 @@ class Summaries:
         self.nodes[name] = build_nodes(stmts, addrs, next_name)
 
     def lookup(self, name):
+        if name in self.declared:
+            d = self.declared[name]
+            reads, writes = d.reads, d.writes
+            if d.calls_orig:
+                orig = name + "_orig"
+                if orig not in self.li:  # (not summarised yet: unknown until it is, the fixpoint iterates)
+                    return None
+                reads |= self.li[orig]
+                writes |= self.md[orig]
+            return reads & VMASK, writes & VMASK
         if name in self.abi_hooked:
             orig = name + "_orig"
             if orig in self.li:
@@ -263,7 +277,10 @@ class Summaries:
         for name, nodes in self.nodes.items():
             for nd in nodes:
                 for c in nd.calls + ([nd.tail] if nd.tail else []):
-                    callers.setdefault(c + "_orig" if c in self.abi_hooked else c, set()).add(name)
+                    key = c + "_orig" if (c in self.abi_hooked or (c in self.declared and self.declared[c].calls_orig)) else c
+                    callers.setdefault(key, set()).add(name)
+                    if c in self.declared and c != key:
+                        callers.setdefault(c, set()).add(name)  # (a declared hook whose _orig is not summarised)
             self.li[name] = self.md[name] = 0
         work = list(self.nodes)
         queued = set(work)
