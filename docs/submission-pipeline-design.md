@@ -223,6 +223,85 @@ optimisations could not help because the render thread is not the tail either (7
 
 
 
+### D5 - core 1 in the Outset view: what it does, and the last ~1.7 ms (2026-12-09)
+
+Profile of the current scene after the placement/wake changes (`build/prof_now.samples`, 12 s, 4,676 game-thread
+samples, sea at Outset, 30.0 fps at ~3,700 draws - the present's 30 Hz grid, with core 1 at 93%):
+
+**78.3% is the game's own code, spread flat.** There is no hotspot left: the top entry is `GroundCrossGrpRp` at 2.40%,
+then `kankyo_color_ratio_set` 1.54%, `LayoutPane::updateMatrix` 1.43%, `setLightTevColorType` 1.26%,
+`ShapePacket::submitShape` 1.20%, `dBgW::WallCorrectGrpRp` 1.18%, the J3D model set (`ModelBinding_build`,
+`updateLighting`, `calcJoints`, `updateWorldCompensated`) 3.4% together, and a long tail of ~1% functions (the sea's
+`daSea_packet_c::execute`/`wave_move`/`drawWave`/`drawVrkumo`, the grass, the HUD). That flatness is the real answer to
+"why is core 1 pegged": it is the game's per-frame logic at emulated speed, not one function to fix.
+
+**21.7% is the port and the runtime**, and that is where removable time exists:
+
+| item | self | ms/frame |
+|---|---:|---:|
+| `svcStoreProcessDataCache` (one syscall per flush, ~2,700 a frame) | 3.04% | 1.00 |
+| `memmove` (`Snapshot::build`'s block bytes) | 2.61% | 0.85 |
+| `svcWaitProcessWideKeyAtomic` | 1.88% | 0.61 |
+| `gx2::emit` (staging a command) | 1.45% | 0.47 |
+| `introsort` + `dedupe` (submitted-uniform ranges) | 1.19% | 0.39 |
+| `svcArbitrateLock`, `svcSignal`, `lock_try_acquire`, `read_tp`, `dispatch::lookup` | ~1.6% | 0.52 |
+
+**The frame model.** Two views - this one (3,700 draws, 33.3 ms, the vsync grid) and the heavy one (6,900 draws,
+35.0 ms) - give **~31 ms fixed + ~0.53 us per draw**. The heavy view's 3,200 extra draws cost ~1.7 ms, i.e. the gap to
+30 fps there is ~1.7 ms, and the port's own share on core 1 is 3.9 ms: more than twice the gap. The way to 30 fps is
+therefore to take port work off core 1, not to chase the game's code.
+
+**Where the waits are (corrected by the caller data).** `svcWaitProcessWideKeyAtomic` is **1.86% `render_sync`**
+(`condvarWaitTimeout < __syscall_cond_wait < gx2::render_sync`) - the game thread waiting for the render thread to
+execute what it has queued (the DrawDone/swap sync) - and only 0.02% a guest mutex. All the lock glue together
+(`svcArbitrateLock` + `svcSignal` + `lock_try_acquire`) is 1.17% (0.38 ms), of which `lock_spinning` from the message
+queues is 0.21%. So **the plan's third item ("the lock glue, ~1 ms") was wrong** and is dropped: there is no contended
+port mutex to fix; that wait is the render thread's tail, and the render thread has ~7 ms idle per frame - a latency
+chain, not a lock.
+
+**The two items worth doing, in this order:**
+
+1. **The ranges: merge the called lists' runs instead of sorting the concatenation (0.3-0.4 ms).**
+   `DisplayListIndex::publish` concatenates the list's own ranges with every called list's published ranges and then
+   `dedupe()`s the lot. Each source is already in order (`dedupe` leaves every published list ordered), so the
+   concatenation is a *k-way merge*: `std::inplace_merge` over the appended runs is linear-ish where `std::sort` is
+   `n log n`. Verified in the code: the in-order fast path added on 2026-12-08 covers only the common case, and the
+   lists that call lists are exactly the 0.81% of `introsort` still in the profile. One behaviour fix on the way:
+   `dedupe`'s comment promises "one entry per address (the largest size)", but its in-order path returned early
+   *without* removing same-address duplicates, so a list binding the same block itself and through a called list copied
+   that block twice into the snapshot. The unified path ends in one linear pass that keeps the largest entry per
+   address.
+2. **The flush syscalls, batched onto the render thread (1.0 ms).** This is D2' above, which was measured neutral
+   earlier tonight *while the sead workers were the frame's tail* (their wait was 3.7 ms then). The placement change
+   moved them to their own core and that wait is now ~1.5 ms, with core 1 the limiter again - so the same 1.0 ms is on
+   the critical path now. The code is written and reviewed (no lock, every range still cleaned, a 16,384-ticket ring
+   with a synchronous fallback), so it is a re-application with its own measurement.
+
+Verification for both: a 12 s profile in the same view - item 1 shows as `introsort` leaving the game thread's top
+list and item 2 as `svcStoreProcessDataCache` going to 0.00% - plus the fps/draw pair, whose noise tonight has been
+±0.2 fps (the draw count drifts between restarts, so the per-draw figure is the comparable one).
+
+**Measured outcome (2026-12-09, evening).** Item 1 is in and pays: `introsort` left the profile and the frame went
+**4.91 -> 4.84 us/draw** (-1.4%, ~0.5 ms). Item 2 was re-applied, measured and **reverted again**: the batching worked
+(2,700 flushes -> 328 kernel calls, `svcStoreProcessDataCache` 3.34% -> 0.00%) and the frame did not improve - the
+1.2 ms came straight back as the worker-drain spin (+1.7%) and `render_sync` waits (+2.2%). Its work is simply not on
+the critical path in either direction.
+
+**Who owns core 1 (the `[sched]` report, `WWHD_SCHED_STATS=2`, in the scene):**
+
+    [OliveOperationMgrThread c1 p19 run 0% cpu 0% wait 84%]
+    [WorkerMgr/Worker2() c2 p16 run 23% cpu 22% wait 0%]
+    [update_ubo c0 p18 run 12% cpu 13% wait 1%]
+    [main c1 p16 run 98% cpu 98% wait 0%]
+
+**The main thread runs 98% of core 1 and gets 98% of its CPU** - no background core-1 guest thread is stealing it
+(`OliveOperationMgrThread` sits on core 1 but waits 84%; `LayoutResMgr`, the Prepare Thread and `DVDThread A` are below
+the report's 2% cut). So core 1 *is* the main thread, and the composition in the table above stands: 79% the game's own
+flat code, ~10% the port, ~9.5% waits. The heavy view needs ~2 ms; the port's removable items have now all been
+measured and absorbed, so the remaining levers are the **recompiled code's codegen** (the 25% `Cpu` register-file
+traffic and 8.6% host spills in the instruction mix are the one large reducible bucket) and, smaller and contained, the
+survey's A.4 (CR bits and XER.CA in host locals, 0.5-1.5%) and A.6 (`PPC_ENTER` in inline leaf copies, 0.2-0.5%).
+
 ### Recommendation
 
 1. **D1** - done: it was pure port overhead with no semantic question. Measured ~1% (4.92 vs 4.99-5.01 us/draw).
@@ -232,6 +311,9 @@ optimisations could not help because the render thread is not the tail either (7
    `svcStoreProcessDataCache` 3.27% -> 0%), fps neutral - because the frame is bound by the sead worker round trip, not
    by the main thread's work. That is **D4** below, and it is the target now: ~3.7 ms of the frame is spent waiting for
    the workers' jobs, and 30 fps needs 1.3 ms.
+4. **D5** is the current plan: with the workers on their own core, core 1 is the limiter again and its port share is
+   3.9 ms against a ~1.7 ms gap - merge the ranges instead of sorting them (0.3-0.4 ms), then re-apply D2''s batched
+   flushes (1.0 ms) now that the worker wait no longer absorbs them.
 4. Leave the display-list recording, the register writes and the draw decoding where they are: they are guest work
    or already on the render thread.
 

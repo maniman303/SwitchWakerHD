@@ -36,6 +36,11 @@ struct Range {
   uint32_t addr, size;
 };
 
+// ascending address; within one address the largest first (dedupe keeps that entry)
+inline bool range_less(const Range& a, const Range& b) {
+  return a.addr != b.addr ? a.addr < b.addr : a.size > b.size;
+}
+
 // sorts by address and keeps one entry per address (the largest size)
 inline void dedupe(std::vector<Range>& r) {
   // (2026-12-08) a display list's ranges come from its published entry, which publish() already deduped in this
@@ -48,11 +53,16 @@ inline void dedupe(std::vector<Range>& r) {
       break;
     }
   }
-  if (inOrder) return;
-  std::sort(r.begin(), r.end(), [](const Range& a, const Range& b) {
-    return a.addr != b.addr ? a.addr < b.addr : a.size > b.size;
-  });
-  r.erase(std::unique(r.begin(), r.end(), [](const Range& a, const Range& b) { return a.addr == b.addr; }), r.end());
+  if (!inOrder) std::sort(r.begin(), r.end(), range_less);
+  // (2026-12-09) one entry per address in a single linear pass, in both cases: the comparator puts the largest of an
+  // address group first, so the group keeps it. (The in-order path used to return early without this, so a list that
+  // bound the same block itself and through a called list kept it twice and the snapshot copied it twice.)
+  size_t w = 0;
+  for (size_t i = 0; i < r.size(); ++i) {
+    if (w && r[w - 1].addr == r[i].addr) continue;
+    r[w++] = r[i];
+  }
+  r.resize(w);
 }
 
 // What each recorded display list binds (any thread; one mutex, a few dozen publications per frame).
@@ -82,8 +92,24 @@ public:
       for (const auto& v : called) total += v.size();
       blocks.reserve(total);
     }
-    for (const auto& v : called) blocks.insert(blocks.end(), v.begin(), v.end());
-    dedupe(blocks);
+    if (!called.empty()) {
+      // (2026-12-09) the list's own ranges come in recording order: put them in order first (dedupe's linear check),
+      // then merge the called lists' runs into them. Each of those is already ordered - dedupe leaves every published
+      // list ordered - so the union is a merge of sorted runs, where sorting the concatenation was 0.81% of the game
+      // thread's samples a frame (all of it in lists that call lists).
+      dedupe(blocks);
+      std::vector<size_t> ends;  // the end of each appended run (its start is the previous end)
+      ends.reserve(called.size() + 1);
+      ends.push_back(blocks.size());
+      for (const auto& v : called) {
+        if (v.empty()) continue;
+        blocks.insert(blocks.end(), v.begin(), v.end());
+        ends.push_back(blocks.size());
+      }
+      for (size_t i = 1; i < ends.size(); ++i)
+        std::inplace_merge(blocks.begin(), blocks.begin() + ends[i - 1], blocks.begin() + ends[i], range_less);
+    }
+    dedupe(blocks);  // (in order now: the linear pass keeps the largest entry per address)
     {
       std::lock_guard<std::mutex> lk(mutex_);
       auto& e = lists_[start];
