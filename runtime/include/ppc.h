@@ -403,6 +403,14 @@ static inline uint8_t ppc_cr_read(Cpu* c, int bit, uint32_t addr) {
 #else
 #define PPC_CR_DEAD(c, i) ((void)0)
 #endif
+/* (2026-12-09) the compare -> branch fusion's validator (crlive.fuse_branches, a build with
+ * WWHD_RECOMP_CR_FUSE=1 and WWHD_RECOMP_CR_VERIFY=1): the fused branch condition must equal the CR bit the
+ * branch used to read. The store is kept in those builds, so a disagreement is a fusion bug, not a game bug. */
+void ppc_cr_fusion_mismatch(Cpu* c, uint32_t addr, int fused, int stored);
+static inline __attribute__((always_inline)) int ppc_cr_agree(int fused, uint8_t stored, Cpu* c, uint32_t addr) {
+    if (__builtin_expect(fused != stored, 0)) ppc_cr_fusion_mismatch(c, addr, fused, stored);
+    return fused;
+}
 static inline __attribute__((always_inline)) void cr_set_s_m(Cpu* c, int f, int32_t a, int32_t b, int m) {
     if (m & 1) c->cr[4 * f + 0] = a < b; else PPC_CR_DEAD(c, 4 * f + 0);
     if (m & 2) c->cr[4 * f + 1] = a > b; else PPC_CR_DEAD(c, 4 * f + 1);
@@ -547,11 +555,11 @@ static inline __attribute__((always_inline)) void crl0_rc_m(uint8_t* lt, uint8_t
 #define crl0_rc(lt, gt, eq, so, c, v) crl0_rc_m(lt, gt, eq, so, c, v, 15)
 
 static inline uint64_t ppc_fctiwz(double d) {
-    int32_t r;
-    if (isnan(d)) r = (int32_t)0x80000000;
-    else if (d >= 2147483647.0) r = 0x7FFFFFFF;
-    else if (d <= -2147483648.0) r = (int32_t)0x80000000;
-    else r = (int32_t)d;
+    // (2026-12-09) no branch chain: the clamp and cast are the whole job. In range the cast is the identity;
+    // +inf and overflow clamp to INT_MAX, -inf and underflow to INT_MIN, as PowerPC's fctiwz; a NaN becomes
+    // -2^31 (fmax returns the non-NaN argument per C99) and so the same 0x80000000 the chain returned.
+    const double c = __builtin_fmin(__builtin_fmax(d, -2147483648.0), 2147483647.0);
+    const int32_t r = (int32_t)c;
     return 0xFFF8000000000000ull | (uint32_t)r;
 }
 static inline uint64_t ppc_fctiw(Cpu* c, double d) {

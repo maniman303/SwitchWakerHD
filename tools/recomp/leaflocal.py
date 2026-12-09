@@ -340,6 +340,9 @@ def transform_nonleaf(stmts, start, addrs, clobbers=frozenset(), plain=None, sum
             elif is_plain(m):
                 pieces.append("{ %s %s %s %s }" % (wb(d - elide), wb_saved(d & elide), call, after.strip()))
             else:
+                # (2026-12-09) tried and reverted: eliding the callee-saved stores here is unsound. An indirect
+                # call can reach any function, including the 223 save/restore helpers in saved_clobbers that
+                # change callee-saved registers on purpose (is_plain excludes those only for direct calls).
                 pieces.append("{ %s %s %s }" % (wb(d), call, after.strip()))
             pos = m.end()
             d = after_call(d, m, i)

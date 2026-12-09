@@ -134,6 +134,26 @@ Expected values are main-thread milliseconds; ranges are honest (evidence-backed
 - The main thread turning out to be vsync-waiting rather than compute-bound on the next console
   session (the earlier frame-time capture had a large vsync wait; the latest profile has ~3% waits).
 
+## Implementation log (2026-12-09, console)
+
+- **Step 1 (callee summaries with mods) - in, measured.** The shipping build elided nothing
+  (`PPC_RELOAD_SKIPPED` 0) because two minimap functions switched the summaries off for all 39,713
+  functions. With them seeded as unknown: 39,713 summaries, 33% of dirty volatile stores and 31,401
+  read-backs elided. On the scene: **28.7 fps (status monitor 29) against 27.4-28.5 before, render thread
+  724 ms/s against 743-767, frame ~34.8 ms against 36.** The profile shows why it gained more than the
+  register traffic: `drainWorkerQueues` (7.57%, the main thread's top item) **left the top 14** - the
+  sead workers execute game code too, so the elision shortened the work the main thread waits for.
+- **Step 5a (fctiwz clamp+cast) - in.** Verified identical to the old branch chain on 23 edge cases
+  (NaN, ±inf, ±0, denormals, overflow).
+- **Step 2 (compare -> branch fusion) - implemented, validated, enabled.** 38,471 fused branches.
+  The first build that had it crashed after the shader cache loaded (bundled with step 5b); the fusion
+  itself was then validated with a dedicated build that keeps the compare store and asserts
+  `fused condition == CR bit` at every fused branch (`docs/findings-30fps.md`, section E): the title
+  screen and ~2 minutes of the scene ran with zero mismatches.
+- **Step 5b (callee-saved elision at indirect calls) - reverted as unsound.** An indirect call can reach
+  any of the 223 save/restore helpers that deliberately change callee-saved registers (only direct calls
+  are excluded from `is_plain`), so the stores are required.
+
 ## Review 1 - the evidence audit (every number against its source)
 
 Re-checked each figure in the plan against its file; what this changed:

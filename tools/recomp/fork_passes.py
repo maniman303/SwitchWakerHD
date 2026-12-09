@@ -28,6 +28,13 @@ from ppc2c import translate, Unhandled
 # generates a checking build that poisons the dropped bits and aborts if one is ever read
 CRLIVE = ppc2c.pass_on("WWHD_RECOMP_CRLIVE")
 CR_CHECK = os.environ.get("WWHD_RECOMP_CR_CHECK", "0") == "1"
+# (2026-12-09) compare -> branch fusion (crlive.fuse_branches): only with WWHD_RECOMP_CR_FUSE=1. It is off by
+# default: the first build with it crashed after the shader cache loaded, and it changes control flow, so it is
+# validated with CR_CHECK=1 (which poisons every bit it decides is dead) before it is turned on for a measurement.
+CR_FUSE = os.environ.get("WWHD_RECOMP_CR_FUSE", "0") == "1"
+# (2026-12-09) the fusion validator: keep the compare store and abort where the fused condition and the
+# CR bit disagree (a validation build, not for players)
+CR_VERIFY = os.environ.get("WWHD_RECOMP_CR_VERIFY", "0") == "1"
 # leaf functions keep guest registers in locals (leaflocal.py): on unless WWHD_RECOMP_LEAF=0
 LEAF = ppc2c.pass_on("WWHD_RECOMP_LEAF")
 # hot functions first (hot_functions.txt, from profiles) in their own files, in that order: on unless
@@ -380,6 +387,11 @@ class ForkPasses:
         live_after, fields = crlive.analyze(body, self.cur_start, self.cur_end, self.p.jump_tables, branch_target,
                                             self.sites)
         body = [(a, w, crlive.rewrite(s, fields[i], live_after[i], CR_CHECK, a)) for i, (a, w, s) in enumerate(body)]
+        # (2026-12-09) compare -> branch fusion (crlive.fuse_branches), WWHD_RECOMP_CR_FUSE=1: written and unit
+        # tested (build/test_fuse.py), but it crashed the first build that had it, so it is validated with a
+        # CR_CHECK build before being used for a measurement.
+        if CR_FUSE:
+            body = crlive.fuse_branches(body, live_after, fields, verify=CR_VERIFY)
         self.cr_stats[0] += sum(1 for f in fields if f is not None)
         self.cr_stats[1] += sum(1 for i, f in enumerate(fields) if f is not None and (live_after[i] >> (4 * f)) & 0xF == 0)
         return body
@@ -468,14 +480,15 @@ class ForkPasses:
         self.summary_pass = False
         if not (CALLEE_REGS and NONLEAF and ELIDE_SAVED) or not hasattr(self, "saved_clobbers"):
             return
-        if any(self.fork_mod_check(a) for a in self.sorted_entries):
-            sys.stderr.write("callee register summaries: off (guest mods may replace any function)\n")
-            return
         t0 = time.time()
         saved = (list(self.cr_stats), getattr(self, "helper_inlined", 0), self.unhandled.copy(), set(self.used_imports))
         hooked = {"f_%08X" % self.sym(a) for a in self.hooks}
+        # (2026-12-09) a function a guest mod may replace is unknown to the summaries - but only that one. Before,
+        # any mod function switched the summaries off for the whole program (39,713 functions for the two HD
+        # minimap hooks), so no caller got the volatile write-back elision at all.
+        modded = {"f_%08X" % self.sym(a) for a in self.sorted_entries if self.fork_mod_check(a)}
         abi = self.runtime_abi_hooks() & hooked
-        self.callee_summ_build = calleeregs.Summaries(unknown=hooked - abi, abi_hooked=abi)
+        self.callee_summ_build = calleeregs.Summaries(unknown=(hooked - abi) | modded, abi_hooked=abi)
         self.summary_pass = True
         for start in self.sorted_entries:
             self.emit_function(start)

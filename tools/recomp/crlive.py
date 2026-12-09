@@ -150,6 +150,68 @@ def analyze(insns, cur_start, cur_end, jump_tables, branch_target, sites):
     return live_out, fields
 
 
+def fuse_branches(insns, live_after, fields, check=False, verify=False):
+    """(2026-12-09) Compare -> branch fusion: a compare whose field is read only by the very next
+    conditional branch (and is dead after it) is not stored at all - the branch tests the comparison
+    itself. Runs after rewrite(), so the writer is the plain form (cr_set_s(c, F, A, B);) or its masked
+    one (cr_set_s_m(c, F, A, B, m);); the store is dropped only when the mask holds nothing but the
+    branch's bit, so no other reader loses a value. FP compares use the same comparisons cr_set_f does.
+
+    A branch that uses CTR is left alone (cond_expr rebuilds its condition). With check
+    (WWHD_RECOMP_CR_CHECK) nothing is fused: the branch would read a poisoned bit, which is exactly what
+    validates the deadness decision at run time.
+
+    With verify (WWHD_RECOMP_CR_VERIFY, used together with CR_FUSE for a validation build) the compare's
+    store is KEPT and the branch condition is wrapped in ppc_cr_agree(fused, c->cr[bit], ...): a fusion that
+    disagreed with the hardware comparison aborts and logs the address, so a whole scene proves or refutes
+    the mask/field/bit mapping the fusion uses."""
+    _WRITER = re.compile(r"^\s*(cr_set_s|cr_set_u|cr_set_f)(_m)?\(c, ([^;]*)\);\s*$")
+    _BRANCH_BIT = re.compile(r"c->cr\[(\d+)\]")
+    out = []
+    i = 0
+    n = len(insns)
+    while i < n:
+        a, w, s = insns[i]
+        if i + 1 < n and not check:
+            m = _WRITER.match(s)
+            na, nw, ns = insns[i + 1]
+            if m and (nw >> 26) == 16 and not (nw & 1):  # a plain bc (no link)
+                args = m.group(3).split(", ")
+                if len(args) in (3, 4):
+                    field = int(args[0])
+                    lo, hi = args[1], args[2]
+                    mask = int(args[3]) if len(args) == 4 else 0xF
+                    bo, bi = (nw >> 21) & 31, (nw >> 16) & 31
+                    bit_field, bit = bi >> 2, bi & 3
+                    bit_on = 1 << bit  # (the C mask is field-relative: 1 lt, 2 gt, 4 eq, 8 so)
+                    if bit_field == field and (live_after[i + 1] & (1 << bi)) == 0 and (mask & ~bit_on) == 0 \
+                            and (bo & 0x04) and _BRANCH_BIT.search(ns):
+                        if m.group(1) == "cr_set_f":
+                            expr = ["(%s < %s)" % (lo, hi), "(%s > %s)" % (lo, hi), "(%s == %s)" % (lo, hi),
+                                    "__builtin_isunordered(%s, %s)" % (lo, hi)][bit]
+                        else:
+                            expr = ["(%s < %s)" % (lo, hi), "(%s > %s)" % (lo, hi), "(%s == %s)" % (lo, hi),
+                                    "c->xer_so"][bit]
+                        if verify:
+                            cond = "ppc_cr_agree(%s, c->cr[%d], c, 0x%08Xu)" % (expr, bi, na)
+                            new_branch = ns.replace("c->cr[%d]" % bi, cond)
+                            if new_branch != ns:
+                                out.append((a, w, s))  # (the store stays: what the check compares against)
+                                out.append((na, nw, new_branch))
+                                i += 2
+                                continue
+                        else:
+                            new_branch = ns.replace("c->cr[%d]" % bi, expr)
+                            if new_branch != ns:
+                                out.append((a, w, ";"))  # the compare stores nothing
+                                out.append((na, nw, new_branch))
+                                i += 2
+                                continue
+        out.append((a, w, s))
+        i += 1
+    return out
+
+
 def rewrite(s, field, live_after, check=False, addr=0):
     """The instruction's C with its CR writer reduced to the live bits."""
     if field is not None:

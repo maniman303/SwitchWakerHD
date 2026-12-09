@@ -532,6 +532,13 @@ extern "C" void ppc_cr_poisoned(Cpu* c, int bit, uint32_t addr) {
     fatal("CR liveness: bit %d read at %08X without a live store (lr=%08X)", bit, addr, c->lr);
 }
 
+// (2026-12-09) the compare -> branch fusion's checking build (WWHD_RECOMP_CR_FUSE=1 with CR_VERIFY=1): the fused
+// branch condition must equal the CR bit the branch used to read. The compare's store is kept in that build, so a
+// disagreement is the fusion's fault and names the instruction.
+extern "C" void ppc_cr_fusion_mismatch(Cpu* c, uint32_t addr, int fused, int stored) {
+    fatal("CR fusion: at %08X the fused condition is %d but the CR bit is %d (lr=%08X)", addr, fused, stored, c->lr);
+}
+
 uint32_t guest_call(Cpu* c, uint32_t fn, std::initializer_list<uint32_t> args) {
     GuestBaseScope base;
     uint32_t save_lr = c->lr, save_ctr = c->ctr, save_sp = c->r[1];
