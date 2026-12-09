@@ -163,7 +163,14 @@ double ppc_frsqrte(double);
 }
 
 // Cpu::mod_skip uses former padding: save states (which store sizeof(Cpu) bytes) stay compatible
+// (this fork: the decomp layout extends Cpu with native_depth/decomp_running (ppc.h), which pushes
+// the FPR block one 8-byte alignment unit later -- 760 there, 752 in the normal build; upstream
+// fits the fields in existing padding and keeps 752 in both)
+#if defined(WWHD_DECOMP) || defined(GABI_GAME_BUILD)
+static_assert(sizeof(void*) != 8 || sizeof(Cpu) == 760, "Cpu layout changed (decomp)");
+#else
 static_assert(sizeof(void*) != 8 || sizeof(Cpu) == 752, "Cpu layout changed");
+#endif
 
 namespace story_lyt {
 void set_game_calls(void (*original)(Cpu*, uint32_t), uint32_t (*call)(Cpu*, uint32_t, std::initializer_list<uint32_t>));

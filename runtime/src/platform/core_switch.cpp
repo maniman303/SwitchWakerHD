@@ -141,8 +141,15 @@ extern "C" int __wrap_thrd_create(void* thread, int (*fn)(void*), void* arg) {
 // code-memory SVC: there the same ranges use ordinary mappings in a general ASLR window instead.
 namespace {
 bool g_emulatedGuestMemory = false;
-}  // namespace
-void core_switch::init_memory() {
+bool g_guestWindowReady = false;
+uint64_t g_guestWindowTotal = 0;
+// Reserve and back the guest window. Also runs from the priority constructor below, before any
+// other static initializer: decompiled units bind their guest views (gabi::object_at) in static
+// initializers, which read PPC_MEM_BASE at bind time -- on this host the window address only
+// exists once placed here (on the desktop builds it is a compile-time constant). No LOG here:
+// logging starts later (init_memory reports the placement then).
+void init_guest_window() {
+    if (g_guestWindowReady) return;
     if (!envIsSyscallHinted(0x77) || !envIsSyscallHinted(0x73))
         fatal("guest memory needs svcMapProcessCodeMemory/svcSetProcessMemoryPermission (run from hbmenu over a game, "
               "not the album applet)");
@@ -182,7 +189,6 @@ void core_switch::init_memory() {
             // recompiled program never executes guest pages, so ordinary mapped memory is enough.
             codeMemory = false;
             g_emulatedGuestMemory = true;
-            LOG("[mem] svcMapProcessCodeMemory unavailable (0x%X); using svcMapMemory guest mappings", rc);
             // Ordinary mappings do not belong in Horizon's code-memory region. Eden sometimes accepts
             // them there and sometimes returns 0xD401, so move the reservation to general ASLR space.
             virtmemLock();
@@ -192,7 +198,6 @@ void core_switch::init_memory() {
             virtmemUnlock();
             if (!reservation) fatal("cannot reserve a 4 GiB emulator guest address window");
             dst = (uint8_t*)window + r.start;
-            LOG("[mem] emulator guest window at %p (general ASLR)", window);
         }
         Result rc = svcMapMemory(dst, backing, r.size);
         if (R_FAILED(rc)) fatal("svcMapMemory %08X failed (0x%X)", r.start, rc);
@@ -201,7 +206,20 @@ void core_switch::init_memory() {
         total += r.size;
     }
     ppc_mem_base_var = (uint8_t*)window;
-    LOG("[mem] guest window at %p, %llu MiB backed", window, (unsigned long long)(total >> 20));
+    g_guestWindowTotal = total;
+    g_guestWindowReady = true;
+}
+
+// before every other static initializer (see init_guest_window above)
+__attribute__((constructor(101))) void init_guest_window_early() { init_guest_window(); }
+}  // namespace
+
+void core_switch::init_memory() {
+    init_guest_window();
+    if (g_emulatedGuestMemory)
+        LOG("[mem] svcMapProcessCodeMemory unavailable; using svcMapMemory guest mappings (emulator guest window at %p, general ASLR)",
+            ppc_mem_base_var);
+    LOG("[mem] guest window at %p, %llu MiB backed", ppc_mem_base_var, (unsigned long long)(g_guestWindowTotal >> 20));
     log_heap("after the guest memory");
 }
 
