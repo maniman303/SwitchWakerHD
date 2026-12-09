@@ -19,7 +19,7 @@ tools/verify/funcdb.py). MD is what makes that safe here: a register f never wri
 Everything unknown is "all volatile registers": indirect calls, imports, instruction hooks, hooked functions,
 helpers that take the Cpu, unresolved names. Reads are over-approximated (every mention of a register is a read
 unless it is the target of an unconditional assignment that comes first), writes too (every assignment is a
-possible write; only unconditional ones kill, and a floating-point register only when both halves are written).
+possible write; only unconditional ones kill, at half granularity for floating-point registers).
 """
 import re
 
@@ -87,6 +87,40 @@ def _tokens(text):
     return out
 
 
+# (2026-12-10) Half-granular liveness inside this module: a double-precision write touches only .ps0, so at register
+# granularity it never kills, and every later read of the other half keeps the register "live before the write",
+# which propagates false reads into LI. Node sets therefore use an expanded bit space: GPRs keep their bits 0-31,
+# FPR half h of register n is bit 64 + 2n + h. The public results (LI, MD, live_in) collapse back to register masks.
+_HALF0 = 64
+
+
+def _expand_bit(bit, half):
+    if bit < (1 << 32):  # a GPR
+        return bit
+    n = bit.bit_length() - 1 - 32
+    if half == 3:
+        return (1 << (_HALF0 + 2 * n)) | (1 << (_HALF0 + 2 * n + 1))
+    if half == 2:
+        return 1 << (_HALF0 + 2 * n + 1)
+    return 1 << (_HALF0 + 2 * n)
+
+
+def _expand(mask):
+    out = mask & ((1 << 32) - 1)
+    for n in range(32):
+        if mask >> (32 + n) & 1:
+            out |= (1 << (_HALF0 + 2 * n)) | (1 << (_HALF0 + 2 * n + 1))
+    return out
+
+
+def _collapse(mask):
+    out = mask & ((1 << 32) - 1)
+    for n in range(32):
+        if mask >> (_HALF0 + 2 * n) & 1 or mask >> (_HALF0 + 2 * n + 1) & 1:
+            out |= 1 << (32 + n)
+    return out
+
+
 class Node:
     __slots__ = ("use", "kill", "maydef", "calls", "unknown", "indirect", "tail", "term", "rets", "succ")
 
@@ -109,36 +143,30 @@ def build_nodes(stmts, addrs, next_name=None):
     for i, s in enumerate(stmts):
         nd = Node()
         use = kill = maydef = 0
-        halves = {}  # floating-point register bit -> halves written unconditionally so far in this statement
         if not _COMPLEX.search(s):
             for piece in s.split(";"):
                 toks = _tokens(piece)
                 lead = len(piece) - len(piece.lstrip(" {}"))
                 first = toks[0] if toks and toks[0][1] in ("d", "ud") and toks[0][0] == lead else None
+                killed = 0  # expanded half/bits this piece's leading assignment writes unconditionally
                 for k, (_, kind, b, half) in enumerate(toks):
-                    if first is not None and k == 0:
-                        continue
-                    if kind in ("u", "ud"):
-                        use |= b & ~kill
+                    e = _expand_bit(b, half)
+                    # reads in this piece happen before its leading assignment, so they are masked only by kills
+                    # from earlier pieces; the leading assignment's kill applies from the next piece on
+                    if kind in ("u", "ud") and not (first is not None and k == 0 and kind == "d"):
+                        use |= e & ~kill
                     if kind in ("d", "ud"):
-                        maydef |= b
-                if first is not None:
-                    _, kind, b, half = first
-                    if kind == "ud":
-                        use |= b & ~kill
-                    maydef |= b
-                    if half == 0:
-                        kill |= b
-                    else:
-                        halves[b] = halves.get(b, 0) | half
-                        if halves[b] == 3 or half == _PSQ_BOTH:
-                            kill |= b
+                        maydef |= e
+                    if first is not None and k == 0:
+                        killed |= e
+                kill |= killed
         else:
             for _, kind, b, half in _tokens(s):
+                e = _expand_bit(b, half)
                 if kind in ("u", "ud"):
-                    use |= b
+                    use |= e
                 if kind in ("d", "ud"):
-                    maydef |= b
+                    maydef |= e
         nd.use, nd.kill, nd.maydef = use, kill, maydef
         nd.indirect = bool(_INDIRECT.search(s))
         nd.unknown = bool(_UNKNOWN.search(s)) or any(
@@ -182,17 +210,17 @@ def liveness(nodes, lookup, ret_live=0, tail_live=0):
     for k, nd in enumerate(nodes):
         u = nd.use
         if nd.unknown:
-            u |= VMASK
+            u |= _expand(VMASK)
         if nd.indirect:
-            u |= ARG_MASK
+            u |= _expand(ARG_MASK)
         for c in nd.calls:
             r = lookup(c)
-            u |= r[0] if r else VMASK
+            u |= _expand(r[0]) if r else _expand(VMASK)
         if nd.tail is not None:
             r = lookup(nd.tail)
-            u |= (r[0] if r else VMASK) | tail_live
+            u |= (_expand(r[0]) if r else _expand(VMASK)) | _expand(tail_live)
         if nd.rets or (nd.term and not nd.succ and nd.tail is None):
-            u |= ret_live
+            u |= _expand(ret_live)
         use[k], kill[k] = u, nd.kill
     live = [0] * n
     changed = True
@@ -206,7 +234,7 @@ def liveness(nodes, lookup, ret_live=0, tail_live=0):
             if new != live[k]:
                 live[k] = new
                 changed = True
-    return live
+    return [_collapse(x) for x in live]
 
 
 def summarize(nodes, lookup):
@@ -221,14 +249,14 @@ def summarize(nodes, lookup):
         nd = nodes[k]
         md |= nd.maydef
         if nd.unknown or nd.indirect:
-            md |= VMASK
+            md |= _expand(VMASK)
         for c in nd.calls:
             r = lookup(c)
-            md |= r[1] if r else VMASK
+            md |= _expand(r[1]) if r else _expand(VMASK)
         if nd.tail is not None:
             r = lookup(nd.tail)
-            md |= r[1] if r else VMASK
-    return live[0] & VMASK, md & VMASK
+            md |= _expand(r[1]) if r else _expand(VMASK)
+    return live[0] & VMASK, _collapse(md) & VMASK
 
 
 class Summaries:

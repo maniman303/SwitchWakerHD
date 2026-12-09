@@ -215,6 +215,19 @@ collision descent 0.4-0.8 ms) affordable.
   The next change is that round trip (`docs/submission-pipeline-design.md` D4): the shipping build has
   `WWHD_MSGQ_FAST` off (measured -0.4 to -1.1 ms in the decomp fast build) and the workers lose to the boosted threads
   on cores 0 and 2.
+- **Scheduling round - in** (`docs/core1-wait-plan.md`): `WWHD_MSGQ_FAST` on in every build, the deferred-wake tick at
+  200µs, emulated-core-2 guest threads pinned to host core 0. The worker drain fell from 3.7ms of wait to ~1.25ms;
+  core 1 is the limiter again.
+- **Codegen round - in** (2026-12-10): no `PPC_ENTER` in inlined leaves, post-call reloads clipped to live-out
+  registers, and half-granular FP liveness in `calleeregs.py` (reloads in hot code 442,742 → 334,962, stores
+  170,549 → 168,427). Settled fixture: **28.85 fps at 7,260 draws (4.774 µs/draw)** against 28.75 at 7,259 before.
+  Tried and reverted in the same round: call-free loop-head dump exclusion (no gain), a port-side DrawDone deferral
+  (the fence wait went to 0.00ms but fps did not move; the time reappears as vsync sleep), and treating `imp_*` calls
+  through the vol path (crash in the Prepare Thread: saved registers may live only in caller locals, and an imp call
+  that re-enters guest code reads them from the struct).
+- **The fixture**: `tools/switch/scene_bench.py run` (905ms right-stick default) reloads, enters Quest Log 2 by scripted
+  presses, waits for the shader queue to drain, and reports the settled median - the first-pass shader translation
+  reports are not the scene.
 
 
 ## Review 1 - the evidence audit (every number against its source)

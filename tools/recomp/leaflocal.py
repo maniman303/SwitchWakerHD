@@ -327,7 +327,11 @@ def transform_nonleaf(stmts, start, addrs, clobbers=frozenset(), plain=None, sum
                 skip = dv - store
                 saved_e = d & elide
                 rest = {r for r in gprs | {32 + f for f in fprs} if r in VOLATILE_IDS and not md >> r & 1}
-                now = reload_volatile_of(i, md)
+                # (2026-12-10) reload only the registers that are live after the call: a register the callee may have
+                # written but nobody reads again keeps its stale local, and after_call drops it from the dirty set,
+                # so it is never written back either (lout is VMASK at a fall-off/leave, where everything may be read)
+                now = rl({r for r in gprs & VOLATILE_GPR if md >> r & 1 and lout >> r & 1},
+                         {r for r in fprs & VOLATILE_FPR if md >> (32 + r) & 1 and lout >> (32 + r) & 1})
                 later = rl({r for r in rest if r < 32}, {r - 32 for r in rest if r >= 32})
                 STATS["calls"] += 1
                 STATS["dirty"] += len(dv)

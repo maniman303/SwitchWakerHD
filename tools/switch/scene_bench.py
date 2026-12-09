@@ -152,7 +152,7 @@ def main():
 
     run = sub.add_parser("run", help="reload, run the recipe, sample")
     run.add_argument("--steps", default=RECIPE, help="the entry recipe, comma separated")
-    run.add_argument("--stick-ms", default="835", help="right stick duration of the entry recipe")
+    run.add_argument("--stick-ms", default="905", help="right stick duration of the entry recipe")
     run.add_argument("--settle", type=float, default=15, help="seconds after the recipe before sampling")
     run.add_argument("--sample", type=float, default=30, help="seconds of [dk] samples")
     run.add_argument("--no-reload", action="store_true", help="the game is already running")

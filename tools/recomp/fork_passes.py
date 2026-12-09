@@ -684,6 +684,10 @@ class ForkPasses:
                                              "static inline __attribute__((always_inline)) void fi_%08X(Cpu* __restrict c) {" % self.sym(a), 1)
                 # (a tail call cannot be inlined: the copy keeps the plain check, ppc.h PPC_ENTER_FN)
                 text = re.sub(r"PPC_ENTER_FN\((0x[0-9A-Fa-f]+u), f_[0-9A-Fa-f_a-z]+\)", r"PPC_ENTER(\1)", text, count=1)
+                # (2026-12-10) no entry check in the copy: the caller checked preemption at its own entry, and a
+                # loop of these small leaves is no longer than the guest loops that already have no check in them
+                # (PPC_LOOP is only a memory clobber). Preemption lands at the caller's next real function entry.
+                text = re.sub(r"[ \t]*PPC_ENTER\(0x[0-9A-Fa-f]+u\);\n", "", text, count=1)
                 lines = text.split("\n")
                 for i in range(len(lines) - 1, -1, -1):  # the unreachable fall-through
                     if "MUSTTAIL return" in lines[i]:

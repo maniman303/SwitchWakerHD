@@ -195,3 +195,23 @@ single run.
 
 So the flush path is closed for good. What remains are the candidates that act on a *wait* (P4) or on the guest code
 itself (P5 for port work, codegen for the game's own code).
+
+## Codegen round (2026-12-10, after the Muse verification)
+
+Three recompiler items, measured one build at a time in the fixture above (905 ms stick default now: the heavier
+~7,260-draw view):
+
+| change | static effect | measured |
+|---|---|---|
+| A.6: no `PPC_ENTER` in inlined leaves (`fork_passes.py`) | −765 entry checks in hot code | part of the bundle below |
+| reloads clipped to live-out (`leaflocal.py` vol path) | reloads 442,742 → 343,985 in hot+inline files | part of the bundle below |
+| FP half-granular liveness (`calleeregs.py`, collapsed back to register masks; unit tests incl. the ps1-after-ps0 case pass) | stores 170,549 → 168,427 | **bundle: 28.85 fps at 7,260 draws, 4.774 µs/draw** (baselines 4.78-4.91) - at the good end, kept |
+| call-free loop-head dumps excluded (`leaflocal.py` `heads`) | −810 stores | 27.85 fps at 7,241 draws - **reverted** (no gain; likely register-pressure offset) |
+| P4 DrawDone deferral, port-side (`WWHD_DD_DEFER`, fence now / wait at next DrawDone) | `render_sync` wait 0.70 ms → 0.00 ms in `[gx2] render_sync per second` | fps unchanged (the time reappears as vsync sleep) - **reverted** (risk without gain; the decomp build's guarded version remains for that build) - the committed render-thread spin stays |
+| imp calls through the vol path (`leaflocal.py`, LI = ARG_MASK) | stores −7,205 | **crashed** (Prepare Thread, bad `ld32` in `f_027BDF7C`): saved registers may live only in caller locals (the plain-call elision), and an imp call that re-enters guest code reads them from the struct - unsound as implemented, **reverted** |
+
+Net state: **28.85 fps at 7,260 draws (4.774 µs/draw)** in the fixture, against 28.75 at 7,259 (4.792) before the
+codegen round. The frame's tail is the chain (worker drain ~1.25 ms, render execution, present grid), and every
+removal of main-thread self time is absorbed there; the remaining ~1.2 ms to 30 fps would need the job bodies
+themselves faster (codegen) or the fence wait removed *with* its readback guards (the decomp build's drawoff), both
+larger undertakings than the items above.
