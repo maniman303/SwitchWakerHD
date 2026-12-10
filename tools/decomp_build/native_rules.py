@@ -67,6 +67,15 @@ def _build_addr(out, canon):
         pass
     return canon
 
+
+_OUT = None  # the OUT dir of the current rules() run (for _baddr in the glue parsers below)
+
+
+def _baddr(canon):
+    """_build_addr for the current run's OUT (glue-block ext addresses stay canonical in the glued
+    texts' comments on EU, while decl and the rules lines are keyed by build address)"""
+    return _build_addr(_OUT, canon) if _OUT else canon
+
 BLOCKING = re.compile(r"^(OSReceiveMessage|OSSendMessage|OSJamMessage|OSWaitEvent|OSWaitEventWithTimeout|OSLockMutex|"
                       r"OSWaitCond|OSSleepThread|OSSleepTicks|OSJoinThread|OSWaitRendezvous|OSWaitRendezvousWithTimeout|"
                       r"OSSuspendThread|OSWaitSemaphore|OSWaitAlarm|OSFastMutex_Lock|OSFastCond_Wait|GX2WaitForVsync|"
@@ -465,7 +474,7 @@ def under_declared(paths, decl, rks=None, cache=None):
             e = EXT_GLUE.match(line.strip())
             if not e or "callback" in e.group(2).split():
                 continue
-            a = int(e.group(1), 16)
+            a = _baddr(int(e.group(1), 16))
             d = decl.get(a)
             if not d or d[0] not in ("exact", "shim"):
                 continue
@@ -627,11 +636,11 @@ def result_stub_callers(under, units):
         found = set()
         for line in (m.group(1).splitlines() if m else ()):
             e = EXT_GLUE.match(line.strip())
-            if e and int(e.group(1), 16) in stubs:
+            if e and _baddr(int(e.group(1), 16)) in stubs:
                 pm = EXT_PROTO.match(e.group(2))
                 if pm:
-                    names[u][pm.group(2).split("::")[-1]] = int(e.group(1), 16)
-                    found.add(int(e.group(1), 16))
+                    names[u][pm.group(2).split("::")[-1]] = _baddr(int(e.group(1), 16))
+                    found.add(_baddr(int(e.group(1), 16)))
         if u is None or found != stubs:
             whole_units.add(u)
     need, callers = set(), collections.defaultdict(list)
@@ -716,6 +725,8 @@ def unbased_sources(src, paths):
 
 def rules(src, out, gen_dir, strict=False, decl_path=None, lift=(), a3_fn=False, leaf=False, unbased=False, a3_stub=False,
           cache=None):
+    global _OUT
+    _OUT = out
     if decl_path is None:
         decl_path = os.path.join(src, "tools", "verify", "decl_handoff.tsv")
     decl = read_decl(decl_path)
@@ -871,7 +882,7 @@ def source_names(t):
         e = EXT_GLUE.match(line.strip())
         pm = EXT_PROTO.match(e.group(2)) if e else None
         if pm:
-            out.append((pm.group(2).split("::")[-1], int(e.group(1), 16)))
+            out.append((pm.group(2).split("::")[-1], _baddr(int(e.group(1), 16))))
     return out
 
 

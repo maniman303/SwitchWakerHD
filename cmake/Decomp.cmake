@@ -29,9 +29,10 @@ option(WWHD_DECOMP_THINLTO "decomp build: ThinLTO inside each game unit (experim
 # symbols local), but a register-exact function is exported by address (extern "C" wwhd_ne_XXXXXXXX, native_rules.py
 # --fast) and a call from another unit binds to it at link time (gabi.h GABI_FAST_NE). Forces the level-1 switches it
 # builds on (below); WWHD_DECOMP_FAST_LTO: ThinLTO inside each unit (as WWHD_DECOMP_THINLTO, also on Android).
-# The Switch's GCC has no ThinLTO. Fast native calls are still useful there, so they are the default;
-# WWHD_DECOMP_FAST=OFF gives the plain verifier-oriented build.
-option(WWHD_DECOMP_FAST "decomp build: fast mode (calls between units bound by address; no isolation, no full states)" ${WWHD_SWITCH})
+# The Switch's GCC has no ThinLTO. Fast native calls would be useful there, but the Switch fast build
+# currently hangs in hdPartsLayout_c::prepare during load (both regions, Eden-verified 2026-12-10;
+# plain runs to the title screen at 30 fps), so plain is the Switch default until that is fixed.
+option(WWHD_DECOMP_FAST "decomp build: fast mode (calls between units bound by address; no isolation, no full states)" OFF)
 set(fast_lto_default ON)
 if(WWHD_SWITCH)
   set(fast_lto_default OFF)
@@ -306,7 +307,7 @@ function(wwhd_decomp_configure)
   endif()
   set(WWHD_DECOMP_REGION "${_wwhd_region}" CACHE STRING "decomp build: game region (gen.py)" FORCE)
   if(WWHD_DECOMP_REGION STREQUAL "EU" AND WWHD_DECOMP_FAST)
-    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now (fast mode crashes in shadow-layer init); reconfigure with -DWWHD_DECOMP_FAST=OFF")
+    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now (fast mode hangs in load); reconfigure with -DWWHD_DECOMP_FAST=OFF")
   endif()
   message(STATUS "decomp: game region ${WWHD_DECOMP_REGION}")
   include("${WWHD_DECOMP_OUT}/units.cmake")

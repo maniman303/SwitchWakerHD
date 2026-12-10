@@ -1205,12 +1205,11 @@ def _main():
         n_assets = gluer.assets()  # also the game image, before the workers read it
     write_if_changed(os.path.join(out, "region.txt"), gluer.build.name + "\n")
     if gluer.eu and (a.hooked_bodies or a.hcall or a.ptr_ic or a.stackarg):
-        # EU fast mode is keyed and links, but crashes in Eden smoke (register-exact native entries
-        # corrupt an argument in shadow-layer init; plain mode runs to the title screen at 30 fps).
-        # The fast rewrites run on canonical texts and the EU rewrite below keys them by EU address,
-        # so lifting this only needs the crash fixed, not more keying.
-        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast mode crashes in "
-                 "shadow-layer init: register-exact native entries); drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
+        # EU fast mode is keyed and links (native_rules EU glue-address translation, canonical-image
+        # decl lint, EU handoff keys), but fast mode hangs in hdPartsLayout_c::prepare during load on
+        # Switch (both regions; plain runs to the title screen at 30 fps in Eden).
+        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast mode hangs in load); "
+                 "drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
     if to_glue:
         # autoglue takes most of the time: the sources in parallel (each worker loads the image once)
         with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, a.jobs), initializer=_glue_worker_init,
