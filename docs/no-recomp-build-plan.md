@@ -526,3 +526,21 @@ Bugs found by the smoke test and fixed on the way: canonical `gabi::lcall` leaks
 base is not 2^32-aligned). Open: fast-mode EU, six sibling headers beside sources still carrying
 canonical literals, USA hybrid compile/Eden regression, and on-console input/perf testing (Eden
 performance is not representative).
+
+### USA hybrid, fast modes, perf (2026-12-10)
+
+USA hybrid (plain and fast) now builds and runs in Eden: plain to the title screen, fast with
+37,803 register-exact native entries on. Load-scene fps in Eden: recomp 28.9, hybrid fast 22.7,
+hybrid plain 18.6. EU plain reaches the title screen at 30.0 fps in Eden (same as recomp). EU fast
+mode is implemented end to end (canonical-image decl lint, EU-keyed native rules/accessor/stackarg,
+hinc EU rewrite) and links with 37,825 native entries on, but crashes in shadow-layer init
+(register-exact entries corrupt an argument; with `WWHD_DECOMP_NATIVE_EXACT=0` it runs), so EU stays
+plain-only at configure until that is fixed. Fixed on the way: weak pass-through probe hooks no
+longer count as runtime hooks in gen.py; the decl-table zig shim is a hardlinked `clang++.exe`
+(a `.cmd` cannot be exec'd by decl_lint's subprocess) put on PATH via `ENV{}` (a `PATH=a;b`
+command argument splits at the semicolons); hinc/euinc mirrors skip gabifix headers (double
+inclusion); `include/` is mirrored on USA too so gabifix copies shadow consistently; native_rules'
+under-declared-ext check is a warning on this fork (the generated rules already strip those
+callees); hostrt's `extern "C"` fast declarations moved out of the anonymous namespace; cheapib b1
+gets a non-Vulkan TU; the six sibling headers beside sources are now mirrored (EU-rewritten) into
+euinc and the glued tree.

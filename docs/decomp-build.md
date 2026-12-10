@@ -94,15 +94,16 @@ The Switch build supports the decomp version directly. It accepts a **USA versio
 `WWHD_DECOMP=ON`, `WWHD_DECOMP_GAME=<game folder>` and `WWHD_GEN_DIR=build/gen-decomp`:
 
 The European build is **plain mode only** (`WWHD_DECOMP_FAST=OFF`; configuring fast mode with an EU
-game is refused). `gen.py` identifies the region from the RPX, glue-checks the decompiled sources
+game is refused — EU fast mode is keyed and links, but crashes in Eden smoke in shadow-layer init
+(register-exact native entries); USA fast mode works and is verified in Eden). `gen.py` identifies the region from the RPX, glue-checks the decompiled sources
 against a synthetic canonical-addressed image built from the EU RPX, rewrites canonical addresses to
 EU addresses in the glued sources and mirrored headers, and writes an EU-native guest image. Functions
 whose USA form does not hold on EU are listed in `tools/decomp_build/source_usa_only.txt` (`recomp`:
 excluded from the EU decomp list and recompiled; `adapt-nocheck`: kept, glue check skipped) — an
 unlisted mismatch or a stale entry fails the configure. Keep EU builds in their own directories
 (e.g. `build/gen-decomp-eu`, `build/switch-decomp-eu`) so they never mix with the USA or normal builds.
-Known gap: six headers beside the sources (outside `wwhd_src/include/`) still carry canonical address
-literals and are not yet mirrored/rewritten for EU; code paths through them are untested on EU.
+The six headers beside the sources (outside `wwhd_src/include/`) are mirrored EU-rewritten into
+`euinc/` and the glued tree like the `include/` headers (no game unit includes them today).
 
 ```powershell
 $env:WWHD_DECOMP = "ON"
