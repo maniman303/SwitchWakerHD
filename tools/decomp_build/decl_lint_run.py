@@ -13,6 +13,7 @@ WWHD_DECL_CACHE (set by decl_table.py: the root of decl_cache.py's store, or emp
 decl_lint in the main process only: Cfgs from the start (decl_lint's live-in table builds them too), the per-source
 entries once decl_lint.main has set its paths (at run_compile_audit's entry), saved when the run ends."""
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,6 +31,26 @@ if hasattr(autoglue, "bss_ranges"):  # (an older decompilation has no zero-fille
     from rpx import Rpx, SHT_NOBITS  # noqa: E402
     autoglue._bss = [(s.addr, s.file_size) for s in Rpx(os.environ["WWHD_DECL_RPX"]).sections
                      if s.type == SHT_NOBITS and s.addr]
+
+# EU: source_usa_only.txt adapt-nocheck tables differ in the EU image by design (defaultPlayerName);
+# gen.py's Glue adds `nocheck` to their glue lines before autoglue -- do the same here so decl_lint's
+# glue checks pass on EU (decl_table.py gives it the canonical-remapped image)
+try:
+    import gen as _gen  # (registers builds as game_builds and puts tools/recomp on sys.path)
+    if _gen.game_builds.identify(os.environ["WWHD_DECL_RPX"]).name == "EU":
+        _, _nocheck = _gen.usa_only_registry()
+        if _nocheck:
+            _orig_transform = autoglue.transform
+
+            def _transform(text, rel, _orig=_orig_transform):
+                for _a in _nocheck:
+                    text = re.sub(r"(?mi)^(data\s+\w+\s+%08X(?:\s+guard\s+[0-9A-Fa-f]{8})?)(?:\s+nocheck)?(\s*(?:#.*)?)$" % _a,
+                                  r"\1 nocheck\2", text)
+                return _orig(text, rel)
+
+            autoglue.transform = _transform
+except Exception:
+    pass
 
 
 def cached_main(decl_lint):

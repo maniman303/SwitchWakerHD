@@ -149,6 +149,19 @@ def main():
                     "directory; 'off' disables it)")
     ap.add_argument("--no-cache", action="store_true", help="no shared cache (every unit computed: a full run)")
     a = ap.parse_args()
+    # EU: decl_lint matches the sources' canonical addresses against --gen's function table; with the
+    # EU translation (EU addresses) its live-in analysis misses and the table degrades (wrong arities,
+    # wrong caller=ok decisions). Signatures are region-independent, so lint against the canonical
+    # (USA) fast translation when this checkout has one, and translate the keys below instead.
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools", "recomp"))
+        import builds as _builds
+        if _builds.identify(a.rpx) is not None and _builds.identify(a.rpx).name == "EU":
+            _canon_gen = os.path.join(ROOT, "build", "gen-decomp-fast")
+            if os.path.isfile(os.path.join(_canon_gen, "table.c")):
+                a.gen = _canon_gen
+    except Exception:
+        pass
     lint = os.path.join(a.decomp, "tools", "verify", "decl_lint.py")
     if not os.path.isfile(lint) or "--out-dir" not in open(lint, encoding="utf-8").read():
         sys.exit("decl_table.py: %s has no port mode (--out-dir): the decompilation is older than the build-time "
@@ -202,6 +215,27 @@ def main():
     if r.returncode not in (0, 1) or not os.path.isfile(table + ".tmp"):
         sys.exit("decl_table.py: decl_lint.py failed (exit %d), see %s" % (r.returncode, logf))
     os.replace(table + ".tmp", table)
+    # EU: decl_lint ran against the canonical-remapped image, so its keys are canonical addresses;
+    # native_rules.py keys by build address: translate the address column to this build's.
+    try:
+        for _p in (os.path.join(ROOT, "tools", "recomp"), os.path.join(ROOT, "tools")):
+            if _p not in sys.path:
+                sys.path.insert(0, _p)
+        import builds as game_builds
+        _b = game_builds.identify(a.rpx)
+    except Exception:
+        _b = None
+    if _b is not None and _b.name == "EU":
+        out_lines = []
+        for line in open(table, encoding="utf-8"):
+            parts = line.rstrip("\n").split("\t")
+            try:
+                parts[0] = "%08X" % _b.code(int(parts[0], 16))
+            except Exception:
+                pass
+            out_lines.append("\t".join(parts))
+        with open(table, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out_lines) + "\n")
     with open(stamp, "w") as fh:
         fh.write(key + "\n")
     cached = ""

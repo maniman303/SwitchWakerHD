@@ -237,20 +237,32 @@ NO_GAME_STR = "wwhd-placeholder-"  # --no-game: the text every `str ADDR` line r
 HCALL_DIR = "hinc"  # OUT_DIR/hinc: the decompilation's wwhd_src/include with header_call applied (--hcall)
 
 
-def header_calls(src, out, hcall=True, ptr_ic=False):
+def header_calls(src, out, hcall=True, ptr_ic=False, eu=False, build=None):
     """--hcall / --ptr-ic (cmake WWHD_DECOMP_FAST_HCALL / _PTR_IC): OUT/hinc mirrors DECOMP_DIR/wwhd_src/include
     (every file, so "..." includes between headers stay inside the copy) with fast_rewrite applied (calls by constant
     address as gabi::hcall, call_ptr / tail_ptr as their per-site cached forms); cmake puts it before
-    wwhd_src/include. Returns (files, rewritten files, rewrites)."""
+    wwhd_src/include. On EU the fast-rewritten copy also gets the canonical->EU address rewrite, so the
+    hcall/lcall keys are EU addresses like everywhere else. Gabifix-provided headers are skipped (the
+    gabifix copies shadow them, as in eu_headers: two copies of a guard-less header re-define it).
+    Returns (files, rewritten files, rewrites)."""
     base = os.path.join(src, "wwhd_src", "include")
+    skip = {rel[len("wwhd_src/include/"):] for rel, _ in GABIFIX_PATCHES if rel.startswith("wwhd_src/include/")}
     n = nfiles = ncalls = 0
     for d, _, fs in os.walk(base):
         for f in fs:
             p = os.path.join(d, f)
+            if os.path.relpath(p, base).replace(os.sep, "/") in skip:
+                stale = os.path.join(out, HCALL_DIR, os.path.relpath(p, base))
+                if os.path.isfile(stale):
+                    os.remove(stale)
+                continue
             dst = os.path.join(out, HCALL_DIR, os.path.relpath(p, base))
             with open(p, encoding="utf-8", errors="surrogateescape") as fh:
                 text = fh.read()
             new, k = fast_rewrite(text, hcall, ptr_ic)
+            if eu:
+                new, k2 = eu_rewrite(new, build, bare=True)
+                k += k2
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             write_if_changed(dst, new, errors="surrogateescape")
             n += 1
@@ -766,6 +778,11 @@ class Glue:
             # glue checks against the EU bytes placed at canonical addresses (image.bin itself stays
             # EU-native for native_rules.py, which keys everything by build address)
             regs, bss = _canon_image(self.rpx, self.build)
+            # decl_lint (fast mode) reads this image file directly with canonical addresses from the
+            # sources: give it the canonical-remapped copy (CMake picks it when present)
+            with open(os.path.join(os.path.dirname(self.image), "image_canon.bin"), "wb") as fh:
+                for a, d in regs:
+                    fh.write(struct.pack("<II", a, len(d)) + d)
         if assets:
             assets.IMAGE, assets.OUT, assets._image = self.image, os.path.join(self.include, "assets"), regs
             assets.RPX = self.rpx  # (its own default: the decompilation's game/code/cking.rpx)
@@ -962,12 +979,17 @@ def runtime_hook_symbols():
 
     gen.py must not generate its own (strong) slot entry for those: a few weak probe hooks
     (model_probe.cpp, interp_fx.cpp) define symbols the hooks lists do not name -- dead in the
-    recompiled build, but a generated strong definition collides with them at link."""
-    out = set()
+    recompiled build, but a generated strong definition collides with them at link. The weak
+    pass-through probes themselves (interp.cpp/interp_fx.cpp) do not count as hooks either:
+    they only keep an older translation linking, and recomp.py rejects them as hooked bodies."""
+    out, weak = set(), set()
     for p in glob.glob(os.path.join(ROOT, "runtime", "src", "**", "*.cpp"), recursive=True):
         t = open(p, encoding="utf-8", errors="replace").read()
+        for pat in (r"__attribute__\(\(weak\)\)\s*void\s+hook_([0-9A-F]{8})\s*\(",
+                    r"void\s+__attribute__\(\(weak\)\)\s*hook_([0-9A-F]{8})\s*\("):
+            weak.update(int(x, 16) for x in re.findall(pat, t))
         out.update(int(x, 16) for x in re.findall(r"\bhook_([0-9A-F]{8})\s*\([^)]*\)\s*\{", t))
-    return out
+    return out - weak  # global: a weak pass-through in one file wins over a strong probe twin (model_probe.cpp)
 
 
 def write_if_changed(path, text, errors=None):
@@ -1183,8 +1205,12 @@ def _main():
         n_assets = gluer.assets()  # also the game image, before the workers read it
     write_if_changed(os.path.join(out, "region.txt"), gluer.build.name + "\n")
     if gluer.eu and (a.hooked_bodies or a.hcall or a.ptr_ic or a.stackarg):
-        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast-mode EU address keying is "
-                 "not implemented); drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
+        # EU fast mode is keyed and links, but crashes in Eden smoke (register-exact native entries
+        # corrupt an argument in shadow-layer init; plain mode runs to the title screen at 30 fps).
+        # The fast rewrites run on canonical texts and the EU rewrite below keys them by EU address,
+        # so lifting this only needs the crash fixed, not more keying.
+        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast mode crashes in "
+                 "shadow-layer init: register-exact native entries); drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
     if to_glue:
         # autoglue takes most of the time: the sources in parallel (each worker loads the image once)
         with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, a.jobs), initializer=_glue_worker_init,
@@ -1420,7 +1446,7 @@ def _main():
           "data headers" % (len(units_used), len(listed), len(excluded), os.path.join(out, "excluded.txt"),
                             n_glued, len(compiled), n_assets))
     if a.hcall or a.ptr_ic:
-        nh, nf, nc = header_calls(src, out, a.hcall, a.ptr_ic)
+        nh, nf, nc = header_calls(src, out, a.hcall, a.ptr_ic, gluer.eu, gluer.build)
         print("decomp: fast mode (%s): %d calls rewritten in the sources and %d in %d of %d headers (%s)" % (
             "+".join(x for x, on in (("hcall", a.hcall), ("ptr-ic", a.ptr_ic)) if on), n_hcall, nc, nf, nh,
             os.path.join(out, HCALL_DIR)))

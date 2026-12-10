@@ -298,8 +298,7 @@ function(wwhd_decomp_configure)
     message(FATAL_ERROR "WWHD_DECOMP: tools/decomp_build/gen.py failed:\n${out}\n${err}")
   endif()
   message(STATUS "${out}")
-  # the game region gen.py identified from the RPX (region.txt; absent in a runtime-only build):
-  # EU is plain mode only for now (fast-mode EU address keying is not implemented)
+  # the game region gen.py identified from the RPX (region.txt; absent in a runtime-only build)
   set(_wwhd_region "USA")
   if(EXISTS "${WWHD_DECOMP_OUT}/region.txt")
     file(READ "${WWHD_DECOMP_OUT}/region.txt" _wwhd_region)
@@ -307,7 +306,7 @@ function(wwhd_decomp_configure)
   endif()
   set(WWHD_DECOMP_REGION "${_wwhd_region}" CACHE STRING "decomp build: game region (gen.py)" FORCE)
   if(WWHD_DECOMP_REGION STREQUAL "EU" AND WWHD_DECOMP_FAST)
-    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now; reconfigure with -DWWHD_DECOMP_FAST=OFF")
+    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now (fast mode crashes in shadow-layer init); reconfigure with -DWWHD_DECOMP_FAST=OFF")
   endif()
   message(STATUS "decomp: game region ${WWHD_DECOMP_REGION}")
   include("${WWHD_DECOMP_OUT}/units.cmake")
@@ -383,22 +382,33 @@ function(wwhd_decomp_configure)
     # build's cleaned environment has none (devkitA64's GCC is a cross compiler). Shim it with the
     # pinned toolchain's zig c++ (as upstream's Linux setup does), or fail here with a clear message.
     find_program(WWHD_DECL_CLANGXX clang++)
-    set(decl_cmd_env "")
+    set(_decl_old_path "$ENV{PATH}")
+    set(_decl_prepend "")
     if(NOT WWHD_DECL_CLANGXX)
       find_program(WWHD_ZIG_EXE zig HINTS "${DEVKITPRO}/../zig" "${DEVKITPRO}/../../zig" NO_DEFAULT_PATH)
       if(WWHD_ZIG_EXE)
         set(decl_shim_dir "${CMAKE_BINARY_DIR}/decl-shim")
-        file(WRITE "${decl_shim_dir}/clang++.cmd" "@echo off\r\n\"${WWHD_ZIG_EXE}\" c++ %*\r\n")
-        set(decl_cmd_env "${CMAKE_COMMAND}" -E env "PATH=${decl_shim_dir};$ENV{PATH}")
+        # a .cmd shim cannot be exec'd by decl_lint's subprocess on Windows; a hardlink of zig
+        # under the name clang++.exe runs zig's clang personality directly. Put it on PATH via
+        # ENV{} directly: a "PATH=a;b" assignment in a COMMAND list splits at the semicolons
+        # (cmake -E env would then try to exec the path's second entry as the program).
+        file(MAKE_DIRECTORY "${decl_shim_dir}")
+        file(CREATE_LINK "${WWHD_ZIG_EXE}" "${decl_shim_dir}/clang++.exe" COPY_ON_ERROR)
+        set(ENV{PATH} "${decl_shim_dir};$ENV{PATH}")
         message(STATUS "decomp: declaration table compiles through a zig c++ shim (${WWHD_ZIG_EXE})")
       else()
         message(FATAL_ERROR "WWHD_DECOMP_FAST needs a host clang++ for the declaration table (decl_lint syntax-audits every unit with it): install LLVM/clang++, put zig on PATH, pass -DWWHD_DECOMP_DECL_TABLE=<file>, or build plain (-DWWHD_DECOMP_FAST=OFF)")
       endif()
     endif()
-    execute_process(COMMAND ${decl_cmd_env} "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/decomp_build/decl_table.py"
-                            "${WWHD_DECOMP_DIR}" "${GEN_DIR}" "${WWHD_DECOMP_OUT}/verify/image.bin"
+    set(_decl_image "${WWHD_DECOMP_OUT}/verify/image.bin")
+    if(EXISTS "${WWHD_DECOMP_OUT}/verify/image_canon.bin")
+      set(_decl_image "${WWHD_DECOMP_OUT}/verify/image_canon.bin")  # EU: decl_lint checks canonical addresses
+    endif()
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/decomp_build/decl_table.py"
+                            "${WWHD_DECOMP_DIR}" "${GEN_DIR}" "${_decl_image}"
                             "${WWHD_DECOMP_GAME}/code/cking.rpx" "${WWHD_DECOMP_OUT}/decl" --jobs ${ncpu} ${cache_args}
                     RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err OUTPUT_STRIP_TRAILING_WHITESPACE)
+    set(ENV{PATH} "${_decl_old_path}")
     if(NOT rc EQUAL 0)
       message(FATAL_ERROR "WWHD_DECOMP_FAST needs the decompilation's declaration table and could not make it:\n${out}\n${err}\n"
               "(or give one: WWHD_DECOMP_DECL_TABLE=<decl_lint.py --handoff table>)")
@@ -884,7 +894,8 @@ function(wwhd_decomp_link target)
     "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/cheapib_s2_sun.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/cheapib_s2_weather.cpp"
     "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/cheapib_s2_particles.cpp"
-    "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/render_replay.cpp")
+    "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/render_replay.cpp"
+    "${CMAKE_SOURCE_DIR}/runtime/src/cheapib/cheapib_b1.cpp")
   if(WWHD_DECOMP_FAST)  # the runtime's fast-mode parts (runtime/src/decomp)
     target_compile_definitions(${target} PRIVATE WWHD_DECOMP_FAST=1)
     # the DrawDone wait off the critical path (runtime/src/drawoff/drawoff.h; WWHD_DRAWOFF, default 0)

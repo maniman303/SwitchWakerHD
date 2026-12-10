@@ -62,6 +62,7 @@ struct Tag {
 };
 std::mutex g_tag_mu;
 std::deque<Tag> g_tags;
+Tag g_tag;  // the current top-level call's tag (declared here, not only in the render part below, so the game-thread part compiles without it)
 
 bool requested() {
     static const bool on = [] {
@@ -199,7 +200,6 @@ struct Hold {
     std::vector<std::pair<Renderer::Submission*, uint64_t>> users;
 };
 std::vector<Hold> g_holds;
-Tag g_tag;  // the current top-level call's
 // host buffers being packed (b1_src_arm .. their upload): base, (offset, block address, offset in the block) per entry
 struct Armed {
     const void* base = nullptr;

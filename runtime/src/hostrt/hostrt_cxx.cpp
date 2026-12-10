@@ -8,6 +8,20 @@
 #include "guest_addr.h"
 #include "hostrt_impl.h"
 
+#ifdef WWHD_DECOMP_FAST
+// fast mode: a constructor that is a decompiled function with a native entry taking only integer registers is called
+// as C++ (r3 = the element, the other integer registers 0, as the guest call passes them) when the code that called
+// the root is a decompiled body whose calls may go native (glue.cpp gabi_fast_native_ctx); WWHD_HOSTRT_FAST=0: never.
+// (At global scope: inside the anonymous namespace below these extern "C" names mangle internally and never link.)
+struct FastPtrEntry {  // runtime/src/decomp/decomp.h GabiPtrEntry
+    uint32_t addr, sig;
+    void* fn;
+};
+extern "C" const FastPtrEntry* g_decomp_ptr_tab;
+extern "C" uint32_t g_decomp_ptr_mask;
+extern "C" int gabi_fast_native_ctx(Cpu* c);
+#endif
+
 namespace hostrt {
 namespace {
 
@@ -30,16 +44,6 @@ inline void restore_registers(Cpu* c, const Cpu& e) {
 }
 
 #ifdef WWHD_DECOMP_FAST
-// fast mode: a constructor that is a decompiled function with a native entry taking only integer registers is called
-// as C++ (r3 = the element, the other integer registers 0, as the guest call passes them) when the code that called
-// the root is a decompiled body whose calls may go native (glue.cpp gabi_fast_native_ctx); WWHD_HOSTRT_FAST=0: never
-struct FastPtrEntry {  // runtime/src/decomp/decomp.h GabiPtrEntry
-    uint32_t addr, sig;
-    void* fn;
-};
-extern "C" const FastPtrEntry* g_decomp_ptr_tab;
-extern "C" uint32_t g_decomp_ptr_mask;
-extern "C" int gabi_fast_native_ctx(Cpu* c);
 using NativeCtor = void (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 inline NativeCtor native_ctor(Cpu* c, uint32_t fn) {
     static const bool off = [] { const char* f = getenv("WWHD_HOSTRT_FAST"); return f && !strcmp(f, "0"); }();
