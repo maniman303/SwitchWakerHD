@@ -533,9 +533,13 @@ USA hybrid (plain and fast) now builds and runs in Eden: plain to the title scre
 37,803 register-exact native entries on. Load-scene fps in Eden: recomp 28.9, hybrid fast 22.7,
 hybrid plain 18.6. EU plain reaches the title screen at 30.0 fps in Eden (same as recomp). EU fast
 mode is implemented end to end (canonical-image decl lint, EU-keyed native rules/accessor/stackarg,
-hinc EU rewrite) and links with 37,825 native entries on, but crashes in shadow-layer init
-(register-exact entries corrupt an argument; with `WWHD_DECOMP_NATIVE_EXACT=0` it runs), so EU stays
-plain-only at configure until that is fixed. Fixed on the way: weak pass-through probe hooks no
+hinc EU rewrite) and links with 37,825 native entries on. Its remaining bug was systematic EU
+keying in `native_rules.py`: glue-block `ext` addresses stay canonical in comments, so
+under-declared/A3 detection missed every EU callee (wrong `caller=ok` decisions corrupted arguments,
+e.g. in shadow-layer init). Translating glue addresses canon→build in native_rules fixed the init
+crash; fast mode (both regions) then hangs in `hdPartsLayout_c::prepare`'s type-parent loop during
+load (main thread spinning, no frames; plain completes load), so Switch defaults to plain and EU
+fast stays refused at configure until that loop is understood. Fixed on the way: weak pass-through probe hooks no
 longer count as runtime hooks in gen.py; the decl-table zig shim is a hardlinked `clang++.exe`
 (a `.cmd` cannot be exec'd by decl_lint's subprocess) put on PATH via `ENV{}` (a `PATH=a;b`
 command argument splits at the semicolons); hinc/euinc mirrors skip gabifix headers (double

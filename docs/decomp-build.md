@@ -55,8 +55,9 @@ Settings (`F1`) > System and in the performance report ends in `decomp`.
   save data). That session itself does not always play out the same from run to run (in either build,
   from about 18 s on); each decomp run matched a normal run.
 - Speed: upstream's fast mode binds register-exact calls natively and is the default for new decomp
-  builds. On Switch it is also the default, but ThinLTO and Vulkan native draw packets are off: GCC has
-  no ThinLTO and deko3d keeps the ordinary GX2 command path.
+  builds there. On Switch it currently hangs during load (`hdPartsLayout_c::prepare`), so plain
+  is the Switch default (fast remains opt-in and works up to the load screen); ThinLTO and Vulkan
+  native draw packets are off regardless: GCC has no ThinLTO and deko3d keeps the ordinary GX2 path.
 - Building it from source: macOS, Android and Switch. In setup: macOS, Linux (the Steam Deck too) and
   Windows (below); Linux and Windows are untested on real machines so far (CI builds and checks their parts).
 
@@ -94,8 +95,10 @@ The Switch build supports the decomp version directly. It accepts a **USA versio
 `WWHD_DECOMP=ON`, `WWHD_DECOMP_GAME=<game folder>` and `WWHD_GEN_DIR=build/gen-decomp`:
 
 The European build is **plain mode only** (`WWHD_DECOMP_FAST=OFF`; configuring fast mode with an EU
-game is refused — EU fast mode is keyed and links, but crashes in Eden smoke in shadow-layer init
-(register-exact native entries); USA fast mode works and is verified in Eden). `gen.py` identifies the region from the RPX, glue-checks the decompiled sources
+game is refused). Fast mode on Switch (both regions) currently hangs in the load screen
+(`hdPartsLayout_c::prepare` type loop, Eden-verified 2026-12-10), so plain is the Switch default;
+plain EU reaches the title screen at 30 fps in Eden. EU fast mode itself is fully keyed (canonical-image
+decl lint, EU-translated native rules/accessor/stackarg, EU hinc) and links with native entries on. `gen.py` identifies the region from the RPX, glue-checks the decompiled sources
 against a synthetic canonical-addressed image built from the EU RPX, rewrites canonical addresses to
 EU addresses in the glued sources and mirrored headers, and writes an EU-native guest image. Functions
 whose USA form does not hold on EU are listed in `tools/decomp_build/source_usa_only.txt` (`recomp`:
