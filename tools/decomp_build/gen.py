@@ -685,7 +685,20 @@ def _eu_unmappable(build, a):
         return True
 
 
+# Canonical entries the EU build map cannot place (the canonical address falls inside a
+# differently-compiled EU function, so builds.py has no mapping), with their EU entries
+# verified by body comparison against the USA recompiled original:
+# - 025FC444 hdTextUnit_c::putPlayerName: inside canonical putCharacters (025FC3D0, USA-only);
+#   the EU entry is the EU-only function at 025FC700 (identical body). Glue stubs calling it
+#   by the canonical address dispatched to an unmapped address on EU hardware.
+EU_ADDR_OVERRIDES = {
+    0x025FC444: 0x025FC700,
+}
+
+
 def _eu_conv(build, a):
+    if getattr(build, "name", None) == "EU" and a in EU_ADDR_OVERRIDES:
+        return EU_ADDR_OVERRIDES[a]
     clo, chi = build.bounds["code"]
     dlo, dhi = build.bounds["data"]
     if clo <= a < chi:
