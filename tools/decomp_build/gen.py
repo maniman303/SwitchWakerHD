@@ -286,8 +286,14 @@ GABIFIX_PATCHES = [
         # addresses assigned through gptr (TEXTURE_TRANSFORM_VTABLE 0x1016EFC4 stored as 7D2EEFC4,
         # then RenderUniformPair::prepare branched to 0). Window pointers convert by subtraction;
         # anything else already carries the guest address.
+        # Guest pointer arithmetic wraps in 32 bits, so a native pointer computed from a guest
+        # pointer can sit one wrap (2^32) either side of the window: sort's
+        # reinterpret_cast<be<u8>*>(node) - (u32)offset with offset -8 subtracts 0xFFFFFFF8 in
+        # 64-bit (node - 4GB + 8), and an INT_MIN atan-table index adds 2^32. Accept that range
+        # and wrap back to the guest address instead of truncating the host pointer (the EU
+        # plain hybrid crashed in compareParameterBlendEntries on exactly those slots).
         ("inline u32 ea(const void* p) { return p ? (u32)((const uint8_t*)p - PPC_MEM_BASE) : 0u; }",
-         "inline u32 ea(const void* p) {\n    if (!p) return 0u;\n    const uintptr_t a = (uintptr_t)p;\n    if (a - (uintptr_t)PPC_MEM_BASE < 0x100100000ull) return (u32)(a - (uintptr_t)PPC_MEM_BASE);\n    return (u32)a;\n}"),
+         "inline u32 ea(const void* p) {\n    if (!p) return 0u;\n    const intptr_t d = (intptr_t)((uintptr_t)p - (uintptr_t)PPC_MEM_BASE);\n    if (d >= (intptr_t)-0x100000000ll && d < (intptr_t)0x100100000ll + (intptr_t)0x100000000ll) return (u32)d;\n    return (u32)(uintptr_t)p;\n}"),
     ]),
     ("wwhd_src/include/SSystem/SComponent/c_lib_callsig_t60.h", [
         ("#if !defined(_WIN32)\n#include <dlfcn.h>\n#else\n",
