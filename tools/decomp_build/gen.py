@@ -321,6 +321,18 @@ GABIFIX_PATCHES = [
     ("wwhd_src/include/libjpeg/jdhuff.h", [
         ("DEFAULT-ASSIGN", r"savable_state& operator=\(const savable_state& rhs\)"),
     ]),
+    # hdUiFrameController::play/playAlternate drop the rate their callers (playAnimationEntry/
+    # playAnimationEntryAlternate) pass in f1: the originals tail-call the animator's startPlayback
+    # with f1 forwarded, the decomp header calls it with (this, loop) only, so the animator reads
+    # its speed from whatever f1 happens to hold (the title logo played backwards at speed -1 when
+    # the fast build's codegen left -1.0f there). Take the rate and forward it; gen.py patches the
+    # two call sites in hd_ui_020032F4.cpp to pass it.
+    ("wwhd_src/include/hd/hd_ui_020032F4.h", [
+        ("    u32 play() {\n        u32 target = mVtable->mPlay.get();\n        u32 loop = mResource->mLoopMode == 1 ? 1 : 0;\n        return gabi::call_ptr<u32>(target, this, loop);",
+         "    u32 play(f32 rate) {\n        u32 target = mVtable->mPlay.get();\n        u32 loop = mResource->mLoopMode == 1 ? 1 : 0;\n        return gabi::call_ptr<u32>(target, this, loop, rate);"),
+        ("    u32 playAlternate() {\n        u32 target = mVtable->mPlayAlternate.get();\n        u32 loop = mResource->mLoopMode == 1 ? 1 : 0;\n        return gabi::call_ptr<u32>(target, this, loop);",
+         "    u32 playAlternate(f32 rate) {\n        u32 target = mVtable->mPlayAlternate.get();\n        u32 loop = mResource->mLoopMode == 1 ? 1 : 0;\n        return gabi::call_ptr<u32>(target, this, loop, rate);"),
+    ]),
 ]
 
 
@@ -1187,6 +1199,9 @@ def _main():
                     help="fast mode: call_ptr / tail_ptr with a cached target per call site (OUT_DIR/hinc)")
     ap.add_argument("--stackarg", action="store_true",
                     help="fast mode: constant-address do_call sites of the stack-argument callees as gabi::do_call_sa")
+    ap.add_argument("--anim-rate-fix", action="store_true",
+                    help="Switch (gabifix headers): hdUiFrameController::play forwards the rate its "
+                         "callers pass (see the gabifix patch for hd_ui_020032F4.h)")
     ap.add_argument("--guest-hooks", metavar="FILE",
                     help="fast mode: the game functions the code mods hook (one hex address per line, # comments): "
                          "never entered natively (native_rules.py: callee=guest), listed in hooks.cpp (kGuestHooked)")
@@ -1223,12 +1238,9 @@ def _main():
     if to_glue:
         n_assets = gluer.assets()  # also the game image, before the workers read it
     write_if_changed(os.path.join(out, "region.txt"), gluer.build.name + "\n")
-    if gluer.eu and (a.hooked_bodies or a.hcall or a.ptr_ic or a.stackarg):
-        # EU fast mode is keyed and links (native_rules EU glue-address translation, canonical-image
-        # decl lint, EU handoff keys), but fast mode hangs in hdPartsLayout_c::prepare during load on
-        # Switch (both regions; plain runs to the title screen at 30 fps in Eden).
-        sys.exit("gen.py: the EU decomp build is plain mode only for now (fast mode hangs in load); "
-                 "drop --hooked-bodies/--hcall/--ptr-ic/--stackarg")
+    # EU fast mode was refused here for hanging in hdPartsLayout_c::prepare during load on Switch
+    # (both regions). The gabifix ea() wrap fix (guest pointer arithmetic wrapping by 2^32 in
+    # native code) may have been that hang's cause; EU fast is allowed again to test it.
     if to_glue:
         # autoglue takes most of the time: the sources in parallel (each worker loads the image once)
         with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, a.jobs), initializer=_glue_worker_init,
@@ -1281,6 +1293,16 @@ def _main():
                 rewritten.add(s)
                 n_sa += k
         print("decomp: fast mode (stackarg): %d do_call sites as do_call_sa" % n_sa)
+    # hdUiFrameController::play/playAlternate forward the rate (gabifix header patch above):
+    # pass playAnimationEntry's rate argument through instead of dropping it (Switch builds only:
+    # the gabifix header they compile against carries the new signature)
+    for s in sorted(texts) if a.anim_rate_fix else []:
+        if s.endswith("hd/hd_ui_020032F4.cpp"):
+            texts[s], k1 = re.subn(r"controller->play\(\)", "controller->play(rate)", texts[s])
+            texts[s], k2 = re.subn(r"controller->playAlternate\(\)", "controller->playAlternate(rate)", texts[s])
+            if k1 + k2:
+                rewritten.add(s)
+                print("decomp: anim play rate forwarded in %s (%d sites)" % (s, k1 + k2))
     n_glued = len(glued)  # (the glued copies are written below, after the EU rewrite)
 
     owner = {}          # addr -> (unit, name, used)
@@ -1388,7 +1410,10 @@ def _main():
     write_if_changed(os.path.join(out, "decomp_hooks.txt"), "\n".join(lines) + "\n")
     write_if_changed(os.path.join(out, "excluded.txt"), "".join(
         "%08X %-28s %-40s %s\n" % e for e in sorted(excluded)))
-    write_if_changed(os.path.join(out, "hooked.txt"), "".join("%08X\n" % x for x in hooked))
+    # build addresses, like guest_hooked.txt below: native_rules.py compares them against the build's
+    # (EU) declaration keys; canonical keys left every EU hooked function native-enterable, bypassing
+    # its runtime hook (the port's true60/interp/aspect gates in hook_X) on decompiled call paths
+    write_if_changed(os.path.join(out, "hooked.txt"), "".join("%08X\n" % baddr(x) for x in hooked))
     write_if_changed(os.path.join(out, "functions.tsv"), "".join(
         "%08X\t%s\t%s\n" % (baddr(x), owner[x][0], owner[x][1]) for x in listed))
 

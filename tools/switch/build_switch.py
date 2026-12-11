@@ -66,7 +66,7 @@ def clean_env(dkp):
     """the build's whole environment: the pinned toolchain's folders first, then the system's own minimum"""
     keep = ("SystemRoot", "SYSTEMROOT", "windir", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
             "PATHEXT", "COMSPEC", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "HOME", "USER", "LOGNAME",
-            "TMPDIR")
+            "TMPDIR", "LOCALAPPDATA", "APPDATA")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     # cmake's folder when there is one (the game's build needs it; the forwarder's pinned build does not)
     tools = [os.path.join(dkp, "tools", "bin"), os.path.join(dkp, "devkitA64", "bin")] + \
@@ -218,6 +218,9 @@ def main(argv=None):
                  "-DWWHD_NACP_NAME=" + a.name,
                  "-DWWHD_NRO_ICON=" + icon.replace("\\", "/"),
                  "-DPython3_EXECUTABLE=" + sys.executable.replace("\\", "/"),
+                 # the Switch toolchain's FIND_ROOT_PATH_MODE_PROGRAM hides the host PATH from
+                 # find_program (ccache in Scripts was NOTFOUND): search this Python's Scripts too
+                 "-DCMAKE_PROGRAM_PATH=" + os.path.join(sys.prefix, "Scripts").replace("\\", "/"),
                  "-DGEN_DIR=" + os.path.abspath(gen_dir).replace("\\", "/")]
     if decomp:
         game_dir = os.environ.get("WWHD_DECOMP_GAME") or os.path.join(ROOT, "game")
@@ -238,6 +241,12 @@ def main(argv=None):
                       "-DWWHD_DECOMP_GAME=" + os.path.abspath(game_dir).replace("\\", "/")]
         if os.environ.get("WWHD_DECOMP_FAST"):
             configure.append("-DWWHD_DECOMP_FAST=" + os.environ["WWHD_DECOMP_FAST"])
+        # level-1 fast features on a plain build (TP cache / guest lcall), forwarded like FAST;
+        # fast-minimal builds forward every WWHD_DECOMP_FAST_* / WWHD_NATIVE_DRAW* switch too
+        for _v in sorted(os.environ):
+            if _v.startswith(("WWHD_DECOMP_TP_", "WWHD_DECOMP_FAST_", "WWHD_NATIVE_DRAW")) \
+               and _v not in ("WWHD_DECOMP_FAST",) and os.environ.get(_v):
+                configure.append("-D%s=%s" % (_v, os.environ[_v]))
         # guest mods on a decomp build (docs/decomp-build.md): the built-in mods' folder and the
         # game functions they hook, forwarded explicitly (clean_env would drop them otherwise)
         if os.environ.get("WWHD_DECOMP_GUEST_HOOKS"):

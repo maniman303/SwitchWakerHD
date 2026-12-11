@@ -69,7 +69,10 @@ option(WWHD_DECOMP_RUNTIME_ONLY "decomp build: the runtime only, for packaging (
 # below it are hashed as relative ones, so build directories laid out alike share hits); CCACHE_NOHASHDIR keeps the
 # working directory out of the hash. An explicit CMAKE_<LANG>_COMPILER_LAUNCHER wins. The normal build is not affected.
 if(WWHD_DECOMP)
-  find_program(WWHD_CCACHE_PROGRAM ccache)
+  # NO_CMAKE_FIND_ROOT_PATH: the Switch toolchain's FIND_ROOT_PATH_MODE_PROGRAM=ONLY would
+  # otherwise hide a host-installed ccache (e.g. in the build Python's Scripts, passed via
+  # CMAKE_PROGRAM_PATH by build_switch.py) from the search
+  find_program(WWHD_CCACHE_PROGRAM ccache NO_CMAKE_FIND_ROOT_PATH)
   set(ccache_default OFF)
   if(WWHD_CCACHE_PROGRAM)
     set(ccache_default ON)
@@ -94,7 +97,8 @@ if(WWHD_DECOMP)
     if(WWHD_DECOMP_CCACHE_BASEDIR)
       set(base "${WWHD_DECOMP_CCACHE_BASEDIR}")
     endif()
-    set(launcher "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${base}" CCACHE_NOHASHDIR=1 "${WWHD_CCACHE_PROGRAM}")
+    # CCACHE_DIR explicit: the pinned build env has no LOCALAPPDATA for ccache's default location
+    set(launcher "${CMAKE_COMMAND}" -E env "CCACHE_BASEDIR=${base}" CCACHE_NOHASHDIR=1 "CCACHE_DIR=${base}/build/ccache" "${WWHD_CCACHE_PROGRAM}")
     set(CMAKE_C_COMPILER_LAUNCHER ${launcher})
     set(CMAKE_CXX_COMPILER_LAUNCHER ${launcher})
     message(STATUS "decomp build: compiling through ccache (${WWHD_CCACHE_PROGRAM}, base ${base}; -DWWHD_DECOMP_CCACHE=OFF: without)")
@@ -285,6 +289,9 @@ function(wwhd_decomp_configure)
   if(WWHD_DECOMP_FAST AND WWHD_DECOMP_FAST_STACKARG)  # (gen.py: do_call sites of the stack-argument callees as do_call_sa)
     list(APPEND gen_extra --stackarg)
   endif()
+  if(WWHD_SWITCH)  # (gen.py: hdUiFrameController::play forwards its rate; needs the gabifix header below)
+    list(APPEND gen_extra --anim-rate-fix)
+  endif()
   # WWHD_DECOMP_RUNTIME_ONLY (the release's part): no units and no game; the options above are declared all the same,
   # so wwhd_decomp_link gives the runtime and the recorded unit flags the mode's switches
   if(WWHD_DECOMP_RUNTIME_ONLY)
@@ -306,9 +313,8 @@ function(wwhd_decomp_configure)
     string(STRIP "${_wwhd_region}" _wwhd_region)
   endif()
   set(WWHD_DECOMP_REGION "${_wwhd_region}" CACHE STRING "decomp build: game region (gen.py)" FORCE)
-  if(WWHD_DECOMP_REGION STREQUAL "EU" AND WWHD_DECOMP_FAST)
-    message(FATAL_ERROR "WWHD_DECOMP: the EU decomp build is plain mode only for now (fast mode hangs in load); reconfigure with -DWWHD_DECOMP_FAST=OFF")
-  endif()
+  # EU fast mode was refused here for hanging in load (hdPartsLayout_c::prepare); allowed again
+  # since the gabifix ea() wrap fix to test whether that was the hang's cause.
   message(STATUS "decomp: game region ${WWHD_DECOMP_REGION}")
   include("${WWHD_DECOMP_OUT}/units.cmake")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${WWHD_DECOMP_GEN_DEPENDS})
@@ -969,6 +975,15 @@ function(wwhd_decomp_link target)
     target_compile_definitions(${target} PRIVATE WWHD_DECOMP_FAST_NATIVE_MATH=1)
     set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_native_math.cpp"
                  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off -fno-fast-math)
+    # the ports read their constants at canonical data addresses (hostrt_native_math.cpp); a non-USA region
+    # shifts the data segment there (tools/recomp/builds.py data_steps: one run over 0x1018A5C0..0x1018A990)
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import sys; sys.path.insert(0, '${CMAKE_SOURCE_DIR}/tools/recomp'); import builds; b = builds.by_name('${WWHD_DECOMP_REGION}'); st = b.data_steps(); f = lambda a: [sh for cs, sh in st if cs <= a][-1]; ss = {f(a) for a in (0x1018A5C0, 0x1018A850, 0x1018A990, 0x1018A6D7)}; assert len(ss) == 1, ss; print(ss.pop())"
+                    RESULT_VARIABLE _nmath_rc OUTPUT_VARIABLE _nmath_shift ERROR_VARIABLE _nmath_err OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _nmath_rc EQUAL 0)
+      message(FATAL_ERROR "decomp: native-math data shift query failed for region ${WWHD_DECOMP_REGION}:\n${_nmath_err}")
+    endif()
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_native_math.cpp"
+                 APPEND PROPERTY COMPILE_DEFINITIONS "WWHD_NMATH_DATA_SHIFT=${_nmath_shift}")
   endif()
   if(unit_ir AND whole_lto)  # the final link runs ThinLTO over the units' bitcode
     if(liblto)  # Apple ld (its ThinLTO picks its own backend jobs; WWHD_DECOMP_FAST_LTO_JOBS does not apply)

@@ -815,6 +815,23 @@ def rules(src, out, gen_dir, strict=False, decl_path=None, lift=(), a3_fn=False,
             r.append("guest mod hook")
         if a in fx:
             r.append("framexact")
+        # Delegate::invoke bodies tail-call their target with only the adjusted receiver in r3,
+        # relying on the caller's remaining argument registers (r4=record for drawShadowCascade)
+        # surviving untouched. Their decl reads only r3, so a fast native entry (ptr-ic direct
+        # call) loses r4 and the target dereferences garbage. Keep them guest-entered (the guest
+        # entry preserves the Cpu registers; the native body then runs all the same).
+        # Same passthrough shape: J3DU_invokeCallback forwards one explicit arg (the callback)
+        # while drawBefore reads its emitter argument from the inherited r4.
+        # hdFaderMgr_c::isDone (02728CD4): its only caller, mDoGph_displayControlOne, tail-calls it
+        # with the fade-out duration in r4; the original forwards r4 untouched to the task fader's
+        # startFadeOut (vtable slot mIsDone, +0x1C) while the decompiled body passes (task) only.
+        # Its decl reads only r3 (the body itself never reads r4), so a native entry loses the
+        # duration and every scene fade-out ran with time 0 (an instant cut) in fast mode.
+        _nm = dec[a][1]
+        if ("Delegate" in _nm and "::invoke" in _nm) or \
+           _nm.rstrip().endswith("::drawBefore") or "invokeCallback" in _nm or \
+           _nm.rstrip().endswith("hdFaderMgr_c::isDone"):
+            r.append("delegate-invoke")
         note = []
         if park is None:
             (r if strict else note).append("may park (no code image)")

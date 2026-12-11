@@ -26,9 +26,14 @@ thread_local bool g_fmod_capped = false;
 #endif
 namespace {
 
-// the game's constants (.rodata of the RPX in guest memory)
-inline double k32(uint32_t ea) { return ldf32(ea); }
-inline double k64(uint32_t ea) { return ldf64(ea); }
+// the game's constants (.rodata of the RPX in guest memory) at canonical (USA) addresses; a non-USA
+// region shifts the data segment (one run over this range in every region: cmake/Decomp.cmake passes
+// WWHD_NMATH_DATA_SHIFT from tools/recomp/builds.py data_steps; 0 = USA, the difftest's image)
+#ifndef WWHD_NMATH_DATA_SHIFT
+#define WWHD_NMATH_DATA_SHIFT 0
+#endif
+inline double k32(uint32_t ea) { return ldf32(ea + (uint32_t)(int32_t)WWHD_NMATH_DATA_SHIFT); }
+inline double k64(uint32_t ea) { return ldf64(ea + (uint32_t)(int32_t)WWHD_NMATH_DATA_SHIFT); }
 
 // 028F5E98: (double)n for a 32-bit signed n, rounded to single (the 0x43300000 bias trick, then frsp)
 inline double int_to_single(uint32_t n) {
@@ -105,7 +110,7 @@ double sqrt_n(double x, uint32_t& err) {
         double f12 = f0 / x;
         const uint64_t xb = f64_as_u64(x);
         const uint32_t hi = (uint32_t)(xb >> 32);
-        const uint32_t t = (uint32_t)(int32_t)(int8_t)ld8(0x1018A5D8u + (rotl32(hi, 19) & 0xFFu));
+        const uint32_t t = (uint32_t)(int32_t)(int8_t)ld8(0x1018A5D8u + (uint32_t)(int32_t)WWHD_NMATH_DATA_SHIFT + (rotl32(hi, 19) & 0xFFu));
         const uint32_t g = (uint32_t)((int32_t)hi >> 1) + 0x1FF75069u - (t << 9);
         double f8 = u64_as_f64((uint64_t)g << 32 | (uint32_t)xb);
         const double f13 = k64(0x1018A5D0u);
