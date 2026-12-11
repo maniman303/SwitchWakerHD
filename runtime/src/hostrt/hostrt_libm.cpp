@@ -13,6 +13,12 @@
 #ifdef WWHD_DECOMP_FAST_LIBM
 #include "hostrt_impl.h"
 
+// the sqrtf constants below are at canonical data addresses; a non-USA region shifts the data
+// segment there (WWHD_NMATH_DATA_SHIFT, cmake/Decomp.cmake, as in hostrt_native_math.cpp)
+#ifndef WWHD_NMATH_DATA_SHIFT
+#define WWHD_NMATH_DATA_SHIFT 0
+#endif
+
 extern "C" void imp_coreinit___gh_set_errno(Cpu* c);
 
 namespace hostrt {
@@ -36,7 +42,7 @@ void sqrtf_028F4384(Cpu* __restrict c) {
     stf32(r11 + 0xFFFFFFF8u, f31_0);                                         // stfs f31, -8(r11)
     st32(r11 + 0x00000004u, r0);                                             // stw r0, 4(r11)
     r12 = 0x10190000u;
-    { double v = ldf32(r12 + 0xFFFFA848u); f31_0 = v; f31_1 = v; }
+    { double v = ldf32(r12 + 0xFFFFA848u + (uint32_t)(int32_t)WWHD_NMATH_DATA_SHIFT); f31_0 = v; f31_1 = v; }
     cr_set_f(c, 0, f1_0, f31_0);
     if (c->cr[1]) {
         stf32(r1 + 0x00000008u, f1_0);
@@ -50,7 +56,7 @@ void sqrtf_028F4384(Cpu* __restrict c) {
         { double v = to_single(f13_0 + f0_0); f13_0 = v; f13_1 = v; }
         r12 = 0x10190000u;
         { double v = to_single(f1_0 / f13_0); f1_0 = v; f1_1 = v; }
-        { double v = ldf32(r12 + 0xFFFFA84Cu); f0_0 = v; f0_1 = v; }
+        { double v = ldf32(r12 + 0xFFFFA84Cu + (uint32_t)(int32_t)WWHD_NMATH_DATA_SHIFT); f0_0 = v; f0_1 = v; }
         { double v = to_single(f13_0 * round25(f0_0) + f1_0); f31_0 = v; f31_1 = v; }
     } else {
         cr_set_f(c, 0, f1_0, f31_0);

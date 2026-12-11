@@ -975,14 +975,19 @@ function(wwhd_decomp_link target)
     target_compile_definitions(${target} PRIVATE WWHD_DECOMP_FAST_NATIVE_MATH=1)
     set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_native_math.cpp"
                  APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off -fno-fast-math)
-    # the ports read their constants at canonical data addresses (hostrt_native_math.cpp); a non-USA region
-    # shifts the data segment there (tools/recomp/builds.py data_steps: one run over 0x1018A5C0..0x1018A990)
+  endif()
+  if(WWHD_DECOMP_FAST AND WWHD_DECOMP_FAST_LIBM)
+    # the ports read their constants at canonical data addresses (hostrt_native_math.cpp and the
+    # sqrtf port in hostrt_libm.cpp); a non-USA region shifts the data segment there
+    # (tools/recomp/builds.py data_steps: one run over 0x1018A5C0..0x1018A990)
     execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import sys; sys.path.insert(0, '${CMAKE_SOURCE_DIR}/tools/recomp'); import builds; b = builds.by_name('${WWHD_DECOMP_REGION}'); st = b.data_steps(); f = lambda a: [sh for cs, sh in st if cs <= a][-1]; ss = {f(a) for a in (0x1018A5C0, 0x1018A850, 0x1018A990, 0x1018A6D7)}; assert len(ss) == 1, ss; print(ss.pop())"
                     RESULT_VARIABLE _nmath_rc OUTPUT_VARIABLE _nmath_shift ERROR_VARIABLE _nmath_err OUTPUT_STRIP_TRAILING_WHITESPACE)
     if(NOT _nmath_rc EQUAL 0)
       message(FATAL_ERROR "decomp: native-math data shift query failed for region ${WWHD_DECOMP_REGION}:\n${_nmath_err}")
     endif()
     set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_native_math.cpp"
+                 APPEND PROPERTY COMPILE_DEFINITIONS "WWHD_NMATH_DATA_SHIFT=${_nmath_shift}")
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_libm.cpp"
                  APPEND PROPERTY COMPILE_DEFINITIONS "WWHD_NMATH_DATA_SHIFT=${_nmath_shift}")
   endif()
   if(unit_ir AND whole_lto)  # the final link runs ThinLTO over the units' bitcode
