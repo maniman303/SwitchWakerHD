@@ -244,11 +244,22 @@ class NativeRulesTest(unittest.TestCase):
         self.assertEqual(tok[F(2)], "decl=-")                # not in the table
         native_rules.unit_headers(self.out, lines)
         h = open(self.out + "/native/0.h").read()
-        self.assertIn("{0x%08Xu, 5u, %du}," % (F(6), 7 | 8 | 1 << 8 | 1 << 16), h)
-        self.assertIn("{0x%08Xu, 13u, %du}," % (F(14), 7 | 8 | 8 << 12), h)
+        self.assertIn("{0x%08Xu, 5u, %du}," % (F(6), 7 | 8 | 1 << 8 | 1 << 16 | 1 << 25), h)  # (light): exact, clean body
+        self.assertIn("{0x%08Xu, 13u, %du}," % (F(14), 7 | 8 | 8 << 12 | 1 << 25), h)  # (light) too
         self.assertIn("{0x%08Xu, 4u, 5u}," % F(5), h)
         hb = open(self.out + "/native/1.h").read()
-        self.assertIn("{0x%08Xu, 5u, %du}," % (F(6), 5 | 8 | 1 << 8 | 1 << 16), hb)  # the lean call's native entry
+        self.assertIn("{0x%08Xu, 5u, %du}," % (F(6), 5 | 8 | 1 << 8 | 1 << 16 | 1 << 25), hb)  # the lean call's native entry
+
+    def test_light_bit(self):
+        """(light) note -> NativeInfo bit 25 in unit_headers (gabi.h NativeScope light scope)"""
+        F = self.F
+        decl = os.path.join(self.tmp.name, "handoff.tsv")
+        open(decl, "w").write("%08X\texact\t1r0f\ta.cpp\tf6\t-\n" % F(6))
+        lines = native_rules.rules(self.src, self.out, self.gen, False, decl)
+        lines = [l.replace("decl=", "(light) decl=", 1) if l.startswith("%08X" % F(6)) else l for l in lines]
+        native_rules.unit_headers(self.out, lines)
+        h = open(self.out + "/native/0.h").read()
+        self.assertIn("{0x%08Xu, 5u, %du}," % (F(6), 7 | 8 | 1 << 8 | 1 << 16 | 1 << 25), h)
 
 
     def test_under_declared(self):
@@ -280,6 +291,33 @@ class NativeRulesTest(unittest.TestCase):
         self.assertIsNone(native_rules.a3_precise(p, [(0x02000100, (3, 0), (4, 0), "shim"), (0x02000400, (-1, -1), (0, 0), "shim")]))
         self.assertIsNone(native_rules.a3_precise(p, [(0x02000400, (-1, -1), (0, 0), "exact")]))
         self.assertIsNone(native_rules.a3_precise(p, [(0x02000100, (0, 0), (1, 0), "exact")]))
+
+    def test_a3_precise_narrow(self):
+        """--a3-fn exact under-pass: only the glued bodies calling the stub by name need A3; a helper in the
+        source or a header inline calling it keeps the whole source"""
+        F = self.F
+        os.makedirs(self.src + "/wwhd_src/include", exist_ok=True)
+        os.makedirs(self.src + "/wwhd_src/c", exist_ok=True)
+        p = self.src + "/wwhd_src/c/a3n.cpp"
+        src = ("u32 stubUnder(u32);\n"
+               "void caller1(u32 x) { WWHD_GLUE_FUNC(0x%08X, void, x); stubUnder(x); }\n"
+               "void clean1(u32 x) { WWHD_GLUE_FUNC(0x%08X, void, x); }\n"
+               "u32 stubUnder(u32 wwhd_p0) { return gabi::lcall<0x%08X, u32>(wwhd_p0); } /* other unit (ext) */\n"
+               "/* WWHD glue\next %08X u32 stubUnder(u32)\n*/\n" % (F(20), F(21), F(1), F(1)))
+        open(p, "w").write(src)
+        native_rules.a3_reset()
+        self.assertEqual(native_rules.a3_precise(p, [(F(1), (1, 0), (2, 0), "exact")]), {F(20)})
+        open(p, "a").write("static u32 helperU(u32 x) { return stubUnder(x); }\n")
+        self.assertIsNone(native_rules.a3_precise(p, [(F(1), (1, 0), (2, 0), "exact")]))
+        src2 = src.replace("void clean1(u32 x) { WWHD_GLUE_FUNC(0x%08X, void, x); }" % F(21),
+                           "void clean1(u32 x) { WWHD_GLUE_FUNC(0x%08X, void, x); gabi::call_ptr_ic<u32>(x, x); }" % F(21))
+        open(p, "w").write(src2)
+        self.assertEqual(native_rules.a3_precise(p, [(F(1), (1, 0), (2, 0), "exact")]), {F(20), F(21)})
+        open(p, "w").write(src)
+        open(self.src + "/wwhd_src/include/c.h", "w").write("u32 stubUnder(u32);\ninline u32 wrapU(u32 x) { return stubUnder(x); }\n")
+        native_rules.a3_reset()
+        self.assertIsNone(native_rules.a3_precise(p, [(F(1), (1, 0), (2, 0), "exact")]))
+        native_rules.a3_reset()
 
     def test_result_stub_callers(self):
         """A3 for a stub that declares a result its definition never sets goes to the bodies that call it, in any source

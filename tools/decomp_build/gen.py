@@ -293,7 +293,54 @@ GABIFIX_PATCHES = [
         # and wrap back to the guest address instead of truncating the host pointer (the EU
         # plain hybrid crashed in compareParameterBlendEntries on exactly those slots).
         ("inline u32 ea(const void* p) { return p ? (u32)((const uint8_t*)p - PPC_MEM_BASE) : 0u; }",
-         "inline u32 ea(const void* p) {\n    if (!p) return 0u;\n    const intptr_t d = (intptr_t)((uintptr_t)p - (uintptr_t)PPC_MEM_BASE);\n    if (d >= (intptr_t)-0x100000000ll && d < (intptr_t)0x100100000ll + (intptr_t)0x100000000ll) return (u32)d;\n    return (u32)(uintptr_t)p;\n}"),
+         "inline u32 ea(const void* p) {\n    if (!p) return 0u;\n    const intptr_t d = (intptr_t)((uintptr_t)p - (uintptr_t)PPC_MEM_BASE);\n    if ((uint64_t)(d + (intptr_t)0x100000000ll) < 0x300100000ull) return (u32)d;\n    return (u32)(uintptr_t)p;\n}"),
+        # GABI_PASS_TS: cache the thread block pointer in an inline thread_local instead of the
+        # out-of-line gabi_ts_pass() call (which re-ran the tp-table search per call; the block is
+        # the thread's for its life, per gabi.h). Switch has no fork, so no atfork invalidation is
+        # needed here; the out-of-line gabi_ts_pass (glue.cpp) keeps its own cache for direct callers.
+        # (A static slot table keyed by an inline-mrs thread pointer measured worse at title:
+        # acquire loads per call plus slot collisions across threads; the thread_local access
+        # itself is one __aarch64_read_tp call, cheaper than both.)
+        ("extern \"C\" [[gnu::const]] __attribute__((visibility(\"default\"))) ThreadState* gabi_ts_pass();\n#define GABI_TLS_ (*::gabi::gabi_ts_pass())\n#define GABI_BODY_TS_ (*::gabi::gabi_ts_pass())",
+         "extern \"C\" [[gnu::const]] __attribute__((visibility(\"default\"))) ThreadState* gabi_ts_pass();\n"
+         "inline thread_local ThreadState* gabi_ts_cached = nullptr;\n"
+         "[[gnu::always_inline]] inline ThreadState* gabi_ts_fast() {\n"
+         "    if (__builtin_expect(!gabi_ts_cached, 0)) gabi_ts_cached = &tls_fast();\n"
+         "    return gabi_ts_cached;\n"
+         "}\n"
+         "#define GABI_TLS_ (*::gabi::gabi_ts_fast())\n#define GABI_BODY_TS_ (*::gabi::gabi_ts_fast())"),
+        # PPC NaN propagation off on Switch (parity with the recompiled build, NAN_PROPAGATION=False
+        # in tools/recomp/ppc2c.py): ppc_nan2/ppc_nan3 become the plain host result. The verify
+        # harness (desktop) keeps the submodule semantics; only this GCC/Switch copy changes.
+        ("template <class T> inline T ppc_nan2(T x, T y, T r, T dflt) {\n    if (x != x) return ppc_qnan(x); if (y != y) return ppc_qnan(y); return r != r ? dflt : r; }",
+         "template <class T> inline T ppc_nan2(T, T, T r, T) { return r; }"),
+        ("template <class T> inline T ppc_nan3(T a, T b, T c, T r, T dflt) {\n    if (a != a) return ppc_qnan(a); if (b != b) return ppc_qnan(b); if (c != c) return ppc_qnan(c); return r != r ? dflt : r; }",
+         "template <class T> inline T ppc_nan3(T, T, T, T r, T) { return r; }"),
+        # light scope (NativeInfo bit 25, native_rules.py): a register-exact body with no frame,
+        # Local, Cpu or guest/indirect-call feature keeps its caller's current/frame_ctx/
+        # decomp_running/native_depth (nothing in it reads the saved state; its outgoing calls
+        # are all native with full arguments). TP_CACHE NativeScope only (the Switch build's).
+        ("    bool exact = false; /* a register-exact native entry: C++ arguments and result only (no ArgPack, no store_ret) */",
+         "    bool exact = false; /* a register-exact native entry: C++ arguments and result only (no ArgPack, no store_ret) */\n    bool light = false; /* bit 25: no frame/local/guest-call state to keep */"),
+        ("        saved_current = t.current;\n        saved_fc = t.frame_ctx;\n        t.frame_ctx = nullptr; /* the callee's guest calls take do_call's plain path (no automatic frame of its own) */",
+         "        light = (ni.flags >> 25) & 1;\n        saved_current = t.current;\n        saved_fc = t.frame_ctx;\n        if (!light) t.frame_ctx = nullptr; /* the callee's guest calls take do_call's plain path (no automatic frame of its own) */"),
+        ("        saved_running = c->decomp_running;\n        c->decomp_running = (u16)(ni.slot + 1); /* its guest calls get its own call_lr answers */\n        saved_depth = c->native_depth;          /* the runtime's park guard (saturating) */\n        c->native_depth = (u8)(saved_depth + (saved_depth != 255));",
+         "        saved_running = c->decomp_running;\n        if (!light) c->decomp_running = (u16)(ni.slot + 1); /* its guest calls get its own call_lr answers */\n        saved_depth = c->native_depth;          /* the runtime's park guard (saturating) */\n        if (!light) c->native_depth = (u8)(saved_depth + (saved_depth != 255));"),
+        ("            c->native_depth = saved_depth;\n            c->decomp_running = saved_running;",
+         "            if (!light) {\n                c->native_depth = saved_depth;\n                c->decomp_running = saved_running;\n            }"),
+        ("#ifdef GABI_LEAN_ENTRY\n            if (!exact) {\n#endif\n            c->lr = entry_lr;\n            c->r[1] = saved_r1;\n#ifdef GABI_LEAN_ENTRY\n            }\n#endif\n            t.frame_ctx = saved_fc;\n            t.current = saved_current;",
+         "#ifdef GABI_LEAN_ENTRY\n            if (!exact) {\n#endif\n            c->lr = entry_lr;\n            c->r[1] = saved_r1;\n#ifdef GABI_LEAN_ENTRY\n            }\n#endif\n            if (!light) {\n                t.frame_ctx = saved_fc;\n                t.current = saved_current;\n            }"),
+        # be<T> field access fast path (try #14): get()/set() paid load<T>(ea(this)) per access -- the ea()
+        # wrap recovery (sub/add/cmp/csel) plus a base-indexed load, ~7 instructions where a direct load
+        # needs none. When this is a true window pointer (this - PPC_MEM_BASE < 4 GiB unsigned) the ea()
+        # round-trip is the identity, so load/store this directly, byteswapped exactly as load<T>/store<T>
+        # do through gmem. Every other pointer form (raw 32-bit token, ea()'s second acceptance zone at
+        # base+4 GiB..base+0x200100000, host pointer) keeps the old addr() path unchanged -- v1 tested
+        # this >= 4 GiB instead and misread zone-2 pointers (Eden OSPanic isnan assert in cM3dGSph::SetC).
+        ("    T get() const { return load<T>(addr()); }",
+         "    T get() const {\n        if (__builtin_expect((uintptr_t)this - (uintptr_t)PPC_MEM_BASE < 0x100000000ull, 1)) {\n            if constexpr (std::is_same_v<T, f32>) { u32 v; memcpy(&v, this, 4); return f32_from_bits(__builtin_bswap32(v)); }\n            else if constexpr (sizeof(T) == 1) { return *(const T*)this; }\n            else if constexpr (sizeof(T) == 2) { u16 v; memcpy(&v, this, 2); v = __builtin_bswap16(v); T r; memcpy(&r, &v, 2); return r; }\n            else if constexpr (sizeof(T) == 4) { u32 v; memcpy(&v, this, 4); v = __builtin_bswap32(v); T r; memcpy(&r, &v, 4); return r; }\n            else { static_assert(sizeof(T) == 8); u64 v; memcpy(&v, this, 8); v = __builtin_bswap64(v); T r; memcpy(&r, &v, 8); return r; }\n        }\n        return load<T>(addr());\n    }"),
+        ("    void set(T v) { store<T>(addr(), v); }",
+         "    void set(T v) {\n        if (__builtin_expect((uintptr_t)this - (uintptr_t)PPC_MEM_BASE < 0x100000000ull, 1)) {\n            if constexpr (std::is_same_v<T, f32>) { u32 b = __builtin_bswap32(f32_bits(v)); memcpy((void*)this, &b, 4); }\n            else if constexpr (sizeof(T) == 1) { *(T*)this = v; }\n            else if constexpr (sizeof(T) == 2) { u16 b = __builtin_bswap16((u16)(T)v); memcpy((void*)this, &b, 2); }\n            else if constexpr (sizeof(T) == 4) { u32 b = __builtin_bswap32((u32)(T)v); memcpy((void*)this, &b, 4); }\n            else { static_assert(sizeof(T) == 8); u64 b; memcpy(&b, &v, 8); b = __builtin_bswap64(b); memcpy((void*)this, &b, 8); }\n            return;\n        }\n        store<T>(addr(), v);\n    }"),
     ]),
     ("wwhd_src/include/SSystem/SComponent/c_lib_callsig_t60.h", [
         ("#if !defined(_WIN32)\n#include <dlfcn.h>\n#else\n",
@@ -920,6 +967,61 @@ class Glue:
         return res, set(STATIC_DECL.findall(text)), externs
 
 
+_AF_DECL = re.compile(r"gabi::AutoFrame\s+(\w+)\s*\{[^}]*\};")
+_AF_LOCAL = re.compile(r"LocalOf<|gabi::Local<|FrameLocal<|Stack<")
+_AF_INDIRECT = re.compile(r"gabi::(?:call_ptr(?:_ic)?|tail_ptr(?:_ic)?|call_site|call|hcall)\s*[<(]|->\*")
+_FUNC_MARK = re.compile(r"WWHD_(?:GLUE_)?FUNC(?:_R)?\(\s*0x([0-9A-Fa-f]{8})\s*,")
+
+
+def _blank_comments_strings(t):
+    """t with comments and literals blanked to spaces (newlines and offsets kept)"""
+    return re.sub(r"/\*.*?\*/|//[^\n]*|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'", lambda m: re.sub(r"[^\n]", " ", m.group(0)), t, flags=re.S)
+
+
+def strip_unused_autoframes(text):
+    """fast mode: drop `gabi::AutoFrame` declarations a body never uses (the frame object is not
+    referenced again, the body has no Local/FrameLocal/Stack and makes no indirect or guest call):
+    the constructor's slot lookup and FrameCtx writes per entry are dead work there (a native
+    entry nulls frame_ctx anyway, and guest calls without a frame place theirs at r1-16 as
+    do_call_g does for frameless callers). Returns (text, removals). Conservative: any other
+    AutoFrame form, a second declaration, or a mention of the variable keeps the declaration."""
+    bt = _blank_comments_strings(text)
+    spans = []
+    for m in _FUNC_MARK.finditer(bt):
+        o = bt.rfind("{", 0, m.start())
+        if o < 0:
+            continue
+        depth, j = 0, o
+        while j < len(bt):
+            depth += {"{": 1, "}": -1}.get(bt[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        spans.append((o, j))
+    removals = []
+    for o, j in spans:
+        body = bt[o:j]
+        decls = list(_AF_DECL.finditer(body))
+        if len(decls) != 1:
+            continue
+        d = decls[0]
+        rest = body[:d.start()] + body[d.end():]
+        if re.search(r"\b%s\b" % re.escape(d.group(1)), rest):
+            continue
+        if _AF_LOCAL.search(body) or _AF_INDIRECT.search(body):
+            continue
+        removals.append((o + d.start(), o + d.end()))
+    if not removals:
+        return text, 0
+    parts, last = [], 0
+    for a, b in removals:
+        parts.append(text[last:a])
+        parts.append(" " * (b - a))
+        last = b
+    parts.append(text[last:])
+    return "".join(parts), len(removals)
+
+
 def link_statics(text, statics):
     """autoglue writes a file-scope `static T x;` as `T& x = gabi::object_at<T>(ADDR);` without the
     `static`. In the harness every verify unit is its own program, but a game unit here can join several
@@ -1303,6 +1405,16 @@ def _main():
             if k1 + k2:
                 rewritten.add(s)
                 print("decomp: anim play rate forwarded in %s (%d sites)" % (s, k1 + k2))
+    # fast mode: AutoFrame declarations no body uses (strip_unused_autoframes above)
+    if a.hooked_bodies:
+        n_af = 0
+        for s in sorted(texts):
+            texts[s], k = strip_unused_autoframes(texts[s])
+            if k:
+                rewritten.add(s)
+                n_af += k
+        if n_af:
+            print("decomp: fast mode: %d unused AutoFrames removed" % n_af)
     n_glued = len(glued)  # (the glued copies are written below, after the EU rewrite)
 
     owner = {}          # addr -> (unit, name, used)

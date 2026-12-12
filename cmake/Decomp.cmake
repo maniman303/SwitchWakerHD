@@ -543,6 +543,12 @@ function(wwhd_decomp_link target)
     endforeach()
     set(WWHD_DECOMP_NATIVE_AUTOFRAME ON)  # (native_rules.py got --lift autoframe,local,tailptr: GABI_NATIVE_PLACE)
     list(APPEND opts -DGABI_FAST=1 -DGABI_FAST_NE=1)
+    # the recompiled game code builds at -O3 (CMakeLists.txt gamecode); the units' -O2 above is the
+    # harness's level. Fast mode is the perf build: -O3 here too (last -O wins; the FP flags in opts
+    # keep single-precision results exact). Console title: main thread 49.3 -> meas. after this change.
+    # Try #13 (-Os -fno-exceptions -fno-rtti shrink bundle) regressed the title to 14 fps / main
+    # 70.5 ms and was reverted the same day; see docs/title-30fps-worklog.md.
+    list(APPEND opts -O3)
     if(WWHD_DECOMP_FAST_A3_FN)
       list(APPEND opts -DGABI_A3_FN=1)
     endif()
@@ -989,6 +995,15 @@ function(wwhd_decomp_link target)
                  APPEND PROPERTY COMPILE_DEFINITIONS "WWHD_NMATH_DATA_SHIFT=${_nmath_shift}")
     set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_libm.cpp"
                  APPEND PROPERTY COMPILE_DEFINITIONS "WWHD_NMATH_DATA_SHIFT=${_nmath_shift}")
+  endif()
+  if(WWHD_DECOMP_FAST)
+    # the call machinery the fast build lives in (guest-call dispatch, interp gates) is built at the
+    # repository-wide -O2; the recompiled game code and (above) the decomp units build at -O3.
+    # Console title profile: that machinery is ~20% of the game thread in fast mode.
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/runtime/src/decomp/decomp.cpp"
+                 "${CMAKE_SOURCE_DIR}/runtime/src/hostrt/hostrt_fast.cpp"
+                 "${CMAKE_SOURCE_DIR}/runtime/src/interp.cpp"
+                 APPEND PROPERTY COMPILE_OPTIONS -O3)
   endif()
   if(unit_ir AND whole_lto)  # the final link runs ThinLTO over the units' bitcode
     if(liblto)  # Apple ld (its ThinLTO picks its own backend jobs; WWHD_DECOMP_FAST_LTO_JOBS does not apply)

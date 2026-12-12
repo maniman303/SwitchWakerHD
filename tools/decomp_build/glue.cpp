@@ -71,8 +71,22 @@ extern "C" __attribute__((visibility("default"))) gabi::ThreadState* gabi_tp_mis
 /* gabi.h GABI_PASS_TS (the port's WWHD_DECOMP_FAST_PASS_TS): the lookup the bodies share, once per function (declared
  * const there); tls_fast unchanged, out of line. Never inlined: an inlined copy would be one lookup per use again (the
  * inliner runs before the calls are merged), and after link-time inlining of one body into another the two bodies' calls
- * still merge into one; the hit path is a leaf without a frame (13 instructions on arm64) */
-extern "C" __attribute__((visibility("default"), noinline)) gabi::ThreadState* gabi_ts_pass() { return &gabi::tls_fast(); }
+ * still merge into one; the hit path is a leaf without a frame (13 instructions on arm64).
+ * The block is the calling thread's for its life (gabi.h), so cache the pointer per thread instead of re-running the
+ * tp-table search on every call: console title profile had gabi_ts_pass + the tp read at ~14% of the game thread.
+ * A fork clears the forking thread's cache (the atfork child handler runs on that thread). */
+namespace {
+thread_local gabi::ThreadState* ts_cached = nullptr;
+void ts_fork_child() { ts_cached = nullptr; }
+}  // namespace
+extern "C" __attribute__((visibility("default"), noinline)) gabi::ThreadState* gabi_ts_pass() {
+    if (__builtin_expect(!ts_cached, 0)) {
+        static const int atfork = pthread_atfork(nullptr, nullptr, &ts_fork_child);
+        (void)atfork;
+        ts_cached = &gabi::tls_fast();
+    }
+    return ts_cached;
+}
 #endif
 
 #if defined(GABI_FAST) && defined(GABI_TLS_OWNER)

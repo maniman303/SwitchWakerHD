@@ -157,6 +157,21 @@ class GenTest(unittest.TestCase):
         self.assertIn("const uint32_t kFrameExact[] = {0x02000600u};", hooks)
         self.assertIn("const unsigned kNumFrameExact = 1;", hooks)
 
+    def test_strip_unused_autoframes(self):
+        """fast mode: an AutoFrame a body never uses (no Locals, no indirect/guest call) is removed;
+        any other mention of the variable, a Local or an indirect call keeps it"""
+        import gen
+        src = ("void a() { WWHD_GLUE_FUNC(0x02000100, void); gabi::AutoFrame frame{gabi::current_function()}; workA(); }\n"
+               "void b() { WWHD_GLUE_FUNC(0x02000200, void); gabi::AutoFrame frame{gabi::current_function()}; gabi::LocalOf<int> x; }\n"
+               "void c() { WWHD_GLUE_FUNC(0x02000300, void); gabi::AutoFrame frame{gabi::current_function()}; frob(frame); }\n"
+               "void d() { WWHD_GLUE_FUNC(0x02000400, void); gabi::AutoFrame frame{gabi::current_function()}; gabi::call_ptr_ic<void>(x); }\n"
+               "void e() { WWHD_GLUE_FUNC(0x02000500, void); gabi::AutoFrame automatic{gabi::current_function()}; extStub(); }\n")
+        out, n = gen.strip_unused_autoframes(src)
+        self.assertEqual(n, 2)
+        self.assertEqual(out.count("AutoFrame"), 3)
+        self.assertIn("workA();", out)
+        self.assertIn("extStub();", out)
+
     def test_no_frame_exact(self):
         self.run_gen()
         self.assertEqual(self.read("frame_exact.txt"), "")

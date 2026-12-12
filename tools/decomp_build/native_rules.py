@@ -337,6 +337,8 @@ def source_text_features(t):
         if LEAF_BAD.search(blank) or '"' in body:
             fs.add("src:nonleaf")  # --leaf: a guest call form, string literal or gabi state use (never a reason)
         called = set(CALL_NAME.findall(blank))
+        if re.search(r"\(\s*\*|->\*", blank):
+            called.add("<indirect>")  # a deref/member-pointer call: no name to demote by (--light)
         if "src:cpu" in fs and not SRCF_CPU.search(CPU_SP_READ.sub("", body)):
             fs.add("src:cpu_sp")  # the only Cpu access: reads of the stack pointer (see CPU_SP_READ)
         if m.group(1) and not m.group(2) and len(allargs) > 1 and allargs[1].strip() != "void":
@@ -383,6 +385,7 @@ def ret_kind(r):
 FUNC_ADDR = re.compile(r"WWHD_(?:GLUE_)?FUNC(?:_R)?\(\s*0x([0-9A-Fa-f]{8})\s*,")
 RULE_ERRORS = []  # exact callees with an under-declared ext line (main: a configure error)
 LEAF_ERRORS = []  # --leaf: leaves that call a non-leaf decompiled function (main: a configure error)
+LIGHT_ERRORS = []  # light scope: light functions that call a non-light decompiled function (main: a configure error)
 DECL_FIELD = re.compile(r"\bdecl=(?:exact|shim):(\d)r(\d)f:(\d)\b")
 DECL_REGS = re.compile(r"^(\d+)r(\d+)f$")
 
@@ -576,6 +579,7 @@ def a3_header_calls(path, rx, name=None):
     the trees cannot be found. NAME: a literal that every match of RX contains (a header without it is skipped). The
     answer depends only on the trees (read once per run) and RX, so it is memoised by both: result_stub_callers asks
     the same question for every source of a unit (1588 calls, 50 distinct, at decomp a13ed11)"""
+    path = path.replace("\\", "/")  # units.json paths mix separators on Windows (glued\wwhd_src/...)
     i = path.rfind("/wwhd_src/")
     if i < 0:
         return True
@@ -673,13 +677,61 @@ def result_stub_callers(under, units):
 def a3_precise(path, entries):
     """--a3-fn: the functions of source PATH that need A3 (caller=guest) for its under-declared ext lines ENTRIES
     (under_declared's (callee, passes, takes, status)), or None for the whole source (the rule without --a3-fn).
-    Only shim callees passed fewer registers are narrowed: decl_lint gives a callee status shim only when every
+    Shim callees passed fewer registers need no A3 at all: decl_lint gives a callee status shim only when every
     decompiled call that leaves registers out leaves out parameters the callee's original never reads (class d, "pass
-    anything"; a site that may matter makes the callee guest), so no caller depends on what those registers hold and
-    none of the source's functions needs A3 for them (lcall's native path passes 0 there). Any other entry (a result
-    declared for a callee that never sets one: the caller reads r3/f1 as an earlier guest call left them; an exact callee
-    under-declared, a configure error) keeps the whole source."""
-    return set() if all(st == "shim" and r != (-1, -1) for _, r, _, st in entries) else None
+    anything"; a site that may matter makes the callee guest), so no caller depends on what those registers hold
+    (lcall's native path passes 0 there). For an exact callee passed fewer registers the functions that call its
+    stub by name are the ones whose guest calls must keep the register round trip (the callee reads the omitted
+    registers as the caller's Cpu left them), so only those bodies need A3 -- found by name in the glued bodies,
+    as result_stub_callers does for the result class. A stub name that cannot be read, a header inline that calls
+    the stub, or a call outside any glued body (a helper in this source) keeps the whole source. A result entry
+    (r == (-1, -1)) keeps the whole source here: result_stub_callers decides those per call when --a3-stub is on."""
+    if any(r == (-1, -1) for _, r, _, _ in entries):
+        return None
+    stubs = {a for a, _, _, st in entries if st == "exact"}
+    if not stubs:
+        return set()
+    try:
+        raw = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return None
+    names = {}
+    m = re.search(r"/\* WWHD glue(.*?)\*/", raw, re.S)
+    for line in (m.group(1).splitlines() if m else ()):
+        e = EXT_GLUE.match(line.strip())
+        if e and _baddr(int(e.group(1), 16)) in stubs:
+            pm = EXT_PROTO.match(e.group(2))
+            if pm:
+                names[_baddr(int(e.group(1), 16))] = pm.group(2).split("::")[-1]
+    if set(names) != stubs:
+        return None
+    rxs = {n: re.compile(r"(?<!\w)%s\s*\(" % re.escape(n)) for n in set(names.values())}
+    if any(a3_header_calls(path, rx, n) for n, rx in rxs.items()):
+        return None
+    bt = a3_blank(raw)
+    bodies = a3_bodies(bt)
+    lines = bt.split("\n")
+    need = set()
+    # a body that forwards an entry register by residue through an indirect call (a vtable slot whose
+    # override takes more arguments than the call passes: RenderLayerPrefix::prepareResources ->
+    # hdLayerBase_c::initialize -> initializeLayerShadow(layer, heap)) also depends on the guest
+    # round trip, and no stub name marks it: keep every indirect caller guest
+    indirect = re.compile(r"gabi::(?:call_ptr(?:_ic)?|tail_ptr(?:_ic)?|call_site|call|hcall)\s*[<(]|->\*")
+    for a, _, o, j in bodies:
+        if indirect.search(bt, o, j):
+            need.add(a)
+    for rx in rxs.values():
+        for mm in rx.finditer(bt):
+            span = next((a for a, _, o, j in bodies if o <= mm.start() < j), None)
+            if span is not None:
+                need.add(span)
+                continue
+            line = lines[bt.count("\n", 0, mm.start())]
+            st = line.strip()
+            if st.endswith(");") and "=" not in st and "return" not in st:
+                continue  # a declaration of the stub, not a call
+            return None  # a call outside any glued body (a helper in this source): whole source
+    return need
 
 
 # --unbased (fast mode, gabi.h GABI_NOCHECK, NativeInfo bit 21 "(unbased)"): a source that turns integers into pointers
@@ -805,6 +857,7 @@ def rules(src, out, gen_dir, strict=False, decl_path=None, lift=(), a3_fn=False,
     if os.path.isfile(gp):
         guest = {int(x, 16) for x in open(gp, encoding="utf-8").read().split()}
     lines, rows = [], []
+    light_cand = set()  # light-scope candidates (NativeInfo bit 25), demoted below as --leaf demotes leaves
     for a in sorted(dec):
         r = []
         if a in kept:
@@ -869,7 +922,55 @@ def rules(src, out, gen_dir, strict=False, decl_path=None, lift=(), a3_fn=False,
         d = decl.get(a)
         if a in under_callees:
             d = None
+        # light scope (NativeInfo bit 25, gabi.h NativeScope): a register-exact body with no
+        # frame/Local/Cpu/guest-call feature keeps its caller's current/frame_ctx/decomp_running/
+        # native_depth (nothing in it reads the saved state: see a3_precise's residue analysis).
+        # Candidates only: the demotion below (as --leaf) removes every candidate that calls by name
+        # a decompiled function of its own source which is not itself a candidate -- a plain same-unit
+        # call runs no NativeScope, so that callee's guest calls would take this caller's frame_ctx/
+        # decomp_running instead of its own (gabi.h do_call_g / call_lr answers).
+        if (d is not None and d[0] in ("exact", "shim") and d[1] <= 8 and d[2] <= 8 and fs is not None
+                and a not in fx and "<indirect>" not in LEAF_CALLS.get(a, (None, set()))[1]
+                and not (fs & {"src:local", "src:autoframe", "src:nativeframe", "src:cpu",
+                                "src:va", "src:jmp", "src:tail_ptr", "src:call_site",
+                                "src:nonleaf", "src:wwhd_func", "src:ret"})):
+            light_cand.add(a)
         rows.append((a, r, caller, note, d, rk, fs))
+    if light_cand:
+        names = collections.defaultdict(lambda: collections.defaultdict(set))
+        for a, (p, _) in LEAF_CALLS.items():
+            names[p]
+        for p in names:
+            try:
+                t = open(p, encoding="utf-8", errors="replace").read()
+            except OSError:
+                continue
+            for nm, a in (cache.text("nleaf", t, source_names) if cache else source_names(t)):
+                names[p][nm].add(a)
+        demoted = []
+        changed = True
+        while changed:  # a demoted callee demotes its callers, to a fixed point (as --leaf)
+            changed = False
+            for a in sorted(light_cand):
+                p, called = LEAF_CALLS.get(a, (None, set()))
+                hit = next(((nm, t) for nm in sorted(called) for t in sorted(names[p].get(nm, ())) if p and t != a and t not in light_cand), None)
+                if hit:
+                    light_cand.discard(a)
+                    demoted.append((a,) + hit)
+                    changed = True
+        for a, nm, t in demoted:
+            print("decomp: native-call rules (light): %08X calls %s (%08X, not light): not light" % (a, nm, t))
+        for a in sorted(light_cand):  # the check (a rules error, never expected)
+            p, called = LEAF_CALLS.get(a, (None, set()))
+            for nm in sorted(called):
+                for t in sorted(names[p].get(nm, ())) if p else ():
+                    if t != a and t not in light_cand:
+                        print("decomp: native-call rules (light): light %08X calls %s (%08X, not light)" % (a, nm, t))
+                        LIGHT_ERRORS.append(a)
+        for a, r, caller, note, d, rk, fs in rows:
+            if a in light_cand:
+                note.append("light")
+        print("decomp: native-call rules (light): %d light functions" % len(light_cand))
     if leaf:
         leaf_rules(rows, calls, tails, feat, cache)
     if unbased:
@@ -1379,6 +1480,8 @@ def unit_headers(out, lines, fast=False, hcalls=None, stackarg=False, accessors=
             flags |= 1 << 23
         if "(stackarg)" in line.split("#")[0]:  # --stackarg (gabi.h GABI_STACKARG: bit 24)
             flags |= 1 << 24
+        if "(light)" in line.split("#")[0]:  # light scope (gabi.h NativeScope: bit 25)
+            flags |= 1 << 25
         m = DECL_FIELD.search(line.split("#")[0])
         if m:  # register-exact: flags 8, its registers and result (gabi.h NativeInfo)
             flags |= 8 | int(m.group(1)) << 8 | int(m.group(2)) << 12 | int(m.group(3)) << 16
@@ -1521,6 +1624,9 @@ def main():
     if LEAF_ERRORS:  # --leaf: leaf_rules printed each
         sys.exit("native_rules.py: %d leaf function(s) call a decompiled function that is not a leaf (--leaf); a leaf "
                  "keeps no call state, so this is a rules error" % len(LEAF_ERRORS))
+    if LIGHT_ERRORS:  # light scope: the demotion above printed each
+        sys.exit("native_rules.py: %d light function(s) call a decompiled function that is not light; a light entry "
+                 "keeps no call state, so this is a rules error" % len(LIGHT_ERRORS))
     if bare:
         if not unbased:
             sys.exit("native_rules.py: --bare needs --unbased (the unbased callers it leaves the glue for)")
