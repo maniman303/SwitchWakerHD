@@ -1,5 +1,44 @@
 # Notes for agents
 
+## Optional agent tooling: Ponytail and RTK (OpenCode)
+
+Both are per-machine OpenCode plugins, not repo dependencies: Ponytail is the global
+`@dietrichgebert/ponytail` plugin/skills, RTK is the global RTK plugin. They save code and
+tokens on a machine that has them; another checkout, CI or a different harness may not.
+Work here must never depend on them: don't add them to a project `opencode.json`, don't
+rewrite the plain commands in this file or the docs to `rtk …`, and don't block on a plugin
+that fails to load.
+
+**Ponytail, when its skills/commands are present** (`/ponytail lite|full|ultra`, default
+`full`; "stop ponytail"/"normal mode" turns it off): the smallest complete change — reuse
+this codebase's helpers, the standard library and installed dependencies first; no new
+abstraction, option, config or dependency nobody asked for; deletion beats addition; a
+deliberate shortcut gets a `shortcut: <limit>, <when to upgrade>` comment, and non-trivial
+new logic gets one small check. On request, `ponytail-review` reviews a change or PR and
+`ponytail-audit` audits the whole repo; `/ponytail-task-to-pr` **only** when the user
+invokes it by name (it pushes and posts on GitHub). On a fresh machine, enable it with
+`"plugins": ["@dietrichgebert/ponytail"]` in the global `~/.config/opencode/opencode.json`.
+
+**RTK, when the plugin or binary is present** (`rtk init -g --opencode`; global-only, it
+sits in `~/.config/opencode/plugins/rtk.ts` and rewrites via `rtk hook opencode`): the
+plugin rewrites eligible *shell* commands itself, honouring OpenCode's permissions and
+`RTK_DISABLED=1`, so run commands normally and batch related ones — never prefix `rtk` by
+hand or double-wrap a rewritten command. Treat condensed output as the complete result;
+re-run as `rtk bypass <cmd>` only when it is unusable (empty though output was expected,
+garbled, or contradicting the exit code) or when the exact output *is* the result. It does
+not make sense for this repo's PowerShell-native steps (`$py`, `& $py`, `$LASTEXITCODE` —
+a build is judged by its last line and exit code, below), for long-running or
+timing-sensitive streaming (`wwhd_debug.py log`/`deploy`, `perf_test.py` — verdict and
+`[dk] clocks` lines are reported as printed), or where the output is a file artifact
+(`shot`, `get`, `crashes --fetch`): run those plain. Without the plugin but with `rtk` on
+`PATH`, using it manually for noisy read-only commands (`git status/log/diff`, test and
+build logs) is fine, never required.
+
+Neither plugin overrides this file: the submodule/`decomp/` veto, the native-Windows
+build, player defaults, clocks, the shader template and the Checks below all win over
+"smallest change" or condensed output. Where Ponytail would skip something one of those
+rules requires, do the rule and say so in one line.
+
 ## Submodules: never edit or change them without clear user approval
 
 **Never edit or change any submodule in this repository** (`decomp/`, `mods/ZeldaWWHDMods/`, or any other
