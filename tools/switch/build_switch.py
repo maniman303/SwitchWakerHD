@@ -255,6 +255,7 @@ def main(argv=None):
             configure.append("-DWWHD_GUEST_MODS_DIR=" + os.path.abspath(os.environ["WWHD_GUEST_MODS_DIR"]).replace("\\", "/"))
     if pgo_mode() == "USE":
         configure.append("-DWWHD_PGO_DIR=" + os.path.abspath(os.environ["WWHD_PGO_DIR"]).replace("\\", "/"))
+    # (worklog P3) no WWHD_LTO forwarding: GCC LTO is blocked by the x28 register variable (CMakeLists.txt)
     if WINDOWS:
         # devkitPro's pkg-config wrapper is a shell script, which CMake's find_program does not take on Windows;
         # Switch.cmake only insists that it exists, and the build uses no pkg-config

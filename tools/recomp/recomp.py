@@ -499,6 +499,11 @@ class Recompiler(fork_passes.ForkPasses):  # (this fork)
         body, tail_wb, sites_done = self.fork_locals(start, hooked, body, out)  # (this fork)
         if not self.fork_frame_free(body):  # (this fork) a function that calls has its frame anyway: the plain check is smaller
             out[enter_at] = "    PPC_ENTER(0x%08Xu);" % start
+        elif (getattr(self, "emitted_leaf", False) and fork_passes.LEAF_SKIP_PREEMPT_MAX  # (worklog P2)
+                and len(body) <= fork_passes.LEAF_SKIP_PREEMPT_MAX
+                and not any((w >> 26) in (16, 18) and fork_passes.branch_target(a, w) is not None
+                            and start <= fork_passes.branch_target(a, w) < a for a, w, _ in body)):
+            out[enter_at] = ""  # short loop-free leaf: no entry preempt check (preemption lands at the next non-leaf entry)
         for a, w, s in body:
             if a in self.labels:
                 out.append("L_%08X: ;" % a)

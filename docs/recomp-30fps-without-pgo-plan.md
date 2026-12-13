@@ -1,4 +1,4 @@
-# Recomp at 30 fps in the demanding scenes — without PGO
+use # Recomp at 30 fps in the demanding scenes — without PGO
 
 Research plan (2026-12-12), from the recomp source tree and disassembly of
 `build/switch-dk/wwhd.elf`. No console/builds were used; every proposal below is

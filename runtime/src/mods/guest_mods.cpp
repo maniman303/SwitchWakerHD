@@ -158,8 +158,8 @@ void ppc_mod_register(unsigned count, uint8_t* flags, const PpcFunc* bodies) {
 #if !WWHD_FORK_NO_NATIVE_GUEST_MODS
 extern volatile int g_core_preempt[3];
 #endif
-double ppc_fres(double);
-double ppc_frsqrte(double);
+/* ppc_fres / ppc_frsqrte: static inline in ppc.h (worklog P4); the host table
+ * below takes their addresses, which emits per-TU copies. */
 }
 
 // Cpu::mod_skip uses former padding: save states (which store sizeof(Cpu) bytes) stay compatible

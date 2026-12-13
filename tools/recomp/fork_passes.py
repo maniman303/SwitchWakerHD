@@ -32,12 +32,18 @@ CR_CHECK = os.environ.get("WWHD_RECOMP_CR_CHECK", "0") == "1"
 # (2026-12-09) compare -> branch fusion (crlive.fuse_branches): only with WWHD_RECOMP_CR_FUSE=1. It is off by
 # default: the first build with it crashed after the shader cache loaded, and it changes control flow, so it is
 # validated with CR_CHECK=1 (which poisons every bit it decides is dead) before it is turned on for a measurement.
-CR_FUSE = os.environ.get("WWHD_RECOMP_CR_FUSE", "0") == "1"
+CR_FUSE = os.environ.get("WWHD_RECOMP_CR_FUSE", "1") == "1"  # (2026-12-13 worklog: CR_VERIFY build clean in Eden
+# over title+file select, 86,861 fused sites, 0 mismatches; title light phase main p50 below both baseline boots)
 # (2026-12-09) the fusion validator: keep the compare store and abort where the fused condition and the
 # CR bit disagree (a validation build, not for players)
 CR_VERIFY = os.environ.get("WWHD_RECOMP_CR_VERIFY", "0") == "1"
 # leaf functions keep guest registers in locals (leaflocal.py): on unless WWHD_RECOMP_LEAF=0
 LEAF = ppc2c.pass_on("WWHD_RECOMP_LEAF")
+# (2026-12-13 worklog P2) entry preempt check skipped in short loop-free leaves: the largest leaf (guest
+# instructions) that gets no PPC_ENTER at entry, WWHD_RECOMP_LEAF_SKIP_PREEMPT (0 = off, the default until
+# measured). Preemption still lands at every non-leaf entry; a leaf with a backward branch keeps its check,
+# so no execution is unbounded in time.
+LEAF_SKIP_PREEMPT_MAX = int(os.environ.get("WWHD_RECOMP_LEAF_SKIP_PREEMPT", "0"))
 # hot functions first (hot_functions.txt, from profiles) in their own files, in that order: on unless
 # WWHD_RECOMP_HOT=0
 HOT = ppc2c.pass_on("WWHD_RECOMP_HOT")

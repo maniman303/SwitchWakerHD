@@ -200,6 +200,11 @@ endif()
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
   target_compile_options(gamecode PRIVATE -mcpu=apple-m1)
 endif()
+# (worklog P3, 2026-12-13) GCC -flto was tried here (gamecode+runtime, then gamecode only) and
+# reverted: both links die in WPA with "global register variable follows a function definition"
+# at ppc.h's `register uint8_t* ppc_mem_base_reg __asm__("x28")` — GCC LTO cannot stream a global
+# register variable across merged TUs. Retry when GCC fixes that, or if ppc_mem_base grows a
+# non-register accessor whose load the compiler can hoist anyway.
 
 
 # ---- vendored Cemu GPU pieces (MPL-2.0): address library + shader decompiler
