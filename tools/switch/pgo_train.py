@@ -48,11 +48,16 @@ DAY, NIGHT = 200.0, 20.0
 NIGHT_OK = {"outset", "foresthaven", "forbidden", "sea_totg", "hyrule"}
 
 
-def plan(which):
+def plan(which, usa=False):
     items = []
-    for s in STATES:
-        held = s in HELD_OUT_STATES
-        for t in ((DAY, NIGHT) if s in NIGHT_OK else (DAY,)):
+    # --usa: the portable states are region-stamped; on the USA game only the _us twins load (the demanding
+    # Outset four), the rest are skipped and their places come from the warps below.
+    states = [s + "_us" for s in STATES
+              if (REPO / "tools" / "switch" / "perf_states" / (s + "_us.wwstate")).exists()] if usa else STATES
+    for s in states:
+        base = s[:-3] if s.endswith("_us") else s
+        held = base in HELD_OUT_STATES
+        for t in ((DAY, NIGHT) if base in NIGHT_OK else (DAY,)):
             items.append(("state", s, t, held))
     for w in WARPS:
         items.append(("warp", str(w), DAY, w in HELD_OUT_WARPS))
@@ -111,7 +116,7 @@ def cmd_train(a):
         con.deploy(a.nro)
     if con.try_cmd("pgo", "status") is None:
         raise SystemExit("this build has no 'pgo' command: it must be a WWHD_PGO=GEN build")
-    items = plan(a.plan)[a.skip_first:]
+    items = plan(a.plan, usa=a.usa)[a.skip_first:]
     states = sorted({i[1] for i in items if i[0] == "state"})
     pt.ensure_states(con, states)
     pt.boot_to_gameplay(con, reload=False)
@@ -162,6 +167,7 @@ def main():
     t.add_argument("--nro", default=str(REPO / "build" / "switch-pgo-gen" / "wwhd.nro"))
     t.add_argument("--no-deploy", action="store_true")
     t.add_argument("--plan", choices=["default", "heldout", "all"], default="default")
+    t.add_argument("--usa", action="store_true", help="training on the USA game (game-usa + saves-usa in settings.ini [dev]): _us states where they exist, warps for the rest")
     t.add_argument("--dwell", type=float, default=30.0)
     t.add_argument("--settle", type=float, default=20.0)
     t.add_argument("--quest-log", type=int, default=1)

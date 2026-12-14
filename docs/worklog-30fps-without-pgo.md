@@ -57,6 +57,27 @@ identical). Interleaved A/B final1 vs final2: village main +0.29±0.30 ms,
 grass −0.15±0.39 ms → neutral-to-worse, hot list reverted and gen
 regenerated from restored sources. Console left on final1 (SD verified);
 relaunch is the owner's.
+
+PGO session (2026-12-14, owner-directed): GEN training build from the
+players' gen, trained on console (`pgo_train.py train --plan all`,
+32/32 scenes, 449 .gcda), packed `build/pgo-profile-EU.zip` (+sha256,
+manifest commit 67c6f7f77-dirty), USE build from the packed zip.
+Eden gameplay PASS; lockstep grass identical vs final1. Interleaved
+A/B: village +1.15±0.48 fps (main −1.55±0.62 ms, −4.2%), grass main
+−1.81±0.63 ms. make_sd local-profile preference + installer [pgo] UI
+step (checking/using/not used). Console left on the PGO build in the
+grass view at locked 30.00 fps (main 22.5 ms).
+
+USA profile (same session): GEN build from the players' USA gen
+(fingerprint `a516a967…`), trained on console via a new
+`pgo_train.py --usa` mode (_us states + warps, 19/19 scenes, 449 .gcda;
+the USA slots were empty — the owner created a Quest Log by hand, the
+name keyboard being a system overlay that captures cannot show).
+Packed `build/pgo-profile-USA.zip` (+sha256), USE build from the packed
+zip, console smoke clean (outset_grass_us: 30 fps locked, main
+22.5 ms, screenshot sane). Console restored afterwards (original
+settings.ini byte-identical, EU PGO build redeployed, EU gen
+regenerated, fingerprint back to `072c5c14…`).
 Postscript 11:00 crash (Atmosphere 01797242400 + session log
 wwhd_2026-12-14_10-50-57): guest OSPanic assert `i_phase->id != 1`
 (seadAssertCafe.cpp:23) at frame 15941 during manual debug presses from

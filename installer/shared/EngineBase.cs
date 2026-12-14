@@ -548,6 +548,10 @@ abstract partial class EngineBase
             // make_sd.py --shaders: the template becomes the console's shader cache (a few minutes)
             if (line.Contains("shader_manifest.py from-template")) { Status?.Invoke(Str.Get("shaders_preparing")); return; }
             if (line.StartsWith("make_sd: warning: the graphics were not prepared")) { Warn(Str.Get("shaders_failed")); return; }
+            // make_sd.py's PGO step ([pgo] lines): checking/using/not used, stated plainly either way
+            if (line.StartsWith("[pgo] checking")) { Status?.Invoke(Str.Get("pgo_checking")); return; }
+            if (line.StartsWith("[pgo] using")) { Status?.Invoke(Str.Get("pgo_using")); Info(line.Trim()); return; }
+            if (line.StartsWith("[pgo] notused")) { Status?.Invoke(Str.Get("pgo_notused")); Info(line.Trim()); return; }
             m = StageLine.Match(line);
             if (m.Success)
             {

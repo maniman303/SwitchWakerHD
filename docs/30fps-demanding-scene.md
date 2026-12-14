@@ -291,6 +291,24 @@ negative, so the old list was restored (backup in git history /
 restored sources. Future counter runs should also count functions
 outside the current list (this pass only reordered incumbents).
 
+**PGO (trained 2026-12-14, `all` plan, EU): the measured prize, again.**
+GEN build from the players' gen (fingerprint `072c5c14…`), trained on
+console (32 scenes, 449 .gcda), packed to `build/pgo-profile-EU.zip`
+(+`.sha256`, manifest commit `67c6f7f77-dirty`), USE build from the
+packed zip unpacked fresh. Eden gameplay PASS; console lockstep grass
+identical vs final1. Interleaved A/B (4 boots each): village
+26.64 → **27.78 fps (+1.15 ± 0.48)**, main 36.73 → **35.17 ms
+(−1.55 ± 0.62, −4.2%)**; grass main 24.32 → 22.51 ms (−1.81 ± 0.63,
+−7.4%, fps at cap). Village still does not lock 30 (35.2 ms main >
+33.3 ms frame) — PGO-full was never going to be sufficient there alone —
+but it is the largest single validated gain in this whole investigation.
+`make_sd.py` now prefers a local profile (`$WWHD_PGO_ZIP` or
+`build/pgo-profile-<region>.zip`, fingerprint-gated) and prints
+`[pgo] checking/using/notused` lines that the installer shows as its
+own "Checking the PGO profile… → USING/NOT used" step; standalone
+mode still downloads the release asset as before. Console left on the
+PGO build in the grass view (locked 30.00 fps, main 22.5 ms).
+
 Main-thread profile at village (sampler, 12 s): 79% guest code, top
 single function 3.1% (`sead::worker_runtime::drainWorkerQueues`), runtime
 21% led by cache-flush svc (2.84%, guest DCFlushRange — deferral above),

@@ -241,16 +241,37 @@ PGO_DIR = os.path.join("build", "pgo-release")  # relative to ROOT: the same for
 def release_pgo(region):
     """this release's PGO profile for `region` (issue #90): pgo-profile-<region>.zip of its GitHub release, checked
     against its .sha256 and unpacked into PGO_DIR. True when the build can use it; False (with a note) when there is
-    none, it cannot be downloaded or it does not fit: a normal build"""
+    none, it cannot be downloaded or it does not fit: a normal build.
+
+    A local profile wins over the release download (the installer's local build mode, and a maintainer's own
+    training): $WWHD_PGO_ZIP if set, else build/pgo-profile-<region>.zip next to this checkout (the name
+    pgo_pack.py pack writes) — used only when its manifest's hot_sha256 matches this build's generated code,
+    so a stale profile from another commit falls through to the release's instead of silently degrading."""
     import hashlib
     import guest_mods
     import pgo_pack
+    local = os.environ.get("WWHD_PGO_ZIP") or os.path.join(ROOT, "build", pgo_pack.zip_name(region))
+    if os.path.isfile(local):
+        try:
+            m = pgo_pack.unpack(local, os.path.join(ROOT, PGO_DIR), region)
+        except pgo_pack.Fail as e:
+            print("  (the local PGO profile %s cannot be used: %s; trying the release's)" % (local, e))
+        else:
+            import players_gen
+            fp, _ = players_gen.hot_fingerprint(os.path.join(ROOT, "build", "gen"))
+            if fp == m.get("hot_sha256"):
+                print("  PGO profile (local %s) for the %s game (%d files, %s)" % (local, region, len(m["files"]), m["compiler"]))
+                print("[pgo] using local %s %d %s" % (region, len(m["files"]), m["compiler"]), flush=True)  # the installer's PGO step
+                return True
+            print("  (the local PGO profile %s does not fit this build's generated code: trying the release's)" % local)
     tag = release_tag()
     if not tag:
         print("  (no release version known: a normal build, without the PGO profile)")
+        print("[pgo] notused no-release-tag", flush=True)
         return False
     name = pgo_pack.zip_name(region)
     cached = os.path.join(ROOT, "build", "pgo-profile-%s-%s.zip" % (tag, region))
+    print("[pgo] checking %s %s" % (tag, region), flush=True)  # the installer's PGO step (a download may follow)
     if not os.path.isfile(cached):
         url = RELEASE_ASSET % (tag, name)
         try:
@@ -258,9 +279,11 @@ def release_pgo(region):
             want = guest_mods.fetch(url + ".sha256", 4096).decode("ascii", "replace").split()[0].lower()
         except (guest_mods.Fail, IndexError) as e:
             print("  (no PGO profile for %s %s: %s; a normal build)" % (tag, region, e))
+            print("[pgo] notused download-failed", flush=True)
             return False
         if hashlib.sha256(data).hexdigest() != want:
             print("  (the downloaded PGO profile does not match its .sha256: a normal build)")
+            print("[pgo] notused checksum", flush=True)
             return False
         os.makedirs(os.path.dirname(cached), exist_ok=True)
         with open(cached, "wb") as f:
@@ -269,8 +292,10 @@ def release_pgo(region):
         m = pgo_pack.unpack(cached, os.path.join(ROOT, PGO_DIR), region)
     except pgo_pack.Fail as e:
         print("  (the PGO profile of %s %s cannot be used: %s; a normal build)" % (tag, region, e))
+        print("[pgo] notused unusable", flush=True)
         return False
     print("  PGO profile of %s for the %s game (%d files, %s)" % (tag, region, len(m["files"]), m["compiler"]))
+    print("[pgo] using release %s %s %d %s" % (tag, region, len(m["files"]), m["compiler"]), flush=True)
     return True
 
 
@@ -561,6 +586,8 @@ def main():
     # the release's PGO profile (issue #90): build.sh and build_switch.py build with it (cmake/SwitchPgo.cmake checks
     # the compiler and gives a normal build if it differs)
     env.pop("WWHD_BUILD_DIR", None)  # the players' build folder, build/switch-dk (the NRO is taken from there)
+    if args.no_pgo:
+        print("[pgo] notused no-pgo", flush=True)  # the installer's PGO step (--no-pgo: a normal build by request)
     if not args.no_pgo and release_pgo(build.name):
         env["WWHD_PGO"], env["WWHD_PGO_DIR"] = "USE", PGO_DIR
     else:
