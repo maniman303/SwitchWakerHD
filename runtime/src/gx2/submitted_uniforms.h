@@ -206,16 +206,21 @@ public:
   uint64_t id() const { return id_; }
   size_t blocks() const { return addrs_.size(); }
   // The submitted bytes of the block at addr when the snapshot holds at least `size` of them
-  // (`size` 0: any), else nullptr.
+  // (`size` 0: any), else nullptr. Caches misses too.
   const uint8_t* find(uint32_t addr, uint32_t size) const {
     // blocks are 0x100..0x400 aligned: a multiplicative hash spreads them over the slots
     // ((addr >> 4) & 63 put every 0x400-aligned block into one slot)
     auto& c = cache_[(addr * 2654435761u) >> (32 - kCacheBits)];
     uint32_t index;
-    if (c.addr == addr && c.index) index = c.index - 1;
-    else {
+    if (c.addr == addr && c.index) {
+      if (c.index == kMiss) return nullptr;
+      index = c.index - 1;
+    } else {
       auto it = std::lower_bound(addrs_.begin(), addrs_.end(), addr);
-      if (it == addrs_.end() || *it != addr) return nullptr;
+      if (it == addrs_.end() || *it != addr) {
+        c = {addr, kMiss};
+        return nullptr;
+      }
       index = uint32_t(it - addrs_.begin());
       c = {addr, index + 1};
     }
@@ -229,8 +234,13 @@ public:
   const uint8_t* find_held(uint32_t addr, uint32_t& held) const {
     auto& c = cache_[(addr * 2654435761u) >> (32 - kCacheBits)];
     uint32_t index;
-    if (c.addr == addr && c.index) index = c.index - 1;
-    else {
+    if (c.addr == addr && c.index) {
+      if (c.index == kMiss) {
+        held = 0;
+        return nullptr;
+      }
+      index = c.index - 1;
+    } else {
       // (2026-12-08) a display list asks for its blocks in submission order and its blocks were laid out in that
       // order, so the block after the one found last (or a few further) is a scan of a sequential array; the binary
       // search below is ~10 cache misses when it misses (measured: 3.65% of the render thread, 24,000 lookups a
@@ -244,6 +254,7 @@ public:
       else {
         auto it = std::lower_bound(addrs_.begin() + std::min(k, n), addrs_.end(), addr);
         if (it == addrs_.end() || *it != addr) {
+          c = {addr, kMiss};
           held = 0;
           return nullptr;
         }
@@ -319,8 +330,9 @@ private:
     uint32_t offset, size;
   };
   struct Slot {
-    uint32_t addr, index;  // index + 1 (0: empty)
+    uint32_t addr, index;  // index + 1 (0: empty, kMiss: known absent)
   };
+  static constexpr uint32_t kMiss = ~uint32_t{0};
   static constexpr unsigned kCacheBits = 8;
   static constexpr size_t kCache = size_t(1) << kCacheBits;
   uint64_t id_ = 0;

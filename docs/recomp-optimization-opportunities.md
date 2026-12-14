@@ -1,0 +1,230 @@
+# Recomp optimization opportunities to build and test
+
+Follow-up to the 2026-12-14 offline investigation (`docs/30fps-demanding-scene.md`,
+`docs/worklog-30fps-without-pgo.md`, `docs/recomp-30fps-without-pgo-plan.md`,
+`docs/findings-30fps.md`, plus the current profiles, counters, `build/gen` output,
+ELF disassembly, `decomp/` and upstream commits).
+
+## Status
+
+- **Point 5 (shared upstream PR #1005 pieces) is implemented and tested**:
+  cached misses in `submitted_uniforms.h`; batched `set_regs` in `gx2_state.cpp` /
+  `gx2_resources.cpp`; 7-word uniform-block fast path in `gx2_core.cpp`; single-block
+  `RegisterBlocks::touch`; 2-way `programHashCache`. Eden title + gameplay passed.
+  No-PGO scene fixture: `final1` 28.60 fps / 4.831 us/draw vs point5 28.60 fps /
+  4.836 us/draw (main-thread-bound fixture; render-side change is within noise).
+- **Everything below is still a proposal**; none of it is built or measured on hardware
+  yet. Estimates are from existing profiles/counters/disassembly, not new timings.
+
+## Candidates, ranked by expected value / risk
+
+### 1. Hot `thread_local` removal (`__aarch64_read_tp`)
+
+**Evidence.** The Switch toolchain uses soft TLS: every `thread_local` access calls
+`__aarch64_read_tp` (`mrs tpidrro_el0; ldr x0,[x0,#504]; ret`). The current title
+profile (`build/prof-recomp-full.txt`) puts `__aarch64_read_tp` at **0.49%** of the
+game thread. Disassembly shows:
+
+- `gx2::emit` calls it at entry for `t_stage` / `t_my_rec`
+  (`runtime/src/gx2/gx2_core.cpp:650`, `:1039`, `:1301`) — one call per emitted GX2
+  command (~44k recorded commands/frame in the sea/lava cases).
+- `draw_batch` state flags (`runtime/src/gfx/draw_batch.h:36-70`, defined at
+  `gx2_core.cpp:55-65`) are `thread_local`; `apply_regs_now` has several call sites and
+  `gfxdk::draw_impl` has **13** `__aarch64_read_tp` call sites.
+- Same pattern: `switch_cache::g_deferred` (`runtime/src/platform/switch_cache.cpp:106`),
+  `threads.cpp:176-177` (`t_self`, `t_cpu`), `surfaces.cpp:881`.
+
+**Change.** On deko3d the `draw_batch` state is render-thread-only: make it plain
+globals (guard `WWHD_HAS_DEKO3D` / `__SWITCH__`). For `emit`, use a per-thread slot
+found through the already-cheap `thread_identity()` (`armGetTls()` inline `mrs`), or a
+plain core-1 staging buffer flushed by the existing `publish_staged` on core release.
+
+**Expected:** ~0.2–0.5 ms main + ~0.3–0.8 ms render at village. Low risk, no generated
+code change; verify with `[dk]` counters/profile and Eden/lockstep.
+
+### 2. Small non-leaf / tail-call inline copies
+
+**Evidence.** `tools/recomp/fork_passes.py:657-659` only grants an inline copy to
+`self.emitted_leaf`, ending in `blr`, with no `MUSTTAIL`. Dynamic counts from
+`build/wl/counts-outset_village.txt` / `counts-outset_grass.txt` show many hot wrappers
+left out:
+
+| function | calls/frame | guest insns | reason excluded |
+|---|---:|---:|---|
+| `02555D0C kankyo_getEnvlight` | 12,191 | 22 | non-leaf (one cold init call) |
+| `025200D4 dComIfG_getGameInfo` | 6,741 | 22 | non-leaf (one cold init call) |
+| `027BE53C bindTextureSampler` | 7,263 | 95 | non-leaf |
+| `0201AA08 cTgIt_JudgeFilter` | 5,758 | 5 | ends in indirect tail jump |
+| `027601F0` / `027601BC` `CriticalSection::unlock/lock` | 1,855 / 1,852 | 2 | `MUSTTAIL return imp_...` |
+| `0274D458 sead::scaleColor` | 1,786 | 26 | non-leaf |
+| `0275FEFC Thread::sendMessage` | 1,588 | 14 | tail call |
+| `02760338 MessageQueue::push` | 1,588 | 15 | non-leaf |
+
+The two lazy getters are confirmed in newest decomp (`d_kankyo.cpp:631`,
+`d_com_inf_game.cpp:376`): hot path is a guard load + constant address. The top 60
+uninlined small candidates total ~75k calls/frame.
+
+**Change.** Relax inline-copy eligibility for hot non-leaf functions with ≤~32–40 guest
+instructions and ≤1 call (the generated body already handles call write-backs/reloads);
+allow tiny `MUSTTAIL return target(c);` wrappers by emitting a normal call + return in
+the inline copy. Keep only hot callers using copies (already `hot_src`).
+
+**Expected:** ~0.3–0.6 ms main at village. Regenerates `build/gen` and invalidates the
+PGO game-code fingerprint; validate with lockstep + Eden first, then A/B.
+
+### 3. Unlock GCC LTO (`-flto`) via a local x28 register variable
+
+**Evidence.** Previous LTO attempts died in WPA on the global register variable
+`register uint8_t* ppc_mem_base_reg __asm__("x28")` (`runtime/include/ppc.h:25`;
+`docs/worklog-30fps-without-pgo.md`, `docs/recomp-30fps-without-pgo-plan.md` P3).
+I tested a temp overlay replacing it with:
+
+```c
+static inline __attribute__((always_inline)) uint8_t* ppc_mem_base(void) {
+    register uint8_t* p __asm__("x28");
+    return p;
+}
+```
+
+With real `-flto -O3 -ffixed-x28` flags, two real generated hot TUs
+(`code_hot_000.c`, `code_hot_001.c`) compiled and linked through `gcc -flto -r`
+successfully; the non-LTO assembly still indexes `[x28, ...]` directly.
+
+**Change.** `ppc.h` accessor change + a `WWHD_LTO` build option (gamecode+runtime;
+optionally leave third-party libraries non-LTO). Full executable link, memory/time, and
+PGO+LTO compatibility are still untested. PGO profile checksums would need a retrain.
+
+**Expected:** plan estimate **1–3% main**, plus cross-TU inlining of many small wrappers
+and runtime helpers. Highest ceiling, medium/high build risk.
+
+### 4. Extend CR compare→branch fusion beyond the immediate next instruction
+
+**Evidence.** `crlive.fuse_branches` (`tools/recomp/crlive.py`) only matches when the
+`bc` is the immediately next statement. Current `build/gen` still has **37,250**
+`cr_set_*` writers; **32,157** have a branch within the next two lines, and **31,404**
+are masked forms. Example (`code_hot_000.c:7394-7396`, `kankyo_getEnvlight`):
+
+```c
+cr_set_s_m(c, 0, (int32_t)r0, 0, 4);
+r31 = 0u + 0x10470000u;
+if (!c->cr[2]) { goto ...; }
+```
+
+The compiler already uses the compare flags for the branch but still emits `cset` +
+`strb` because the CR bit is stored in the struct.
+
+**Change.** Peephole across straight-line instructions between compare and branch when
+they do not write the compare operands or CR, and when the branch is not an alternate
+entry target (labels must be checked; existing adjacent fusion should also verify branch
+targets for soundness). Remove the store and branch on the direct comparison.
+
+**Expected:** ~0.2–0.5 ms main. Gate with `WWHD_RECOMP_CR_VERIFY=1`, then lockstep.
+Requires recompiling `build/gen` (PGO profile retrain).
+
+### 5. CR (and XER.CA) locals in non-leaf functions
+
+**Evidence.** `leaflocal.transform_nonleaf` localizes only GPR/FPR; CR localization
+(`localize_cr`) exists only for leaves. Hot non-leaves still read/write `c->cr[...]`
+(e.g. `cM3d_Cross_MinMaxBoxLine` 1,341/f, `ShapePacket::submitShape` 947/f). Existing
+plan (`docs/recomp-30fps-without-pgo-plan.md` step 6 / `findings-30fps.md` A.4)
+estimated **0.5–1.5% main**; never implemented.
+
+**Change.** Extend `leaflocal.transform_nonleaf` with CR locals (and optionally XER.CA)
+using the existing call/return liveness rules; keep the whole-CR fallback for
+`mfcr`/`mtcrf`/`stwcx.` etc.
+
+**Expected:** ~0.2–0.5 ms main. Medium effort/risk; validate with `CR_CHECK` poison
+build, `test_calleeregs.py`, lockstep.
+
+### 6. Runtime compile flags: `-O3` for hot runtime TUs
+
+**Evidence.** `gamecode` is built `-O3` (`CMakeLists.txt:157`), while the `wwhd`
+runtime gets `-O2` from `CMAKE_C_FLAGS_RELEASE`. The runtime is ~21% of main-thread
+samples (`docs/30fps-demanding-scene.md`) and much of the render thread; hot TUs are
+`gx2_core.cpp`, `draw.cpp`, `shaders_dk.cpp`, `surfaces.cpp`, `threads.cpp`.
+Decomp tried `-O3` on three decomp runtime files and called it marginal, but the
+recomp runtime's hot set is much larger and never swept on hardware.
+
+**Change.** Add `-O3` for the runtime target (or selected hot TUs) and measure; check
+code size and Eden/lockstep. Expected unknown, likely small; low implementation risk.
+
+### 7. Generalize flush deferral/coalescing to all flush HLEs
+
+**Evidence.** `runtime/src/platform/switch_cache.cpp` defers only
+`DCFlushRangeNoSync`/`DCStoreRangeNoSync`; `DCFlushRange`/`DCStoreRange` still call
+`clean_guest` immediately (`runtime/src/hle/coreinit_mem.cpp:285-289`). The Dec 13
+profile had `svcStoreProcessDataCache` at **2.84%** of main; the Dec 14 NoSync change
+was village-neutral/grass −0.4 ms (A/B), so remeasure the residual first.
+
+**Change.** Batch all flush marks on core 1 and issue merged cleans in `publish_staged`
+(`docs/core1-wait-plan.md` P2), keeping render thread untouched. Expected 0.2–0.5 ms
+if residual flushes are still on the critical path; medium risk, verify ordering proof
+and lockstep/perf.
+
+### 8. P6 hot-layout / inline-cap refresh with a full function list
+
+**Evidence.** `build/wl/counts-outset_village.txt` has 3,737 rows, all already in
+`hot_functions.txt` (3,736 entries): the previous counter run only counted incumbents
+(`docs/30fps-demanding-scene.md:290-292`). The hot-list reorder was neutral and
+reverted, but warm functions outside the list and targeted inline caps for hot leaves
+above 64 insns (`TransformTrack::copyDefaults` 1,244/f at 95 insns,
+`AnimationCurve::wrapFrame` 1,139/f at 80) remain untested.
+
+**Change.** Run `WWHD_RECOMP_COUNT_CALLS` with all ~39.7k function addresses (Eden or
+console), regenerate layout and per-function inline caps, then A/B with `perf_test.py
+ab` on demanding scenes. Expected 0.2–0.5 ms; low risk, needs measurement time.
+
+### 9. Game-side hot-function hooks / native rewrites (decomp-guided)
+
+**Evidence.** At village the main thread is 79% guest code, flat; top self time is 3.1%
+`drainWorkerQueues` (waiting for worker jobs, not fixable by speeding the spin).
+`decomp` shows remaining candidates from `findings-30fps.md` B/old profiles:
+`kankyo_color_ratio_set` (1,396/f, 3 helper calls + 3 `ftoi`), `setLightTevColorType`
+(8–11 `kankyo_getEnvlight` calls per material), `GroundCrossGrpRp` (5,797/f, per-group
+virtual dispatch), `JPADrawExecStripeCross::exec` (two 15 KB clears before hidden test),
+`drainWorkerQueues` worker bodies. The old lighting-loop hoist (0.5–0.8 ms) and collision
+descent (0.4–0.8 ms) mods were never implemented; hook caller-spill issue was partly
+addressed by `runtime_abi_hooks()`.
+
+**Change.** Only after profiling the current build; prefer inline copies/LTO for the
+lazy getters first. Per-function hooks need a declared ABI and lockstep checks; medium
+to high effort.
+
+### 10. Deko render-side leftovers (lower priority until render is the limit)
+
+**Evidence.** `docs/30fps-demanding-scene.md` S6/S7: shader lookup memo misses
+813/frame (~2 ms), texture misses 147 × 4.94 µs (~0.7 ms), barrier/zcull hygiene, and
+draw-run replay declines (856 state-changed/frame). Point 5 already took the cheap
+uniform/register/miss-cache pieces; remaining ideas are **replay eligibility** for
+provably inert state differences, **texture-cache/lookup sizing**, and **zcull
+retention/barrier diet**. These are render-thread items; do not expect main-thread fps
+moves until main < ~33 ms.
+
+## Already ruled out / checked (do not re-propose without new evidence)
+
+- `memmove` 2.22% main: `memcpy`/`memmove` alias at `0x2a299c0` and already use 16-byte
+  `ldp/stp` unrolled copy; `Snapshot::build` byte copies cannot be deferred (D2
+  disproved) or memoized safely without pinning (D3). Not a libc replacement win.
+- `imp_` register summaries (`WWHD_RECOMP_IMP_SUMM`): unsound on console/Eden, abandoned.
+- P2 leaf preempt skip default 256, CR fusion default on, fres/frsqrte inline, hot-list
+  reorder, NoSync flush deferral, scheduling/MSGQ changes: already landed/measured/reverted.
+- Newest decomp pin (`d858683`): true60/map/specfile changes only, no recomp speedup.
+- Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
+  per-file declarations (#1028) affect build caching, not runtime FPS.
+
+## Recommendation
+
+**Test point 2 (small non-leaf / tail-call inline copies) next.**
+
+It is the largest main-thread-targeted gain that does not require a full LTO toolchain
+change: the dynamic count table shows ~75k hot calls/frame (two lazy getters alone are
+~19k calls/frame), the generated code already exists for non-leaf bodies, and the work
+is bounded to `fork_passes.py` + `inline_leaves.h`. The expected 0.3–0.6 ms main is
+several times the `scene_bench` fixture noise and directly addresses the scene that
+point 5 could not move because it was main-bound.
+
+Validation order: regenerate `build/gen` with the relaxed inline pass → Eden gameplay
+(title + Quest Log + grass/village) → `lockstep` grass hash → non-PGO scene fixture,
+then `perf_test.py ab` at stock clocks on `outset_village`/`outset_grass`. If it lands,
+add point 1 (thread-local removal) as a cheap companion; keep point 3 (LTO) as the
+next large project only if point 2's gain is real but short of the target.

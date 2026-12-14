@@ -500,6 +500,68 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         shadow_mark(first, n);
         return;
     }
+#ifdef WWHD_HAS_DEKO3D
+    // Uniform blocks are 7 words (address, size, constants). The general path's per-word bookkeeping
+    // only needs the block's changed bit; a vertex block's non-address words still go through the
+    // shader-key tables. The fast path handles aligned writes that stay inside one block.
+    if (n == 7 && !g_collect_stats) {
+        const bool inPs = first >= mmSQ_PS_UNIFORM_BLOCK_START && first + 7 <= mmSQ_PS_UNIFORM_BLOCK_START + 7 * 16;
+        const bool inVs = first >= mmSQ_VTX_UNIFORM_BLOCK_START && first + 7 <= mmSQ_VTX_UNIFORM_BLOCK_START + 7 * 16;
+        const uint32_t base = inPs ? mmSQ_PS_UNIFORM_BLOCK_START : mmSQ_VTX_UNIFORM_BLOCK_START;
+        if ((inPs || inVs) && (first - base) % 7 == 0) {
+            uint32* d = &g_regs[first];
+            bool changed = false;
+            for (uint32 i = 0; i < 7; i++) if (d[i] != v[i]) { changed = true; break; }
+            if (!changed) { shadow_mark(first, 7); return; }
+            const uint32_t bit = 1u << ((first - base) / 7);
+#ifdef WWHD_NATIVE_DRAW
+            if (!native_draw::checked_regs(first, 7)) {
+                ++native_draw::g_epoch;
+                ++native_draw::g_journalBumps;
+            }
+#endif
+            if (inPs) {
+                draw_batch::state_broken() = true;
+                draw_batch::ps_blocks_changed() |= bit;
+            } else {
+                bool stateBump = false, regsBump = false;
+                uint32 cats = 0;
+                const bool classify = g_classify;
+                const RegClasses& classes = reg_classes();
+                for (uint32 i = 0; i < 7; i++) {
+                    const uint32 reg = first + i, old = d[i];
+                    if (old == v[i]) continue;
+#ifdef WWHD_NATIVE_DRAW
+                    native_draw::journal(reg, old);
+#endif
+                    if (i == 0) {
+                        draw_batch::vs_blocks_changed() |= bit;
+                        continue;
+                    }
+                    if (!draw_batch::immediate_broken()) {
+                        draw_batch::immediate_broken() = true;
+                        draw_batch::broke_reg() = reg;
+                    }
+#ifndef __SWITCH__
+                    note_state_change(g_reg_class[reg], old, v[i]);
+#endif
+                    if (classify) classify_reg(g_reg_class[reg], reg);
+                    const uint8 ccls = classes.kind[reg];
+                    cats |= ccls >> kRegCatShift;
+                    if (!(ccls & kRegShaderBits) || ((ccls & kRegMasked) && !((old ^ v[i]) & classes.mask[reg]))) continue;
+                    stateBump = true;
+                    if (!(ccls & kRegProgram)) regsBump = true;
+                }
+                if (cats) bump_categories(cats);
+                g_shader_state_gen += stateBump;
+                g_shader_regs_gen += regsBump;
+            }
+            for (uint32 i = 0; i < 7; i++) d[i] = v[i];
+            shadow_mark(first, 7);
+            return;
+        }
+    }
+#endif
 #ifdef WWHD_HAS_VULKAN
     // Vulkan renderer only (the Metal renderer keeps the original bulk path)
     if (g_fused_small && n <= 16) {

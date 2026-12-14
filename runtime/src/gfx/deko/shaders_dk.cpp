@@ -132,15 +132,16 @@ std::unordered_map<uint64_t, ProgramHash> programHashes;
 // draw. One compare serves a repeat of the same program, which is most draws. Nodes never move (unordered_map),
 // and reset_shader_memoization clears both.
 struct ProgramHashSlot { uint64_t key = ~0ull; ProgramHash* entry = nullptr; };
-ProgramHashSlot programHashCache[256];
+ProgramHashSlot programHashCache[256][2];
 ProgramHash& program_hash_entry(uint32_t address, uint32_t size) {
     const uint64_t key = (uint64_t(address) << 32) | size;
-    ProgramHashSlot& s = programHashCache[(key * 0x9E3779B97F4A7C15ull) >> 56];
-    if (s.key != key || !s.entry) {
-        auto it = programHashes.find(key);
-        if (it == programHashes.end()) it = programHashes.emplace(key, ProgramHash{}).first;
-        s = {key, &it->second};
-    }
+    ProgramHashSlot* set = programHashCache[(key * 0x9E3779B97F4A7C15ull) >> 56];
+    for (int way = 0; way < 2; ++way)
+        if (set[way].key == key && set[way].entry) return *set[way].entry;
+    auto it = programHashes.find(key);
+    if (it == programHashes.end()) it = programHashes.emplace(key, ProgramHash{}).first;
+    ProgramHashSlot& s = !set[0].entry ? set[0] : !set[1].entry ? set[1] : set[0];
+    s = {key, &it->second};
     return *s.entry;
 }
 std::unordered_map<uint64_t, uint32_t> textureUnits;  // program hash -> texture units it samples (bit t: unit t)
@@ -1528,7 +1529,8 @@ void shaders_draw_seen() {
 
 void reset_shader_memoization() {
     programHashes.clear();
-    for (ProgramHashSlot& s : programHashCache) s = {};
+    for (auto& set : programHashCache)
+        for (ProgramHashSlot& s : set) s = {};
     g_lastVs = g_lastPs = nullptr;
     R.shaderEpoch++;
 }
