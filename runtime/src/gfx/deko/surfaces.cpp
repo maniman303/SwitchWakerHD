@@ -811,7 +811,7 @@ bool is_shadow_map(const Surface* s) {
     return s->renderTarget && s->isDepth && s->format == 5 && s->width == 1024 && s->height == 1024 && s->slices <= 3 &&
            s->mips <= 1;  // (the three maps are the slices of one array)
 }
-float wanted_scale(const Surface* s) {
+float wanted_scale_uncached(const Surface* s) {
     if (is_shadow_map(s)) {
         // The Shadow details factor: Detailed's near pass is 3.5x the game's with 4x maps (a little denser
         // than Default's near pass); Continuous's one world pass covers the near and middle bands and has no
@@ -851,6 +851,46 @@ float wanted_scale(const Surface* s) {
     const auto dim = static_cast<Latte::E_DIM>(s->dim);
     t.img.type = dim == Latte::E_DIM::DIM_2D || dim == Latte::E_DIM::DIM_2D_MSAA ? DkImageType_2D : DkImageType_3D;
     return screen_shaped(&t) ? g_resFrame : 1.0f;
+}
+// (worklog S7) wanted_scale is a pure function of the surface fields it reads and the three latched
+// globals; the draw loop asks it per draw (scale_settled). Memoize on the full input key: a hit needs
+// every field equal, so a surface that changes shape or a settings latch simply misses (the shadow
+// map pixel side effect lives in the uncached path and still runs on any miss).
+float wanted_scale(const Surface* s) {
+    struct Key {
+        const Surface* s;
+        uint32_t width, height, slices, mips, format, dim;
+        uint32_t resBits, shadowBits;
+        int distance;
+        bool renderTarget, isDepth, hudFull, scalable, imgValid;
+        uint32_t imgType, fmtImage;
+        bool fmtCompressed;
+        bool operator==(const Key& o) const {
+            return s == o.s && width == o.width && height == o.height && slices == o.slices && mips == o.mips &&
+                   format == o.format && dim == o.dim && resBits == o.resBits && shadowBits == o.shadowBits &&
+                   distance == o.distance && renderTarget == o.renderTarget && isDepth == o.isDepth &&
+                   hudFull == o.hudFull && scalable == o.scalable && imgValid == o.imgValid && imgType == o.imgType &&
+                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed;
+        }
+    };
+    struct Slot {
+        Key key{};
+        float value = 1.0f;
+        bool used = false;
+    };
+    static thread_local Slot cache[256];
+    uint32_t resBits, shadowBits;
+    static_assert(sizeof resBits == sizeof(float));
+    memcpy(&resBits, &g_resFrame, 4);
+    memcpy(&shadowBits, &g_shadowFrame, 4);
+    const Key key{s, s->width, s->height, s->slices, s->mips, s->format, s->dim, resBits, shadowBits,
+                  g_shadowDistanceFrame, s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
+                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed};
+    Slot& slot = cache[(uintptr_t(s) >> 4) & 255];
+    if (slot.used && slot.key == key) return slot.value;
+    const float v = wanted_scale_uncached(s);
+    slot = {key, v, true};
+    return v;
 }
 
 // Images a rescale let go, kept for the next rescale to the same size and kind (gfx/gl's texture pool):

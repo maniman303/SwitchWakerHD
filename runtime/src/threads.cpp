@@ -12,6 +12,7 @@
 #endif
 #include "platform/host.h"
 #include "platform/sleep.h"
+#include "platform/switch_cache.h"  // (worklog S6) deferred cleans flush at preempt
 #ifdef __SWITCH__
 #include "platform/cores_switch.h"  // (this fork) guest threads on core 3 (docs/guest-core3-plan.md)
 #endif
@@ -363,6 +364,7 @@ static void try_entry_park(HostThread* t, Cpu* c);
 namespace threads { static std::string thread_name(HostThread* t); }
 
 extern "C" void ppc_preempt(Cpu* c) {
+    switchcache::flush_deferred();  // (worklog S6) due before another guest thread runs
     HostThread* t = (HostThread*)c->thread;
     if (__builtin_expect(g_entry_parks.load(std::memory_order_relaxed) != 0, 0) && t) try_entry_park(t, c);
     if (!t || !t->holds_core || t->irq_off) return;

@@ -264,8 +264,9 @@ class Summaries:
     changes gives the least fixed point (recursion included). A name that was not added (an import, a name in
     `unknown`: the hooked functions) is unknown, all volatile registers."""
 
-    def __init__(self, unknown=(), abi_hooked=(), declared=None):
+    def __init__(self, unknown=(), abi_hooked=(), declared=None, imp=None):
         self.nodes = {}
+        self.imp = dict(imp or {})  # (worklog S3) imp_* register effects from the runtime sources (imp_summaries.py)
         self.unknown = set(unknown)
         # hooked functions whose hook (runtime C++) reads only argument registers before it calls the original
         # (fork_passes.runtime_abi_hooks checks that): they read those and what the original reads, and write anything
@@ -281,6 +282,8 @@ class Summaries:
         self.nodes[name] = build_nodes(stmts, addrs, next_name)
 
     def lookup(self, name):
+        if name in self.imp:
+            return self.imp[name]
         if name in self.declared:
             d = self.declared[name]
             reads, writes = d.reads, d.writes

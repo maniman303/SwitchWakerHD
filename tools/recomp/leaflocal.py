@@ -180,7 +180,7 @@ ELIDE_SAVED_REGS = frozenset(set(range(14, 32)) | {32 + n for n in range(14, 32)
 # call statements the interprocedural write-back elision applies to: nothing but the return-address store and the call.
 # tools/recomp/calleeregs.py says what each callee reads and writes.
 VOLATILE_IDS = frozenset(VOLATILE_GPR | {32 + n for n in VOLATILE_FPR})
-_VOL_CALL = re.compile(r"(?:PPC_SET_LR\(c, 0x[0-9A-F]{8}u\); )?(f_[0-9A-F]{8}(?:_orig)?)\(c\);")
+_VOL_CALL = re.compile(r"(?:(?:PPC_SET_LR\(c, 0x[0-9A-F]{8}u\)|c->lr = 0x[0-9A-F]{8}u); )?((?:f_[0-9A-F]{8}(?:_orig)?|imp_\w+))\(c\);")  # (worklog S3: imp_ bare calls, with their c->lr store, take the LI/MD path too)
 STATS = {"calls": 0, "dirty": 0, "stored": 0, "skipped": 0, "reloads": 0, "reloads_skipped": 0}
 
 
@@ -248,11 +248,18 @@ def transform_nonleaf(stmts, start, addrs, clobbers=frozenset(), plain=None, sum
             if len(calls[i]) != 1:
                 continue
             cm = _VOL_CALL.fullmatch(s.strip())
-            if not cm or cm.group(1)[:10] not in plain or cm.group(1).endswith("_orig"):
+            if not cm:
                 continue
-            r = summ.lookup(cm.group(1))
-            if r is None:
+            if cm.group(1).startswith("imp_"):  # (worklog S3) summaries from the runtime sources
+                r = summ.lookup(cm.group(1))
+                if r is None:
+                    continue
+            elif cm.group(1)[:10] not in plain or cm.group(1).endswith("_orig"):
                 continue
+            else:
+                r = summ.lookup(cm.group(1))
+                if r is None:
+                    continue
             lout = 0
             for j in nodes[i].succ:
                 lout |= live_in[j]

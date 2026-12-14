@@ -1136,7 +1136,9 @@ static void enqueue(Op op, const uint32* payload, uint32 n) {
         if (!(op == OP_SET_REGS && n >= 2 && stage_regs(s, payload[0], payload + 1, n - 1))) {
             s.last = s.words.size();
             s.words.push_back(op | (n << 8));
-            s.words.insert(s.words.end(), payload, payload + n);
+            const size_t at = s.words.size();  // (worklog S7) resize+copy beats range-insert's checks per command
+            s.words.resize(at + n);
+            for (uint32 i = 0; i < n; i++) s.words[at + i] = payload[i];
         }
         if (s.words.size() >= kStageWords || (op >= OP_FLUSH && op <= OP_FENCE) ||
             (g_progress.idle.load(std::memory_order_relaxed) && s.words.size() >= g_idlePublishWords))
@@ -1150,7 +1152,9 @@ static void enqueue(Op op, const uint32* payload, uint32 n) {
     if (g_q_queue.empty()) g_q_queue.push_back(take_buffer());
     std::vector<uint32>& b = g_q_queue.back();
     b.push_back(op | (n << 8));
-    b.insert(b.end(), payload, payload + n);
+    const size_t at = b.size();  // (worklog S7)
+    b.resize(at + n);
+    for (uint32 i = 0; i < n; i++) b[at + i] = payload[i];
     g_q_ready.store(true, std::memory_order_release);  // (P4: the render thread's spin sees it without the mutex)
     if (g_q_waiting) g_q_cv.notify_one();
 }
@@ -1341,7 +1345,10 @@ void emit(Op op, const uint32* payload, uint32 n) {
         }
         uint32* w = (uint32*)mem::ptr(rec->pos);
         w[0] = op | (n << 8);
-        memcpy(w + 1, payload, n * 4);
+        if (n <= 8) {  // (worklog S7) most commands carry a few words: stores beat a memcpy call per command
+            for (uint32 i = 0; i < n; i++) w[1 + i] = payload[i];
+        } else
+            memcpy(w + 1, payload, n * 4);
         rec->last = rec->pos;  // (this fork)
         rec->pos += bytes;
 #ifdef WWHD_DECOMP_FAST

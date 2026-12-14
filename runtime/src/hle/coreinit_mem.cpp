@@ -282,11 +282,11 @@ HLE(coreinit, memset) { memset(mem::ptr(arg(c, 0)), (int)arg(c, 1), arg(c, 2)); 
 // Flushes and stores are the game saying "the GPU will read what I wrote here": a hint for the Vulkan
 // buffer cache (write_watch.h; a no-op unless it is on) and a real cache write-back where the GPU reads
 // guest memory directly (switch_cache.h; the Switch's data cache is not coherent with the GPU).
-HLE(coreinit, DCFlushRange) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
-HLE(coreinit, DCFlushRangeNoSync) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
-HLE(coreinit, DCInvalidateRange) { switchcache::invalidate_guest(arg(c, 0), arg(c, 1)); }
-HLE(coreinit, DCStoreRange) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
-HLE(coreinit, DCStoreRangeNoSync) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
+HLE(coreinit, DCFlushRange) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::flush_deferred(); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
+HLE(coreinit, DCFlushRangeNoSync) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::defer_guest(arg(c, 0), arg(c, 1)); }  // (worklog S6)
+HLE(coreinit, DCInvalidateRange) { switchcache::flush_deferred(); switchcache::invalidate_guest(arg(c, 0), arg(c, 1)); }
+HLE(coreinit, DCStoreRange) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::flush_deferred(); switchcache::clean_guest(arg(c, 0), arg(c, 1)); }
+HLE(coreinit, DCStoreRangeNoSync) { wwatch::hint(arg(c, 0), arg(c, 1)); switchcache::defer_guest(arg(c, 0), arg(c, 1)); }  // (worklog S6)
 HLE(coreinit, DCZeroRange) { memset(mem::ptr(arg(c, 0) & ~31u), 0, ((arg(c, 0) & 31) + arg(c, 1) + 31) & ~31u); }
 HLE(coreinit, OSIsAddressRangeDCValid) { ret(c, 1); }
 

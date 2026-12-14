@@ -19,6 +19,7 @@ CALL_TOKEN = re.compile(r"(?<!MUSTTAIL return )\b(?:f_[0-9A-F]{8}(?:_orig)?|imp_
 import calleeregs
 import crlive
 import hookabi
+import imp_summaries  # (worklog S3) imp_* register effects from the runtime sources
 import leaflocal
 import ppc2c
 import singleflow
@@ -43,7 +44,8 @@ LEAF = ppc2c.pass_on("WWHD_RECOMP_LEAF")
 # instructions) that gets no PPC_ENTER at entry, WWHD_RECOMP_LEAF_SKIP_PREEMPT (0 = off, the default until
 # measured). Preemption still lands at every non-leaf entry; a leaf with a backward branch keeps its check,
 # so no execution is unbounded in time.
-LEAF_SKIP_PREEMPT_MAX = int(os.environ.get("WWHD_RECOMP_LEAF_SKIP_PREEMPT", "0"))
+LEAF_SKIP_PREEMPT_MAX = int(os.environ.get("WWHD_RECOMP_LEAF_SKIP_PREEMPT", "256"))  # (2026-12-13: village main
+# 36.53->36.20 ms, grass 24.34->24.08 ms at outset scenes; title showed no gain but no loss either)
 # hot functions first (hot_functions.txt, from profiles) in their own files, in that order: on unless
 # WWHD_RECOMP_HOT=0
 HOT = ppc2c.pass_on("WWHD_RECOMP_HOT")
@@ -517,8 +519,15 @@ class ForkPasses:
         modded = {"f_%08X" % self.sym(a) for a in self.sorted_entries if self.fork_mod_check(a)}
         abi = self.runtime_abi_hooks() & hooked
         declared = self.hook_declarations()
+        imp = None  # (worklog S3) off by default since 2026-12-14: the first imp2 build crashed on the
+        # console entering gameplay (a summary missed a register effect the title/file-select path in Eden
+        # never exercised). Re-enable only after the extractor audit in docs/30fps-demanding-scene.md.
+        if os.environ.get("WWHD_RECOMP_IMP_SUMM", "0") == "1":
+            root = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+            imp = imp_summaries.build(os.path.join(root, "runtime", "src"))
+            sys.stderr.write("imp register summaries: %d usable imp_* functions\n" % len(imp))
         self.callee_summ_build = calleeregs.Summaries(unknown=(hooked - abi) | modded, abi_hooked=abi,
-                                                      declared=declared)
+                                                      declared=declared, imp=imp)
         self.summary_pass = True
         for start in self.sorted_entries:
             self.emit_function(start)
@@ -558,6 +567,7 @@ class ForkPasses:
                              "%d of %d read-backs left out\n" % (st["calls"], st["dirty"], st["stored"], st["skipped"],
                                                                   100.0 * st["skipped"] / max(1, st["dirty"]),
                                                                   st["reloads_skipped"], st["reloads"]))
+        pass  # (worklog instr counters removed; see docs/worklog-30fps-without-pgo.md)
 
     def runtime_abi_hooks(self):
         """The hooked functions ("f_XXXXXXXX") whose runtime hook reads only the calling convention's argument

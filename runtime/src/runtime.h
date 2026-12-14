@@ -10,6 +10,7 @@
 #include "ppc.h"
 #include "exception_report.h"
 #include "main_profile.h"
+#include "platform/switch_cache.h"  // (worklog S6) deferred NoSync cleans flush at every imp_ entry
 
 // ---- guest memory layout ----
 namespace mem {
@@ -207,6 +208,7 @@ struct WwImportScan { const char* n; uint32_t lr; Cpu* c; uint32_t a0, a1; ~WwIm
     extern "C" void imp_##lib##_##name(Cpu* c) {                               \
         WWHD_WW_IMPORT_SCAN(name)                                             \
         HLE_CALL_MARK(c, name)                                                \
+        switchcache::flush_deferred();  /* (worklog S6) due before any import runs */ \
         HLE_BODY_CALL(lib, name, c);                                          \
     }                                                                        \
     static HleReg hle_reg_##lib##_##name(#lib, #name, imp_##lib##_##name);       \

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "../runtime.h"
@@ -98,6 +100,47 @@ bool clean(void* address, size_t size) {
 bool clean_guest(uint32_t addr, uint32_t size) {
     if (!watched(addr, size)) return true;
     return clean(mem::ptr(addr), size);
+}
+
+namespace {
+thread_local std::vector<std::pair<uint32_t, uint32_t>> g_deferred;  // (worklog S6) NoSync ranges queued
+bool defer_on() {
+    static const bool v = [] {
+        const char* e = getenv("WWHD_DC_DEFER");
+        return !(e && *e == '0');
+    }();
+    return v;
+}
+}  // namespace
+
+void flush_deferred() {
+    if (g_deferred.empty()) return;
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    ranges.swap(g_deferred);
+    std::sort(ranges.begin(), ranges.end());
+    uint32_t start = ranges[0].first, end = ranges[0].first + ranges[0].second;
+    for (size_t i = 1; i <= ranges.size(); i++) {
+        if (i < ranges.size() && uint64_t(ranges[i].first) <= uint64_t(end) + 64) {
+            end = std::max(end, ranges[i].first + ranges[i].second);
+            continue;
+        }
+        if (watched(start, end - start)) clean(mem::ptr(start), end - start);
+        if (i < ranges.size()) start = ranges[i].first, end = ranges[i].first + ranges[i].second;
+    }
+}
+
+void defer_guest(uint32_t addr, uint32_t size) {
+#ifdef __SWITCH__
+    if (!defer_on() || !watched(addr, size)) {
+        clean_guest(addr, size);
+        return;
+    }
+    g_deferred.emplace_back(addr, size);
+    if (g_deferred.size() >= 8192) flush_deferred();
+#else
+    (void)addr;
+    (void)size;
+#endif
 }
 
 bool flush(void* address, size_t size) {

@@ -16,6 +16,13 @@ void watch_guest(uint32_t start, uint32_t size);
 // write the CPU's dirty lines back: before the GPU reads the range. false: the operation failed
 bool clean(void* address, size_t size);
 bool clean_guest(uint32_t addr, uint32_t size);
+// (worklog S6) deferred cleans for the guest's NoSync flushes: queue the range (thread-local),
+// coalesce overlapping/adjacent ranges, and clean at the next imp_ entry, guest preempt or
+// sync-variant flush — by then every reader that needs the clean (GPU via a submitted list, DSP
+// via an AX call) is behind one of those points, and same-cluster CPU readers are coherent
+// without it. WWHD_DC_DEFER=0: immediate cleans, as before.
+void defer_guest(uint32_t addr, uint32_t size);
+void flush_deferred();
 // write back and drop: before the GPU writes the range
 bool flush(void* address, size_t size);
 // drop the CPU's lines: after the GPU wrote the range, before the CPU reads it
