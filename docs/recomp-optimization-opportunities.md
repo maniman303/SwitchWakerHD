@@ -212,6 +212,14 @@ moves until main < ~33 ms.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
 
+## Status update (point 2)
+
+Point 2 is implemented in `tools/recomp/fork_passes.py` (non-leaf ≤32 insns / ≤3 calls,
+tail wrappers ≤24 insns, env overrides `WWHD_RECOMP_INLINE_NONLEAF_MAX`/`_CALLS`/`_TAIL_MAX`)
+and `build/gen` was regenerated (1682 inline copies). No-PGO build `build/wl/point2-nopgo.nro`
+passed Eden gameplay (title → Quest Log → grass hash → village hold/screenshot); grass hash
+matches prior builds within the usual 2/302 timing variation. Hardware A/B not run yet.
+
 ## Recommendation
 
 **Test point 2 (small non-leaf / tail-call inline copies) next.**

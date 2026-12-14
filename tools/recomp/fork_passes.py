@@ -55,6 +55,12 @@ INLINE = ppc2c.pass_on("WWHD_RECOMP_INLINE")
 # the largest leaf (guest instructions) that gets an inline copy: WWHD_RECOMP_INLINE_MAX, default 64
 # (24 and 160 measured too: 160 inlines few more leaves and was no faster)
 INLINE_MAX_INSNS = int(os.environ.get("WWHD_RECOMP_INLINE_MAX", "64"))
+# (this fork, 2026-12-15) small hot functions with calls and tiny tail-call wrappers get inline copies too:
+# the two lazy getters alone (kankyo_getEnvlight, dComIfG_getGameInfo) are ~19k calls/frame; keep the
+# non-leaf cap small so the hot code does not grow. 0 disables.
+INLINE_NONLEAF_MAX_INSNS = int(os.environ.get("WWHD_RECOMP_INLINE_NONLEAF_MAX", "32"))
+INLINE_NONLEAF_MAX_CALLS = int(os.environ.get("WWHD_RECOMP_INLINE_NONLEAF_CALLS", "3"))
+INLINE_TAIL_MAX_INSNS = int(os.environ.get("WWHD_RECOMP_INLINE_TAIL_MAX", "24"))
 # functions with calls keep guest registers in locals too (leaflocal.transform_nonleaf): on unless
 # WWHD_RECOMP_NONLEAF=0
 NONLEAF = ppc2c.pass_on("WWHD_RECOMP_NONLEAF")
@@ -375,6 +381,7 @@ class ForkPasses:
     def fork_begin_function(self, start):
         """emit_function, before translating: the single-precision state at each instruction."""
         self.emitted_leaf = False
+        self.emitted_nonleaf = False
         if not ppc2c.SINGLE or not hasattr(self, "saved_clobbers"):  # (no fork_prepare: emit_function alone, tests)
             self.single_in = None
         elif self.singleflow:
@@ -639,6 +646,7 @@ class ForkPasses:
                 body = [(a, w, s) for (a, w, _), s in zip(body, stmts)]
                 out += ["    %s" % p for p in prologue]
                 self.nonleaf_count += 1
+                self.emitted_nonleaf = True
                 sites_done = True
         return body, (tail_wb + " " if tail_wb else ""), sites_done
 
@@ -652,11 +660,24 @@ class ForkPasses:
         return not any(CALL_TOKEN.search(s) for _, _, s in body)
 
     def fork_end_function(self, hooked, body):
-        """emit_function, done: an inline copy is possible for a leaf that ends in an unconditional return
-        and has no other tail jumps (the fall-through into the next function after it is unreachable)."""
-        self.inlinable = (self.emitted_leaf and not hooked and len(body) <= INLINE_MAX_INSNS and body
-                          and body[-1][1] == 0x4E800020 and not any("MUSTTAIL" in s for _, _, s in body)
-                          and not any(a in self.sites for a, _, _ in body))
+        """emit_function, done: an inline copy is possible for a leaf ending in an unconditional return, a
+        small localized function with calls (the two lazy getters are the main examples), or a tiny
+        tail-call wrapper. Tail returns are rewritten to call + return in the inline copy."""
+        plain = bool(body) and not hooked and not any(a in self.sites for a, _, _ in body)
+        if not plain:
+            self.inlinable = False
+            return
+        has_tail = any("MUSTTAIL" in s for _, _, s in body)
+        if (self.emitted_leaf and not has_tail and len(body) <= INLINE_MAX_INSNS
+                and body[-1][1] == 0x4E800020):
+            self.inlinable = True
+        elif has_tail and (self.emitted_leaf or self.emitted_nonleaf) and len(body) <= INLINE_TAIL_MAX_INSNS:
+            self.inlinable = True
+        elif (self.emitted_nonleaf and not has_tail and len(body) <= INLINE_NONLEAF_MAX_INSNS
+              and sum(len(CALL_TOKEN.findall(s)) for _, _, s in body) <= INLINE_NONLEAF_MAX_CALLS):
+            self.inlinable = True
+        else:
+            self.inlinable = False
 
     def fork_write_code(self, outdir, per_file):
         """run(): emits every function and writes code_*.c and code_hot_*.c (the hot layout) and
@@ -690,26 +711,22 @@ class ForkPasses:
                 hot_src[start] = (src, count)
             else:
                 normal.append((src, count))
-        # always-inline copies of the small hot leaves; every call of one (not tail jumps) uses the copy
+        # always-inline copies of the small hot leaves/functions; every call of one (not tail jumps) uses the copy
         inline_names = {"f_%08X" % self.sym(a) for a in inline_src}
         with open(os.path.join(outdir, "inline_leaves.h"), "w", newline="\n") as f:
-            f.write("/* small hot leaf functions, inlined into their callers (recomp.py INLINE); the out-of-line\n"
+            f.write("/* small hot leaf and non-leaf functions, inlined into their callers (recomp.py INLINE); the out-of-line\n"
                     " * f_X stays for indirect calls and the dispatch table */\n#pragma once\n\n")
             for a in sorted(inline_src):
                 text = inline_src[a].replace("void f_%08X(Cpu* __restrict c) {" % self.sym(a),
                                              "static inline __attribute__((always_inline)) void fi_%08X(Cpu* __restrict c) {" % self.sym(a), 1)
-                # (a tail call cannot be inlined: the copy keeps the plain check, ppc.h PPC_ENTER_FN)
+                # (a tail call becomes a normal call + return in the inline copy)
+                text = re.sub(r"\bMUSTTAIL return ([^;]*);", r"\1; return;", text)
                 text = re.sub(r"PPC_ENTER_FN\((0x[0-9A-Fa-f]+u), f_[0-9A-Fa-f_a-z]+\)", r"PPC_ENTER(\1)", text, count=1)
                 # (2026-12-10) no entry check in the copy: the caller checked preemption at its own entry, and a
-                # loop of these small leaves is no longer than the guest loops that already have no check in them
+                # loop of these small functions is no longer than the guest loops that already have no check in them
                 # (PPC_LOOP is only a memory clobber). Preemption lands at the caller's next real function entry.
                 text = re.sub(r"[ \t]*PPC_ENTER\(0x[0-9A-Fa-f]+u\);\n", "", text, count=1)
-                lines = text.split("\n")
-                for i in range(len(lines) - 1, -1, -1):  # the unreachable fall-through
-                    if "MUSTTAIL return" in lines[i]:
-                        lines[i] = "    __builtin_unreachable();"
-                        break
-                f.write("\n".join(lines) + "\n\n")
+                f.write(text + "\n\n")
         call = re.compile(r"(?<!MUSTTAIL return )\b(f_[0-9A-F]{8})\(c\);")
 
         def use_inline(src):
