@@ -55,6 +55,24 @@ INLINE = ppc2c.pass_on("WWHD_RECOMP_INLINE")
 # the largest leaf (guest instructions) that gets an inline copy: WWHD_RECOMP_INLINE_MAX, default 64
 # (24 and 160 measured too: 160 inlines few more leaves and was no faster)
 INLINE_MAX_INSNS = int(os.environ.get("WWHD_RECOMP_INLINE_MAX", "64"))
+# per-function leaf caps for hot leaves measured above INLINE_MAX_INSNS (point 8 full call counts):
+# inline_caps.txt, lines "<canonical address> <max guest insns>"; missing = INLINE_MAX_INSNS
+def parse_inline_caps(text):
+    caps = {}
+    for line in text.splitlines():
+        p = line.split("#", 1)[0].split()
+        if len(p) == 2:
+            caps[int(p[0], 16)] = int(p[1])
+    return caps
+
+def load_inline_caps():
+    path = os.environ.get("WWHD_RECOMP_INLINE_CAPS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "inline_caps.txt")
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return parse_inline_caps(f.read())
+
+INLINE_CAPS = load_inline_caps()
 # (this fork, 2026-12-15) small hot functions with calls and tiny tail-call wrappers get inline copies too:
 # the two lazy getters alone (kankyo_getEnvlight, dComIfG_getGameInfo) are ~19k calls/frame; keep the
 # non-leaf cap small so the hot code does not grow. 0 disables.
@@ -669,7 +687,8 @@ class ForkPasses:
             self.inlinable = False
             return
         has_tail = any("MUSTTAIL" in s for _, _, s in body)
-        if (self.emitted_leaf and not has_tail and len(body) <= INLINE_MAX_INSNS
+        inline_max = INLINE_CAPS.get(self.sym(self.cur_start), INLINE_MAX_INSNS)
+        if (self.emitted_leaf and not has_tail and len(body) <= inline_max
                 and body[-1][1] == 0x4E800020):
             self.inlinable = True
         elif has_tail and (self.emitted_leaf or self.emitted_nonleaf) and len(body) <= INLINE_TAIL_MAX_INSNS:

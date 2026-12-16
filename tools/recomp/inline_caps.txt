@@ -1,0 +1,11 @@
+# Per-function leaf inline caps (guest instructions) for hot leaves above INLINE_MAX_INSNS (64).
+# Selected from the 2026-12-16 full call-count run (all 39,713 functions counted in Eden at
+# outset_village + outset_grass, 30 s each): hot leaves >= ~470 calls/frame, 65-128 guest
+# insns (6 eligible leaves were inlined; 028F37F0/0274FEB0 had calls and kept the global cap).
+# Missing addresses keep the global cap (WWHD_RECOMP_INLINE_MAX).
+0281A310 128 # 116 insns, 4,543/frame
+028F5564 80  # 69 insns, 2,700/frame
+027DFCF8 112 # 95 insns, 1,990/frame
+027DEAD0 96  # 80 insns, 1,686/frame
+027FC500 96  # 84 insns, 604/frame
+02871B44 96  # 89 insns, 475/frame

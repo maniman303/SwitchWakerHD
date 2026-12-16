@@ -7,18 +7,32 @@ ELF disassembly, `decomp/` and upstream commits).
 
 ## Status
 
+- **Implemented and kept (2026-12-16):** points 1 (hot `thread_local` removal) and 6
+  (runtime `-O3`) in `f962d254`; point 2 (non-leaf / tail inline copies) in `4af9aadf`;
+  point 4 (extended CR compare→branch fusion) in `cf210f8b`; point 8 (full call-count
+  hot-list and per-function inline-cap refresh) in `hotref.nro`; point 9 lighting hooks
+  (`setLightTevColorType` + `kankyo_color_ratio_set`) in `ac2f7a4c`. See the status
+  updates below for the measured `scene_bench` pairs. Current console build:
+  `build/wl/hotref.nro` (no-PGO).
+- **Implemented, measured and reverted:** point 3 (LTO: ~neutral, ~40 min extra link)
+  and point 5 (CR locals in non-leaves: neutral/slightly worse).
+- **Still proposals:** point 7 (flush coalescing — no current profile evidence) and
+  point 10 (render-side, lower priority while the main thread is the limiter). Candidate
+  sections 1-6 and 9 are kept below for their evidence; each heading has its status.
 - **Point 5 (shared upstream PR #1005 pieces) is implemented and tested**:
   cached misses in `submitted_uniforms.h`; batched `set_regs` in `gx2_state.cpp` /
   `gx2_resources.cpp`; 7-word uniform-block fast path in `gx2_core.cpp`; single-block
   `RegisterBlocks::touch`; 2-way `programHashCache`. Eden title + gameplay passed.
   No-PGO scene fixture: `final1` 28.60 fps / 4.831 us/draw vs point5 28.60 fps /
   4.836 us/draw (main-thread-bound fixture; render-side change is within noise).
-- **Everything below is still a proposal**; none of it is built or measured on hardware
-  yet. Estimates are from existing profiles/counters/disassembly, not new timings.
+- Estimates in the candidate sections are from the earlier offline profiles/counters/
+  disassembly; the measured results are in the updates at the end.
 
 ## Candidates, ranked by expected value / risk
 
 ### 1. Hot `thread_local` removal (`__aarch64_read_tp`)
+
+**Status (2026-12-16): implemented with point 6, kept (`f962d254`, `build/wl/tls-o3.nro`).**
 
 **Evidence.** The Switch toolchain uses soft TLS: every `thread_local` access calls
 `__aarch64_read_tp` (`mrs tpidrro_el0; ldr x0,[x0,#504]; ret`). The current title
@@ -43,6 +57,9 @@ plain core-1 staging buffer flushed by the existing `publish_staged` on core rel
 code change; verify with `[dk]` counters/profile and Eden/lockstep.
 
 ### 2. Small non-leaf / tail-call inline copies
+
+**Status (2026-12-16): implemented (`4af9aadf`); Eden passed, baseline `build/wl/point2-nopgo.nro`
+for the point 1+6 A/B.**
 
 **Evidence.** `tools/recomp/fork_passes.py:657-659` only grants an inline copy to
 `self.emitted_leaf`, ending in `blr`, with no `MUSTTAIL`. Dynamic counts from
@@ -74,6 +91,8 @@ PGO game-code fingerprint; validate with lockstep + Eden first, then A/B.
 
 ### 3. Unlock GCC LTO (`-flto`) via a local x28 register variable
 
+**Status (2026-12-16): implemented, measured at ~neutral, reverted (extra link cost; see update below).**
+
 **Evidence.** Previous LTO attempts died in WPA on the global register variable
 `register uint8_t* ppc_mem_base_reg __asm__("x28")` (`runtime/include/ppc.h:25`;
 `docs/worklog-30fps-without-pgo.md`, `docs/recomp-30fps-without-pgo-plan.md` P3).
@@ -99,6 +118,8 @@ and runtime helpers. Highest ceiling, medium/high build risk.
 
 ### 4. Extend CR compare→branch fusion beyond the immediate next instruction
 
+**Status (2026-12-16): implemented, kept (`cf210f8b`, `build/wl/crfuse.nro`, ~+1.5%).**
+
 **Evidence.** `crlive.fuse_branches` (`tools/recomp/crlive.py`) only matches when the
 `bc` is the immediately next statement. Current `build/gen` still has **37,250**
 `cr_set_*` writers; **32,157** have a branch within the next two lines, and **31,404**
@@ -123,11 +144,13 @@ Requires recompiling `build/gen` (PGO profile retrain).
 
 ### 5. CR (and XER.CA) locals in non-leaf functions
 
+**Status (2026-12-16): implemented, measured neutral/slightly worse, reverted (see update below).**
+
 **Evidence.** `leaflocal.transform_nonleaf` localizes only GPR/FPR; CR localization
 (`localize_cr`) exists only for leaves. Hot non-leaves still read/write `c->cr[...]`
 (e.g. `cM3d_Cross_MinMaxBoxLine` 1,341/f, `ShapePacket::submitShape` 947/f). Existing
 plan (`docs/recomp-30fps-without-pgo-plan.md` step 6 / `findings-30fps.md` A.4)
-estimated **0.5–1.5% main**; never implemented.
+estimated **0.5–1.5% main** (tried 2026-12-16: no gain, reverted; see update below).
 
 **Change.** Extend `leaflocal.transform_nonleaf` with CR locals (and optionally XER.CA)
 using the existing call/return liveness rules; keep the whole-CR fallback for
@@ -185,8 +208,17 @@ build, `test_calleeregs.py`, lockstep.
 - Profile caveat: the game-thread summary reports 70.9% outside the executable and some symbol/stack-walk
   noise, so use the relative top self-time list and the absence of `__aarch64_read_tp` as directional
   evidence, not as absolute frame-budget percentages.
+- Follow-up profile with only `hook_02562F5C` active (`build/wl/profile-lighting-hook-game.txt`):
+  `setLightTevColorType` left the self-time list, `kankyo_color_ratio_set` remained at 4.79% (now
+  hooked in `lighting2.nro`), then `LayoutPane::updateMatrix` 1.42%, `wave_move` 1.05%,
+  `cM3d_Cross_CylLin` 0.90%, `drawVrkumo` 0.82%. The fresh `lighting2` profile
+  (`build/wl/profile-lighting2-fresh.txt`) puts `ShapePacket::submitShape` at 5.09% self
+  (0.30% in the earlier profile — verify with a fresh `hotref` profile), then 1.42%, 1.05%,
+  0.82%, 0.82%.
 
 ### 6. Runtime compile flags: `-O3` for hot runtime TUs
+
+**Status (2026-12-16): implemented, kept with point 1 (`f962d254`, `build/wl/tls-o3.nro`).**
 
 **Evidence.** `gamecode` is built `-O3` (`CMakeLists.txt:157`), while the `wwhd`
 runtime gets `-O2` from `CMAKE_C_FLAGS_RELEASE`. The runtime is ~21% of main-thread
@@ -199,6 +231,8 @@ recomp runtime's hot set is much larger and never swept on hardware.
 code size and Eden/lockstep. Expected unknown, likely small; low implementation risk.
 
 ### 7. Generalize flush deferral/coalescing to all flush HLEs
+
+**Status: proposal only.**
 
 **Evidence.** `runtime/src/platform/switch_cache.cpp` defers only
 `DCFlushRangeNoSync`/`DCStoreRangeNoSync`; `DCFlushRange`/`DCStoreRange` still call
@@ -213,6 +247,8 @@ and lockstep/perf.
 
 ### 8. P6 hot-layout / inline-cap refresh with a full function list
 
+**Status (2026-12-16): implemented and kept (`build/wl/hotref.nro`, ~+1.2% over `lighting2`).**
+
 **Evidence.** `build/wl/counts-outset_village.txt` has 3,737 rows, all already in
 `hot_functions.txt` (3,736 entries): the previous counter run only counted incumbents
 (`docs/30fps-demanding-scene.md:290-292`). The hot-list reorder was neutral and
@@ -226,21 +262,26 @@ ab` on demanding scenes. Expected 0.2–0.5 ms; low risk, needs measurement time
 
 ### 9. Game-side hot-function hooks / native rewrites (decomp-guided)
 
+**Status (2026-12-16): lighting part done (`ac2f7a4c`, `build/wl/lighting2.nro`, ~+1.2%); other
+functions still open.**
+
 **Evidence.** At village the main thread is 79% guest code, flat; top self time is 3.1%
 `drainWorkerQueues` (waiting for worker jobs, not fixable by speeding the spin).
 `decomp` shows remaining candidates from `findings-30fps.md` B/old profiles:
-`kankyo_color_ratio_set` (1,396/f, 3 helper calls + 3 `ftoi`), `setLightTevColorType`
-(8–11 `kankyo_getEnvlight` calls per material), `GroundCrossGrpRp` (5,797/f, per-group
+`kankyo_color_ratio_set` (1,396/f, 3 helper calls + 3 `ftoi`) and `setLightTevColorType`
+(8–11 `kankyo_getEnvlight` calls per material) are now native hooks in
+`runtime/src/hooks_lighting.cpp`. Remaining candidates: `GroundCrossGrpRp` (5,797/f, per-group
 virtual dispatch), `JPADrawExecStripeCross::exec` (two 15 KB clears before hidden test),
-`drainWorkerQueues` worker bodies. The old lighting-loop hoist (0.5–0.8 ms) and collision
-descent (0.4–0.8 ms) mods were never implemented; hook caller-spill issue was partly
-addressed by `runtime_abi_hooks()`.
+`drainWorkerQueues` worker bodies. The old collision-descent mod (0.4–0.8 ms) is still
+unimplemented; hook caller-spill issue was partly addressed by `runtime_abi_hooks()`.
 
-**Change.** Only after profiling the current build; prefer inline copies/LTO for the
-lazy getters first. Per-function hooks need a declared ABI and lockstep checks; medium
-to high effort.
+**Change.** Only after profiling the current build; prefer inline copies/native hooks for the
+lazy getters and hot math first. Per-function hooks need a declared ABI and lockstep checks;
+medium to high effort.
 
 ### 10. Deko render-side leftovers (lower priority until render is the limit)
+
+**Status: proposal only.**
 
 **Evidence.** `docs/30fps-demanding-scene.md` S6/S7: shader lookup memo misses
 813/frame (~2 ms), texture misses 147 × 4.94 µs (~0.7 ms), barrier/zcull hygiene, and
@@ -261,6 +302,27 @@ moves until main < ~33 ms.
 - Newest decomp pin (`d858683`): true60/map/specfile changes only, no recomp speedup.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
+
+## Status update (point 8) — full call-count hot list and per-function inline caps
+
+(2026-12-16) Ran a counting build (`build/wl/counting-all.nro`) with `WWHD_RECOMP_COUNT_CALLS`
+over all 39,713 function addresses (`build/wl/count_all.txt`) in Eden at `outset_village`
+(847 frames, 364.3M calls/30 s, 3,977 nonzero) and `outset_grass` (898 frames, 240.7M calls/
+30 s, 3,291 nonzero). Regenerated `tools/recomp/hot_functions.txt` (4,716 entries): all 4,126
+nonzero functions ordered by summed calls, including 980 functions outside the old 3,736 list,
+followed by the 590 old zero-count entries in old order for menus/other scenes. Added
+`tools/recomp/inline_caps.txt` and per-function leaf caps in `fork_passes.py` (env override
+`WWHD_RECOMP_INLINE_CAPS`; `test_inline_caps.py` passes): 6 hot leaves above 64 insns
+(65-128 insns, ~475-4,543 calls/frame) are now inlined, taking inline copies from 1,682 to
+**2,385**. No-PGO `build/wl/hotref.nro` (65.19 MB vs 64.94 MB): Eden gameplay PASS (grass hash
+diff 6/302 lines, same draw counts). Console `scene_bench` at stock clocks (CPU 1020, GPU 384,
+memory 1331 MHz): interleaved `hotref` 29.20/29.45 fps (avg 29.325) vs `lighting2` baseline
+29.10/28.85 fps (avg 28.975) = **+0.35 fps / ~1.2%**, both pairs positive. Console left on
+`build/wl/hotref.nro`. Fresh pre-change profile (`build/wl/profile-lighting2-fresh.txt`):
+`kankyo_color_ratio_set` gone; top game self `ShapePacket::submitShape` 5.09% (was 0.30% in the
+prior profile — noisy attribution), `LayoutPane::updateMatrix` 1.42%, `wave_move` 1.05%,
+`CcDataHD::cCcD_TriAttr::CalcAabBox` 0.82%, `drawVrkumo` 0.82%, `JPADrawExecStripeCross::exec`
+0.30%.
 
 ## Status update (point 9) — lighting hooks tested
 
@@ -320,9 +382,12 @@ matches prior builds within the usual 2/302 timing variation. Hardware A/B not r
 
 ## Recommendation
 
-**Implement point 5 (CR locals in non-leaf functions, CR-only first), then re-profile before choosing
-between points 7-10.**
-
-It is the next concrete main-thread codegen target after points 1, 4 and 6 landed and showed
-consistent scene-bench gains. Keep XER.CA and a second TLS swipe as separate follow-ups; the current
-profile no longer shows `__aarch64_read_tp` in the top self-time lists.
+**Profile `hotref.nro` fresh and confirm whether `ShapePacket::submitShape` is a real 5% target
+(5.09% self in the `lighting2` profile vs 0.30% in the earlier one).**
+If confirmed, make it the next decomp-guided native hook/rewrite (point 9): `submitShape` is
+the per-draw J3D bind chain over 6-7k draws/frame. If the profile shows it back near noise, the
+next targets are the remaining point 9 items: `CcDataHD::cCcD_TriAttr::CalcAabBox` /
+`cM3d_Cross_CylLin` / `GroundCrossGrpRp` / `JPADrawExecStripeCross::exec` (~0.8-0.9% self each),
+or native-rewriting `LayoutPane::updateMatrix`'s guest body (1.42% self, existing aspect hook).
+Do not start point 7 (flush coalescing) until a fresh profile shows residual flush time;
+render-side point 10 stays lower priority until the main thread passes 33 ms.

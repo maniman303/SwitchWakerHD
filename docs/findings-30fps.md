@@ -97,9 +97,9 @@ Report of a full read of the top functions in `decomp/wwhd_src`, cross-checked w
 |---|---:|---|---|
 | `drainWorkerQueues` 02759564 | 7.6% | the poll loop: 10 guest loads + 1 virtual `mTotal` call per iteration, on the line the workers lock | none hooked; see C |
 | `GroundCrossGrpRp` 0200B380 | 2.2% | per group: a virtual dispatch that almost always returns 0, three out-of-line AABB helpers, call scaffolding | none |
-| `setLightTevColorType` 02562F5C | 1.5% | per material: 5-7 virtual Tev calls, 8-11 `dKy_getEnvlight` calls; the view copy and both `PSMTXMultVec`s are loop-invariant | none |
+| `setLightTevColorType` 02562F5C | 1.5% | per material: 5-7 virtual Tev calls, 8-11 `dKy_getEnvlight` calls; the view copy and both `PSMTXMultVec`s are loop-invariant | hooked (`hooks_lighting.cpp`, 2026-12-16) |
 | `RenderFrameEnvironment::update` 027FDA54 | 1.5% | 11 indirect calls per call; the selected object and match result are identical for every model in a frame | a site hook exists (@027FDF78) |
-| `kankyo_color_ratio_set` 02555E5C | 1.3% | three separate calls to a 3-instruction helper, three `ftoi` | none |
+| `kankyo_color_ratio_set` 02555E5C | 1.3% | three separate calls to a 3-instruction helper, three `ftoi` | hooked (`hooks_lighting.cpp`, 2026-12-16) |
 | `dCcMassS_MngNative::Chk` 025170D8 | 1.3% | exact cross math over <= 7 objects; no per-frame redundancy visible | none |
 | `WallCorrectGrpRp` 024F3498 | 1.2% | group descent + polygon tests | none |
 | `LayoutPane::updateMatrix` 028766CC | 1.2% | 202 `to_single` conversions; the port's hook re-parses pane names and touches a mutex+map per root child | hooked (aspect.cpp) |

@@ -320,6 +320,13 @@ here) or LTO (blocked, §4-S1) has ever dented at the required scale
 (PGO-full measured −5.9% main at village = −2.1 ms — still itself short
 of locked 30 there).
 
+Follow-up (2026-12-16, points 1-9 in `docs/recomp-optimization-opportunities.md`): hot
+`thread_local` removal + runtime `-O3` (~+1.4%), extended CR compare→branch fusion (~+1.5% over
+`tls-o3`), native lighting hooks `setLightTevColorType` + `kankyo_color_ratio_set` (~+1.2%
+over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh (~+1.2% over
+`lighting2`) are kept; point 5 CR locals and LTO were reverted. Current console build is
+`build/wl/hotref.nro` (~29.3 fps in the demanding sea scene at stock clocks, no PGO).
+
 ## 8. Evidence pointers
 
 - This profile: `build/wl/scene30-scene.txt`, `build/wl/scene30b-scene.txt`,

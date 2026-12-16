@@ -1,4 +1,8 @@
-# Worklog — recomp 30 fps without PGO (2026-12-13, autonomous overnight run)
+# Worklog – recomp 30 fps without PGO (2026-12-13, autonomous overnight run)
+
+> Later status (2026-12-16): see `docs/recomp-optimization-opportunities.md`; current
+> console build is `build/wl/hotref.nro` (point 8 full call-count refresh included; ~29.3 fps
+> in the demanding sea scene, stock clocks, no PGO).
 
 Plan: `docs/recomp-30fps-without-pgo-plan.md` proposals P1–P7.
 Benchmark (user instruction): 2 minutes of the title screen on console, no inputs

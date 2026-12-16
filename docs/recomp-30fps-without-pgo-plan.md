@@ -1,4 +1,11 @@
-use # Recomp at 30 fps in the demanding scenes — without PGO
+use # Recomp at 30 fps in the demanding scenes – without PGO
+
+> Status note (2026-12-16): points 1–9 of `docs/recomp-optimization-opportunities.md`
+> followed up this plan. Hot TLS removal + runtime `-O3`, extended CR compare→branch
+> fusion, full call-count hot list/inline caps (point 8) and native lighting hooks are
+> kept; LTO and CR locals were tested and reverted.
+> Current build: `build/wl/hotref.nro` (~29.3 fps in the demanding sea scene at stock
+> clocks, no PGO). See the opportunities doc for measurements and the next recommendation.
 
 Research plan (2026-12-12), from the recomp source tree and disassembly of
 `build/switch-dk/wwhd.elf`. No console/builds were used; every proposal below is

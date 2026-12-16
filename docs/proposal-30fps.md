@@ -295,3 +295,13 @@ Re-checked each figure in the plan against its file; what this changed:
 Verdict after both reviews: the plan is the best-evidenced path in the tree, its median lands on the
 target, and its weak points (steps 2-3, and the estimates' high ends) are exactly the ones behind
 switches or scheduled for A/B.
+
+## Follow-up log (2026-12-16)
+
+The measured follow-up (points 1-9 in `docs/recomp-optimization-opportunities.md`) kept hot
+`thread_local` removal + runtime `-O3` (~+1.4%), extended CR compare→branch fusion (~+1.5% over
+`tls-o3`), the native lighting hooks (`setLightTevColorType` + `kankyo_color_ratio_set`, ~+1.2%
+over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh (~+1.2% over
+`lighting2`); LTO and CR locals were tested and reverted. Current console build:
+`build/wl/hotref.nro` (~29.3 fps in the demanding sea scene, stock clocks). Next: fresh
+profile of `hotref` and the top remaining game-function target; see the opportunities doc.
