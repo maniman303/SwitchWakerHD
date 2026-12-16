@@ -407,7 +407,8 @@ class ForkPasses:
         # tested (build/test_fuse.py), but it crashed the first build that had it, so it is validated with a
         # CR_CHECK build before being used for a measurement.
         if CR_FUSE:
-            body = crlive.fuse_branches(body, live_after, fields, verify=CR_VERIFY)
+            body = crlive.fuse_branches(body, live_after, fields, labels=self.labels, sites=self.sites,
+                                         verify=CR_VERIFY)
         self.cr_stats[0] += sum(1 for f in fields if f is not None)
         self.cr_stats[1] += sum(1 for i, f in enumerate(fields) if f is not None and (live_after[i] >> (4 * f)) & 0xF == 0)
         return body

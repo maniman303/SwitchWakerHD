@@ -212,6 +212,16 @@ moves until main < ~33 ms.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
 
+## Status update (point 4) — tested
+
+(2026-12-16) `crlive.fuse_branches` now fuses a compare into the first following conditional branch
+across straight-line instructions (no CR effects, control flow, calls/hooks/sites, branch labels, or
+writes/mentions of the compare operands); branch-address labels are checked for adjacent fusion too.
+Added `tools/recomp/test_crlive_fuse.py`; regenerated `build/gen` and built no-PGO
+`build/wl/crfuse.nro` on top of point 1 + `-O3`. Eden gameplay passed; console `scene_bench` at stock
+clocks: `crfuse` 29.00/29.35 fps vs `tls-o3` baseline 28.60/28.90 fps (+~0.4 fps / ~1.5%, consistent
+in both interleaved pairs).
+
 ## Status update (points 1 and 6) — tested
 
 (2026-12-16) Hot `thread_local` removal: `draw_batch` flags and `wanted_scale` cache are
