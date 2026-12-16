@@ -136,6 +136,56 @@ using the existing call/return liveness rules; keep the whole-CR fallback for
 **Expected:** ~0.2–0.5 ms main. Medium effort/risk; validate with `CR_CHECK` poison
 build, `test_calleeregs.py`, lockstep.
 
+### Review findings (2026-12-16): point 5
+
+- **Where the pass runs.** `fork_translated` runs `crlive` (`analyze`, `rewrite`, `fuse_branches`) before
+  `leaflocal.transform_nonleaf`. So CR locals must accept the already-masked writers (`cr_set_*_m`,
+  `cr0_rc_m`), `ppc_cr_read`, branch reads of `c->cr[...]`, and the fused-branch conditions. `localize_cr`
+  already covers those forms (and `mcrf` through its temp-copy rewrite); a function that touches CR as a
+  whole (`mfcr`, `mtcrf`, `stwcx.`, address-taken `&c->cr[...]`) must stay on the struct form.
+- **Current gap.** `leaflocal.transform` calls `localize_cr`, but `transform_nonleaf` never does; its
+  dirty-register analysis tracks only GPR/FPR ids, has no CR reload/write-back, and returns `None` when
+  `not gprs and not fprs` (so CR-only non-leaves would still be skipped). Counts over current
+  `build/gen`: 22,928 non-leaf functions; 11,014 touch `c->cr` (38,571 direct accesses) and 6,432 touch
+  `c->xer_ca` (18,481 accesses). In the 2,092 hot non-leaves, 1,146 touch `c->cr` (5,349 accesses) and
+  570 touch `c->xer_ca` (1,821 accesses). Top hot non-leaves by CR access count include `f_021861D4`
+  (119), `f_025028B8` (114), `f_02593B10` (82), `f_0210DD3C` (76).
+- **CR implementation sketch.** Add a CR-locals branch to `transform_nonleaf`: after GPR/FPR replacement,
+  call `localize_cr(out)` and track a separate dirty bitmask for the used `crN` bits (regexes for direct
+  `crN =`/`&crN` from `crl_set_*`/`crl0_rc`/`mcrf`, plus reads through `ppc_crl_read`). Reuse the existing
+  call-site/loop-head machinery: write dirty CR bits before every call/import/hook/indirect call, reload
+  the caller's used CR bits after it (or preserve cr2-cr4 under the EABI if verified), and write back only
+  `RET_CR` (bits 8-19) at returns/tails; keep the whole-CR fallback unchanged. Treat `PPC_ICALL`,
+  save/restore helpers and mod hooks as full CR reload boundaries.
+- **Do not put XER.CA in the first patch.** `ppc2c` emits direct `c->xer_ca` reads/writes for addic/subfic/
+  addc/adde/subfc/subfe/addme/addze/subfme/subfze/sraw/srawi, while whole-XER helpers live in `ppc.h`
+  (`ppc_mfxer`, `ppc_mtxer`, `mcrxr`). Localizing CA needs a separate helper/rewrite pass and explicit
+  call write-back/reload (XER is not EABI-preserved); keep CA in the struct until CR locals are measured.
+- **Payoff / risk.** The density is high, but most hot CR reads are already masked writers, and point 4
+  removed many isolated compare-to-branch stores; the remaining gain may be smaller than the original
+  0.5-1.5% estimate (expect a modest main-thread delta, to be measured on `scene_bench` against `crfuse`).
+  Risks are call-boundary state, loop-head/goto sync, and tail/fall-through write-back; validate with
+  `WWHD_RECOMP_CR_CHECK=1` poison/check builds (and the existing `leaflocal` unit tests), Eden gameplay,
+  lockstep grass hash, then an interleaved `scene_bench` A/B.
+
+## Review findings (2026-12-16): post-point-4 profile and remaining TLS sites
+
+- Fresh 12 s console profile of the current `crfuse` build (`build/wl/crfuse_profile.samples`, analyzed
+  with `build/switch-dk/wwhd.elf`): game-thread top self time is 5.09% `f_02562F5C
+  setLightTevColorType`, 1.80% `svcWaitProcessWideKeyAtomic`, 1.42% `f_028766CC_orig
+  LayoutPane::updateMatrix`, 0.82% `wave_move`, 0.82% `drawVrkumo`; render-thread top self time is 64.82%
+  `svcWaitProcessWideKeyAtomic` (parked), 3.67% `gfxdk::index_list`, 3.59% `LayoutPane::updateMatrix`,
+  3.29% `setLightTevColorType`, 2.17% `gx2::execute`.
+- `__aarch64_read_tp` is absent from the top-25 self-time lists for both threads after point 1. A static
+  count of the current ELF still finds 980 call sites in 387 functions, but the largest are mod/story/
+  hook/diagnostic and asset-parser paths (e.g. `hook_028F7C7C` 36, `stbi__parse_png_file` 24,
+  `story_native_event_depth::Tracker` 14, `exception_report` 12), not per-command GX2 or per-draw paths.
+  The known leftovers (`switch_cache::g_deferred`, `threads.cpp` `t_self`/`t_cpu`) are low-frequency; defer
+  a second TLS pass unless a new profile shows them.
+- Profile caveat: the game-thread summary reports 70.9% outside the executable and some symbol/stack-walk
+  noise, so use the relative top self-time list and the absence of `__aarch64_read_tp` as directional
+  evidence, not as absolute frame-budget percentages.
+
 ### 6. Runtime compile flags: `-O3` for hot runtime TUs
 
 **Evidence.** `gamecode` is built `-O3` (`CMakeLists.txt:157`), while the `wwhd`
@@ -212,6 +262,25 @@ moves until main < ~33 ms.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
 
+## Status update (point 9) — lighting hooks tested
+
+(2026-12-16) Added `runtime/src/hooks_lighting.cpp` (listed in `tools/recomp/hooks_perf.txt`):
+`hook_02562F5C` replaces `setLightTevColorType` with a native port that hoists the environment/play
+lookups and light transform and delegates the per-material virtual Tev/colour calls (and
+`hook_02555E5C` replaces `kankyo_color_ratio_set` with its exact PPC-single arithmetic). Regenerated
+`build/gen`; no-PGO build `build/wl/lighting2.nro` passed Eden gameplay; console `scene_bench` at
+stock clocks: `lighting2` 29.60/29.00 fps vs `crfuse` baseline 29.10/28.80 fps (+~0.35 fps / ~1.2%,
+positive in both interleaved pairs).
+
+## Status update (point 5) — tested, no gain, reverted
+
+(2026-12-16) `leaflocal.transform_nonleaf` briefly localized CR bits as `crN` locals (whole-CR
+users kept the struct form; dirty CR bits written before calls/loops/tails and reloaded after
+calls, `RET_CR`-only on returns). No-PGO build `build/wl/crlocals.nro` passed Eden gameplay;
+console `scene_bench` at stock clocks: `crlocals` 28.85/28.90 fps vs `crfuse` baseline
+29.15/28.80 fps (average -0.1 fps, within noise/slightly worse). Reverted `leaflocal.py` and
+regenerated `build/gen`; the conservative reload after every call offsets the savings.
+
 ## Status update (point 4) — tested
 
 (2026-12-16) `crlive.fuse_branches` now fuses a compare into the first following conditional branch
@@ -251,17 +320,9 @@ matches prior builds within the usual 2/302 timing variation. Hardware A/B not r
 
 ## Recommendation
 
-**Test point 2 (small non-leaf / tail-call inline copies) next.**
+**Implement point 5 (CR locals in non-leaf functions, CR-only first), then re-profile before choosing
+between points 7-10.**
 
-It is the largest main-thread-targeted gain that does not require a full LTO toolchain
-change: the dynamic count table shows ~75k hot calls/frame (two lazy getters alone are
-~19k calls/frame), the generated code already exists for non-leaf bodies, and the work
-is bounded to `fork_passes.py` + `inline_leaves.h`. The expected 0.3–0.6 ms main is
-several times the `scene_bench` fixture noise and directly addresses the scene that
-point 5 could not move because it was main-bound.
-
-Validation order: regenerate `build/gen` with the relaxed inline pass → Eden gameplay
-(title + Quest Log + grass/village) → `lockstep` grass hash → non-PGO scene fixture,
-then `perf_test.py ab` at stock clocks on `outset_village`/`outset_grass`. If it lands,
-add point 1 (thread-local removal) as a cheap companion; keep point 3 (LTO) as the
-next large project only if point 2's gain is real but short of the target.
+It is the next concrete main-thread codegen target after points 1, 4 and 6 landed and showed
+consistent scene-bench gains. Keep XER.CA and a second TLS swipe as separate follow-ups; the current
+profile no longer shows `__aarch64_read_tp` in the top self-time lists.
