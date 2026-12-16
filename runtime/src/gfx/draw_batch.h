@@ -20,6 +20,12 @@
 
 namespace draw_batch {
 
+#if defined(WWHD_HAS_DEKO3D)
+#define WWHD_DRAW_BATCH_TLS
+#else
+#define WWHD_DRAW_BATCH_TLS thread_local
+#endif
+
 constexpr uint32_t kMaxPieces = 1024;  // a held run is given to the renderer at this many (it draws chunks)
 struct Batch {
     uint32_t count = 0;         // pieces (the run's draws)
@@ -27,10 +33,10 @@ struct Batch {
     uint32_t addrs[kMaxPieces][16];  // each piece's vertex-shader uniform block addresses (register word 0 of each)
 };
 // the run the renderer's draw is for; null for an ordinary draw
-extern thread_local const Batch* t_current;
+extern WWHD_DRAW_BATCH_TLS const Batch* t_current;
 inline const Batch*& current() { return t_current; }
 // the renderer drew current() (set by the renderer; cleared by gx2 before each run)
-extern thread_local bool t_consumed;
+extern WWHD_DRAW_BATCH_TLS bool t_consumed;
 inline bool& consumed() { return t_consumed; }
 // (deko3d) a register write since the last draw changed something a continuation cannot absorb: anything but the
 // address of a vertex-shader uniform block (the grass gives each tuft its own matrix block; that address is the only
@@ -38,7 +44,7 @@ inline bool& consumed() { return t_consumed; }
 // apply_regs, which already walks the changed words) and a command that is neither a register write nor a draw; the
 // renderer clears it in note_same_draw, i.e. after every draw that took the full path: the state that draw bound is the
 // new reference. So "the next draw may continue the last one" costs the renderer one read and gx2 no hook at all.
-extern thread_local bool t_stateBroken;
+extern WWHD_DRAW_BATCH_TLS bool t_stateBroken;
 inline bool& state_broken() { return t_stateBroken; }
 // (deko3d, 2026-12-08) state_broken() also breaks on a write of the uniform registers, because a *held* run is
 // replayed later, when those registers hold other values. A continuation that is drawn now has no such problem: a
@@ -46,33 +52,33 @@ inline bool& state_broken() { return t_stateBroken; }
 // gathers into the shader's packed block, not one binding of the draw before it. immediate_broken() is set by every
 // write state_broken() is, except the uniform registers and a vertex-shader block address (alu_changed() records
 // those), so "the next draw has the same bindings" costs the renderer one read. A full draw clears both.
-extern thread_local bool t_immediateBroken;
+extern WWHD_DRAW_BATCH_TLS bool t_immediateBroken;
 inline bool& immediate_broken() { return t_immediateBroken; }
 // the uniform inputs that changed since the last full draw: bit 0 the pixel stage's bank (mmSQ_ALU_CONSTANT0_0),
 // bit 1 the vertex stage's (+ 0x400), bit 2 the alpha-test reference (SX_ALPHA_REF, a loose value of the pixel
 // stage's packed block). Only these need a packed block repacked.
-extern thread_local uint32_t t_aluChanged;
+extern WWHD_DRAW_BATCH_TLS uint32_t t_aluChanged;
 inline uint32_t& alu_changed() { return t_aluChanged; }
 // (2026-12-08) the vertex-shader uniform block addresses changed since they were last handled: bit i, block i.
 // Set where the register file is written (gx2_core.cpp), consumed by draw.cpp's continuation (which then rebinds
 // that stage), cleared there and at every full draw. It replaces a scan of 16 blocks x 7 words per continuation.
-extern thread_local uint32_t t_vsBlocksChanged;
+extern WWHD_DRAW_BATCH_TLS uint32_t t_vsBlocksChanged;
 inline uint32_t& vs_blocks_changed() { return t_vsBlocksChanged; }
 // (2026-12-08) the vertex buffer groups whose registers changed since they were last handled: bit i, group i of
 // the fetch shader's attribute buffers. Set where the register file is written, consumed by draw.cpp's
 // continuation (which rebinds only those streams), cleared there and at every full draw.
-extern thread_local uint32_t t_vsBuffersChanged;
+extern WWHD_DRAW_BATCH_TLS uint32_t t_vsBuffersChanged;
 inline uint32_t& vs_buffers_changed() { return t_vsBuffersChanged; }
 // (2026-12-08) the register (or op) that last set immediate_broken(), for the [dk] line's decline report
-extern thread_local uint32_t t_brokeReg;
+extern WWHD_DRAW_BATCH_TLS uint32_t t_brokeReg;
 inline uint32_t& broke_reg() { return t_brokeReg; }
 // (2026-12-08) the fetch shader's program registers changed since the last full draw: the continuation resolves
 // it again (get_fetch_shader is memoized) and rebuilds the vertex layout from it, instead of ending the sequence
-extern thread_local bool t_fsChanged;
+extern WWHD_DRAW_BATCH_TLS bool t_fsChanged;
 inline bool& fs_changed() { return t_fsChanged; }
 // (2026-12-08) the pixel stage's uniform block addresses changed: the continuation rebinds that stage's blocks
 // (and repacks its block), the same way it does for the vertex stage
-extern thread_local uint32_t t_psBlocksChanged;
+extern WWHD_DRAW_BATCH_TLS uint32_t t_psBlocksChanged;
 inline uint32_t& ps_blocks_changed() { return t_psBlocksChanged; }
 // the renderer: may a draw with these registers start a held run (its pieces are drawn on this thread, in order,
 // from these registers)? Null: no renderer batches

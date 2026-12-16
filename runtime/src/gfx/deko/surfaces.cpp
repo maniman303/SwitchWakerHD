@@ -878,7 +878,12 @@ float wanted_scale(const Surface* s) {
         float value = 1.0f;
         bool used = false;
     };
+    // (2026-12-16) deko3d: render-thread-only, plain static avoids the soft-TLS call on every draw
+#if defined(WWHD_HAS_DEKO3D)
+    static Slot cache[256];
+#else
     static thread_local Slot cache[256];
+#endif
     uint32_t resBits, shadowBits;
     static_assert(sizeof resBits == sizeof(float));
     memcpy(&resBits, &g_resFrame, 4);

@@ -52,16 +52,22 @@
 #include "draw_run_census.h"
 #include "gfx/draw_batch.h"
 namespace draw_batch {  // (gfx/draw_batch.h: defined here, once; draw_runs.h)
-thread_local const Batch* t_current = nullptr;
-thread_local bool t_consumed = false;
-thread_local bool t_stateBroken = false;
-thread_local bool t_immediateBroken = false;  // (2026-12-08) the same, without the uniform registers
-thread_local uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
-thread_local uint32_t t_vsBlocksChanged = 0;  // bit i: vertex-shader uniform block i's address changed
-thread_local uint32_t t_vsBuffersChanged = 0; // bit i: fetch-shader vertex buffer group i's registers changed
-thread_local uint32_t t_psBlocksChanged = 0;  // bit i: pixel-shader uniform block i's address changed
-thread_local uint32_t t_brokeReg = 0;          // the register or op that last ended a continuation (draw_batch.h)
-thread_local bool t_fsChanged = false;         // the fetch shader's program registers changed
+#if defined(WWHD_HAS_DEKO3D)
+// deko3d has one render thread: plain globals avoid a soft-TLS call at each access on the Switch
+#define WWHD_DRAW_BATCH_TLS
+#else
+#define WWHD_DRAW_BATCH_TLS thread_local
+#endif
+WWHD_DRAW_BATCH_TLS const Batch* t_current = nullptr;
+WWHD_DRAW_BATCH_TLS bool t_consumed = false;
+WWHD_DRAW_BATCH_TLS bool t_stateBroken = false;
+WWHD_DRAW_BATCH_TLS bool t_immediateBroken = false;  // (2026-12-08) the same, without the uniform registers
+WWHD_DRAW_BATCH_TLS uint32_t t_aluChanged = 0;       // bit 0: the pixel stage's uniform registers, bit 1: the vertex stage's
+WWHD_DRAW_BATCH_TLS uint32_t t_vsBlocksChanged = 0;  // bit i: vertex-shader uniform block i's address changed
+WWHD_DRAW_BATCH_TLS uint32_t t_vsBuffersChanged = 0; // bit i: fetch-shader vertex buffer group i's registers changed
+WWHD_DRAW_BATCH_TLS uint32_t t_psBlocksChanged = 0;  // bit i: pixel-shader uniform block i's address changed
+WWHD_DRAW_BATCH_TLS uint32_t t_brokeReg = 0;          // the register or op that last ended a continuation (draw_batch.h)
+WWHD_DRAW_BATCH_TLS bool t_fsChanged = false;         // the fetch shader's program registers changed
 CanHold g_canHold = nullptr;
 }  // namespace draw_batch
 #include "state_metadata_validation.h"
@@ -708,23 +714,43 @@ static inline Recording* find_rec(uintptr_t id) {
     return nullptr;
 }
 #ifdef __SWITCH__
-// (this fork) each thread's own slot, kept by the thread: the main thread records ~70,000 GX2 calls a frame in
-// the lava room and the scan above cost each of them; a thread_local is one TPIDRRO_EL0 read in this static
-// executable (upstream avoids it for dlopened libraries)
-static thread_local Recording* t_my_rec = nullptr;
+// (2026-12-16) the hot emit path keeps its slot in a direct-mapped hint keyed by thread_identity()
+// (one TPIDRRO_EL0 read), not a thread_local (soft TLS calls __aarch64_read_tp on every access).
+struct RecHint {
+    std::atomic<uintptr_t> id{0};
+    std::atomic<Recording*> rec{nullptr};
+};
+constexpr int kRecHint = 64;
+static RecHint g_rec_hints[kRecHint];
+static inline int rec_hash(uintptr_t id) { return int((id >> 4) & (kRecHint - 1)); }
+static inline Recording* rec_hint_set(uintptr_t id, Recording* r) {
+    RecHint& h = g_rec_hints[rec_hash(id)];
+    h.rec.store(r, std::memory_order_relaxed);
+    h.id.store(id, std::memory_order_relaxed);
+    return r;
+}
+static inline void rec_hint_forget(uintptr_t id) {
+    RecHint& h = g_rec_hints[rec_hash(id)];
+    if (h.id.load(std::memory_order_relaxed) == id) {
+        h.rec.store(nullptr, std::memory_order_relaxed);
+        h.id.store(0, std::memory_order_relaxed);
+    }
+}
 #endif
 static inline Recording* recording() {
-#ifdef __SWITCH__
-    return t_my_rec;
-#endif
     if (!g_recording.load(std::memory_order_relaxed)) return nullptr;
-    return find_rec(self_id());
+    const uintptr_t id = self_id();
+#ifdef __SWITCH__
+    RecHint& h = g_rec_hints[rec_hash(id)];
+    if (h.id.load(std::memory_order_relaxed) == id) return h.rec.load(std::memory_order_relaxed);
+#endif
+    return find_rec(id);
 }
 static Recording* claim_rec() {
     const uintptr_t id = self_id();
     if (Recording* r = find_rec(id)) {
 #ifdef __SWITCH__
-        t_my_rec = r;  // (this fork)
+        return rec_hint_set(id, r);  // (this fork)
 #endif
         return r;
     }
@@ -735,7 +761,7 @@ static Recording* claim_rec() {
             while (n < i + 1 && !g_rec_slots.compare_exchange_weak(n, i + 1)) {}
             g_recording++;
 #ifdef __SWITCH__
-            t_my_rec = &g_recs[i];  // (this fork)
+            return rec_hint_set(id, &g_recs[i]);  // (this fork)
 #endif
             return &g_recs[i];
         }
@@ -746,7 +772,7 @@ static Recording* claim_rec() {
 static void release_rec(Recording* r) {
     *r = Recording{};
 #ifdef __SWITCH__
-    if (t_my_rec == r) t_my_rec = nullptr;  // (this fork: always the owner)
+    rec_hint_forget(self_id());
 #endif
     g_rec_owner[r - g_recs].store(0);
     g_recording--;
@@ -1098,7 +1124,58 @@ const bool g_coalesce = [] {
     return !(e && *e == '0');
 }();
 std::atomic<uint64_t> g_publishes{0}, g_wakes{0}, g_staged{0}, g_merged{0}, g_recorded{0};
-thread_local Staging t_stage;
+#ifdef __SWITCH__
+// (2026-12-16) one Staging per issuing host thread, found through thread_identity() (one mrs) instead of a
+// thread_local (a soft-TLS call per GX2 command). The slot belongs to its thread and is released at exit.
+struct alignas(64) StagingSlot {
+    std::atomic<uintptr_t> owner{0};
+    Staging s;
+};
+constexpr int kMaxStagingSlots = 64;
+static StagingSlot g_staging_slots[kMaxStagingSlots];
+struct StagingHint {
+    std::atomic<uintptr_t> id{0};
+    std::atomic<Staging*> slot{nullptr};
+};
+static StagingHint g_staging_hints[64];
+static inline int staging_hash(uintptr_t id) { return int((id >> 4) & 63); }
+static Staging* find_staging() {
+    const uintptr_t id = self_id();
+    StagingHint& h = g_staging_hints[staging_hash(id)];
+    return h.id.load(std::memory_order_relaxed) == id ? h.slot.load(std::memory_order_relaxed) : nullptr;
+}
+static Staging* get_staging() {
+    const uintptr_t id = self_id();
+    StagingHint& h = g_staging_hints[staging_hash(id)];
+    if (h.id.load(std::memory_order_relaxed) == id) return h.slot.load(std::memory_order_relaxed);
+    for (int i = 0; i < kMaxStagingSlots; i++) {
+        uintptr_t owner = g_staging_slots[i].owner.load(std::memory_order_relaxed);
+        if (owner == id || (owner == 0 && g_staging_slots[i].owner.compare_exchange_strong(owner, id))) {
+            h.slot.store(&g_staging_slots[i].s, std::memory_order_relaxed);
+            h.id.store(id, std::memory_order_relaxed);
+            return &g_staging_slots[i].s;
+        }
+    }
+    return nullptr;
+}
+static void release_staging() {
+    const uintptr_t id = self_id();
+    StagingHint& h = g_staging_hints[staging_hash(id)];
+    if (h.id.load(std::memory_order_relaxed) == id) {
+        h.slot.store(nullptr, std::memory_order_relaxed);
+        h.id.store(0, std::memory_order_relaxed);
+    }
+    for (auto& slot : g_staging_slots)
+        if (slot.owner.load(std::memory_order_relaxed) == id) {
+            slot.s = Staging{};
+            slot.owner.store(0, std::memory_order_relaxed);
+        }
+}
+#else
+static thread_local Staging t_stage;
+static Staging* find_staging() { return &t_stage; }
+static Staging* get_staging() { return &t_stage; }
+#endif
 bool staging_on() {
     static const bool on = [] {
         const char* e = getenv("WWHD_GX2_STAGING");
@@ -1108,8 +1185,7 @@ bool staging_on() {
 }
 }  // namespace
 
-void publish_staged() {
-    Staging& s = t_stage;
+static void publish_staged(Staging& s) {
     if (s.words.empty()) return;
     {
         std::lock_guard<std::mutex> lk(g_q_mutex);
@@ -1132,6 +1208,24 @@ void publish_staged() {
     if (s.words.capacity() < kStageReserve) s.words.reserve(kStageReserve);
     s.last = SIZE_MAX;
     s.staged = s.merged = 0;
+}
+
+void publish_staged() {
+    if (Staging* s = find_staging()) publish_staged(*s);
+}
+
+void thread_exit_cleanup() {
+#ifdef __SWITCH__
+    release_staging();
+    const uintptr_t id = self_id();
+    rec_hint_forget(id);
+    for (int i = 0; i < kMaxRecorders; i++)
+        if (g_rec_owner[i].load(std::memory_order_relaxed) == id) {
+            g_recs[i] = Recording{};
+            g_rec_owner[i].store(0, std::memory_order_relaxed);
+            g_recording--;
+        }
+#endif
 }
 
 // (the command-stream figures of the 5 s [gx2] line: hand-overs to the render thread, kernel wake-ups among them,
@@ -1188,26 +1282,29 @@ static void enqueue(Op op, const uint32* payload, uint32 n) {
     ib_census::top(op, payload, n, ib_readable);
 #endif
     start_render_thread();
-    Staging& s = t_stage;
-    if (s.eligible < 0) {
-        s.eligible = staging_on() && threads::current_core() == 1;
-        if (s.eligible) s.words.reserve(kStageWords + 1024);
-    }
-    if (s.eligible) {
-        s.staged++;
-        if (!(op == OP_SET_REGS && n >= 2 && stage_regs(s, payload[0], payload + 1, n - 1))) {
-            s.last = s.words.size();
-            s.words.push_back(op | (n << 8));
-            const size_t at = s.words.size();  // (worklog S7) resize+copy beats range-insert's checks per command
-            s.words.resize(at + n);
-            for (uint32 i = 0; i < n; i++) s.words[at + i] = payload[i];
+    Staging* sp = get_staging();
+    if (sp) {
+        Staging& s = *sp;
+        if (s.eligible < 0) {
+            s.eligible = staging_on() && threads::current_core() == 1;
+            if (s.eligible) s.words.reserve(kStageWords + 1024);
         }
-        if (s.words.size() >= kStageWords || (op >= OP_FLUSH && op <= OP_FENCE) ||
-            (g_progress.idle.load(std::memory_order_relaxed) && s.words.size() >= g_idlePublishWords))
-            publish_staged();
-        return;
+        if (s.eligible) {
+            s.staged++;
+            if (!(op == OP_SET_REGS && n >= 2 && stage_regs(s, payload[0], payload + 1, n - 1))) {
+                s.last = s.words.size();
+                s.words.push_back(op | (n << 8));
+                const size_t at = s.words.size();  // (worklog S7) resize+copy beats range-insert's checks per command
+                s.words.resize(at + n);
+                for (uint32 i = 0; i < n; i++) s.words[at + i] = payload[i];
+            }
+            if (s.words.size() >= kStageWords || (op >= OP_FLUSH && op <= OP_FENCE) ||
+                (g_progress.idle.load(std::memory_order_relaxed) && s.words.size() >= g_idlePublishWords))
+                publish_staged(s);
+            return;
+        }
+        publish_staged(s);  // (a thread that stages never gets here)
     }
-    publish_staged();  // (a thread that stages never gets here)
     std::lock_guard<std::mutex> lk(g_q_mutex);
     // a command of a thread that does not stage (not the game's main thread): into the queue's last buffer, which
     // keeps the order - or a recycled buffer when the queue is empty (the render thread has already taken the rest)

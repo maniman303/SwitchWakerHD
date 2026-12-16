@@ -108,6 +108,10 @@ macro(switch_port_executable)
     target_compile_options(wwhd PRIVATE -ffixed-x28)
     target_compile_definitions(wwhd PRIVATE PPC_BASE_REG=1)
   endif()
+  if(WWHD_SWITCH)
+    # (2026-12-16) the runtime's hot TUs at -O3 (the Release flags give -O2; gamecode is already -O3)
+    target_compile_options(wwhd PRIVATE -O3)
+  endif()
   # (this fork) the runtime's extern symbols hidden: devkitPro's toolchain is -fPIC, which loads every extern symbol
   # with default visibility through the GOT (runtime/include/switch_visibility.h); the game code gets the same
   # from switch_code_align.h. WWHD_SWITCH_HIDDEN=OFF for a build without it.

@@ -212,6 +212,25 @@ moves until main < ~33 ms.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
 
+## Status update (points 1 and 6) — tested
+
+(2026-12-16) Hot `thread_local` removal: `draw_batch` flags and `wanted_scale` cache are
+plain statics on deko3d (render-thread-only); `gx2_core` recording and staging slots use
+direct-mapped hints keyed by `thread_identity()` (one `mrs`) with cleanup at guest thread
+exit. Runtime target now compiles at `-O3` (`SwitchPort.cmake`). No-PGO build
+`build/wl/tls-o3.nro` passed Eden title/gameplay; console `scene_bench` at stock clocks:
+`tls-o3` 28.70/28.45 fps vs `point2` baseline 28.35/28.00 fps (+0.4 fps / ~1.4%, consistent
+in both interleaved pairs).
+
+## Status update (point 3) — tested, reverted
+
+Point 3 was implemented (local x28 accessor in `ppc.h` + `WWHD_LTO=ON` compiling
+`gamecode` + `wwhd` with `-flto`, linked with `-ffixed-x28`; without the link-line
+`-ffixed-x28` the LTO backend allocates x28 and the game crashes at boot). No-PGO LTO
+passed Eden title + gameplay and console `scene_bench` at stock clocks: `lto` 28.90/28.70 fps
+vs `final1` 28.60/28.40 fps (~+0.2–0.3 fps, around scene-bench noise). It was reverted
+because the LTO link adds ~40 minutes (serial 128 LTRANS jobs) for that small difference.
+
 ## Status update (point 2)
 
 Point 2 is implemented in `tools/recomp/fork_passes.py` (non-leaf ≤32 insns / ≤3 calls,

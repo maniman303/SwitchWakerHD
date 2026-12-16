@@ -196,7 +196,7 @@ bool current_stack_bounds(const Cpu* c, uint32_t& bottom, uint32_t& top) {
     return true;
 }
 }  // namespace threads
-namespace gx2 { void publish_staged(); }
+namespace gx2 { void publish_staged(); void thread_exit_cleanup(); }
 
 // ---------------------------------------------------------------- per-core scheduling
 // Each emulated core runs one guest thread at a time; a ready thread with a higher priority than
@@ -1057,6 +1057,7 @@ static void* thread_main(void* p) {
         rv = e.value;
     }
     core_release(ht);
+    gx2::thread_exit_cleanup();
     {
         std::lock_guard<std::mutex> lk(ht->m);
         ht->exit_value = rv;
