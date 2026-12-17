@@ -567,14 +567,58 @@ Eden gameplay, and measured on the console at stock clocks: `tlsfix` 29.60/29.50
 console is left on `best5.nro`. Candidate 1 (core-0 flush offload) and candidates 3–5
 remain open.
 
+(2026-12-17 candidate 3, first piece) `submitted_uniforms.h`: replaced the function-pointer
+comparator passed to `std::sort`/`std::inplace_merge` in `dedupe`/`DisplayListIndex::publish`
+with inline lambdas (the function pointer made every comparison an indirect call:
+`range_less` 2.04% + `introsort` 0.95% of worker2's samples). Built no-PGO
+`build/wl/c3ranges.nro`; one Eden run at first launch showed corrupt display lists and a
+timed-out title (not reproducible: a revert rebuild and two re-applied builds all passed
+Eden gameplay). Console `scene_bench` at stock clocks: `c3ranges` 29.50/29.75 fps vs
+`best5` 29.35/29.60 fps (avg +0.15 fps / +0.5%, both interleaved pairs slightly higher,
+within noise; kept as a zero-risk codegen improvement). A fresh 20 s profile
+(`build/wl/c3_prof20.samples`) shows worker2's `range_less` gone and the comparison folded
+into `introsort` 2.01% + `dedupe` 0.82% (from ~3.0% total), so the remaining cost is the
+sort itself, not the comparator. Console left on `c3ranges.nro` (`c3_keep` 29.60 fps at
+CPU 1020 / GPU 384 / memory 1331 MHz; core 0 51% / core 1 98% / core 2 78%).
+
 ## Recommendation
 
-**The quick TLS fix measured slightly slower and was reverted; the next non-PGO target is
-the core-0 flush offload (candidate 1), then the submission/ranges hot paths (candidate 3).**
+**Next implementation (concrete): replace `std::sort` in `submitted_uniforms.h`'s `dedupe()`
+with a dedicated `Range` sorter.**
 
-The 20 s `best5` profile still gives concrete non-PGO targets: flush work costs ~5% of the
-main thread (plus update_ubo), the submission/`emit`/`submitShape`/range-set group totals
-~7% across main and worker2, the native lighting hooks self-time 2.36%, and collision
-descent ~6% (higher risk). The `drainWorkerQueues` wait (2.95%) follows the worker2 job
-bodies, so speeding shared submission code helps both. PGO remains out of scope by owner
-rule.
+Why: in the c3 profile worker2 still spends `introsort` 2.01% + `dedupe` 0.82% (~0.9 ms of
+its ~8 ms active time) sorting the ~100 uniform-block ranges published at each
+`GX2EndDisplayList`, and the main thread waits `drainWorkerQueues` 2.43% for those worker2
+jobs; the comparator is already inlined, so what remains is `std::sort`'s comparison/move
+work. Plan:
+1. Temporarily count `blocks.size()` per `publish()` in the sea scene (median, max, and
+   publishes/frame) to pick a size threshold.
+2. Sort 64-bit keys `(uint64_t(addr) << 32) | (0xFFFFFFFFu - size)` with a small LSD radix
+   sort (e.g. 2 x 16-bit passes, stack histograms) for vectors above the threshold;
+   keep the inline-lambda `std::sort` for tiny vectors. Write back to `Range` entries and
+   keep the exact ordering/dedupe semantics (addr ascending, largest size first, one entry
+   per address).
+3. Add a host self-check for `dedupe` (empty/single, duplicate addresses with different
+   sizes, sorted/reverse input) against the current implementation; then no-PGO build,
+   Eden gameplay, interleaved `scene_bench` vs `c3ranges.nro` at stock clocks. Keep only if
+   both interleaved pairs improve; confirm with a 20 s profile that worker2
+   `introsort`/`dedupe` samples and main `drainWorkerQueues` fall.
+
+Expected: halving the sort cuts worker2 job time by ~0.5 ms, which can move the main
+thread's `drainWorkerQueues` wait (up to ~+0.4-0.5 fps if that wait tracks it); if it lands
+in noise, stop on this path. Fallback concrete items, in order:
+- **Lighting hooks micro-optimisation** (`hook_02562F5C` 1.02% + `hook_02555E5C` 0.92%
+  main self): hoist the loop-invariant `ld32(model + 0xAC)`, `ld8(tev + 0xBB)`, and
+  per-material `mat + 0x18`/`mat + 0x20` loads in `setLightTevColorType`; reuse the
+  `getTevColor`/`getFogInfo` results where the original makes one call; keep PPC rounding
+  exact (`round25`/`ppc_fctiwz`).
+- **Core-0 flush offload** (~3.94% `svcStore` + 0.82% `flush_deferred` main self): only
+  with a proof that a helper on core 0 never cleans a watched line the game thread can
+  still store to before the next sync point, plus handshakes at GPU submit and the
+  existing `flush_deferred_wakes` points.
+
+The c3 20 s profile (`build/wl/c3_prof20.samples`) otherwise matches `best5`: game thread
+top `svcStoreProcessDataCache` 3.94%, `drainWorkerQueues` 2.43%, `memmove` 2.29%,
+`GroundCrossGrpRp` 2.27%, `svcWaitProcessWideKeyAtomic` 1.93%, `gx2::emit` 1.65%,
+`ModelBinding_build` 1.35%, `submitShape` 1.12%, collision cluster ~5.8%, core 0 51% /
+core 1 98% / core 2 78%. PGO remains out of scope by owner rule.

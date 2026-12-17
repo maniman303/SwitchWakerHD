@@ -282,6 +282,144 @@ the sea round and 29.4 fps at Outset grass with zcull.
 
 ---
 
+## 8. Implementation recommendation — same picture, faster
+
+The owner's rule for this recommendation: **the picture must not change** (for the same game state
+and camera, the output is byte-identical to today's), **game logic must not change** (no culling
+decision in game code), and the frame must get cheaper. The plan below is ordered by
+gain-per-effort; each phase is shippable on its own, behind `WWHD_OCCLUSION`/raw switch first, and
+promoted to a default only after the console A/B and the pixel-identity check pass.
+
+### 8.1 Phase 0 — census (1–2 days, changes nothing)
+
+- Reuse the existing `hook_025D6CE8` in `test_aids.cpp` (it already wraps the cull call):
+  when `WWHD_CULL_CENSUS=1`, record `{cullMtx, world center, radius}` per actor into a per-pass
+  vector; on the render thread, count main-pass draws whose vertex-shader uniform block address hits
+  a recorded `cullMtx` and, after a depth readback exists, how many pass the conservative test.
+  Log `[cull census]` every 300 frames like `run_census` (`gx2/draw_run_census.h`).
+- Also split the frame's draws by target (main 1280×720, shadow, UI/post, GamePad) so the candidate
+  set is exact. This decides A vs C and sizes the gain before any skipping code is written.
+
+### 8.2 Phase 1 — Hi-Z occlusion skip for main-scene opaque actor draws (the core change)
+
+**What is skipped:** a main-scene draw whose actor's bounding sphere is completely behind the
+previous frame's depth buffer. Everything else is drawn exactly as today. No shader change, no
+pipeline change, no guest writes.
+
+1. **Bounds (game thread → command stream).** Add `record_bound(matrixAddr, center, radius)` called
+   next to the unchanged `f_025D6CE8_orig` call (and the points where actors register their cull
+   box; `cullType` box/sphere both reduce to a world sphere; `cullSizeFar` does not change the box).
+   Freeze the vector into the command stream with a new command, mirrored on
+   `OP_SUBMITTED_UNIFORMS` (`gx2_cmd.h`, `gx2_submitted_uniforms.h`): the render thread applies a
+   bounds table when it reaches that command, so it sees exactly the pass's records while running
+   one display list behind. No locks, no races.
+2. **Lookup (render thread, `gfx/deko/draw.cpp`).** At the top of the draw entry (before the
+   continuation and full paths, after the existing register parsing): the VS uniform block 0 address
+   (`mmSQ_VTX_UNIFORM_BLOCK_START*` word 0, already used by `draw_batch`/`alu_continue`) is the
+   lookup key. Hit → transform the recorded sphere by the matrix already in the submitted uniform
+   snapshot; miss → draw.
+3. **Hi-Z.** After the main scene depth is complete, a small max-reduction pass (4×4 per level:
+   1280×720 → 640×360 → 320×180 → 160×90 → 80×45) writes a **linearized max-depth** pyramid into an
+   R32F image; the top level (~160×90, 58 KB) is copied to a 3-slot CPU ring in an uncached
+   `DkMemBlock` exactly like `depth_peek_dk.cpp` (`CopyImageToBuffer`, `sync_barrier(DkBarrier_Full,
+   Image | L2Cache)`, `frame_done` release). Store the frame's view-projection and near/far with the
+   slot. The reduction needs one tiny shader added to the offline DKSH build; a fallback for the
+   prototype is to copy the game's existing 640×360 depth reduction (`surfaces.cpp` 1714) and reduce
+   it on a spare core (the core 0/2 pair has ~60 % of a core free, [grass-batching-alternatives.md](grass-batching-alternatives.md) O9).
+4. **Conservative test (pure function, unit-tested).** A new header (`gfx/cull_sphere.h` or similar)
+   with a plain function `bool sphere_occluded(const HizView&, const Sphere&, const VP& prev, const
+   VP& cur)`:
+   - transform the sphere into view space with the **previous** frame's view-projection (that is
+     the camera the Hi-Z matches) and with the current one; take the union of the two screen
+     rects (covers camera motion this frame — no separate motion constant);
+   - if the sphere touches or crosses the near plane, or any corner of the rect is off-screen or
+     outside the recorded Hi-Z, return false;
+   - screen rect → pixel rect in the Hi-Z's resolution (scaled by the depth surface's internal
+     resolution, as `depth_peek::pixel` does) → pick the mip whose texel covers the whole rect →
+     compare the sphere's nearest linear depth (`centerZ - radius`) against the **maximum** linear
+     depth over the covered texels minus a **2-texel margin**; occluded only if strictly behind.
+   - Pad the sphere by ~1 % + 1 unit before the test (animated actors and quantization).
+5. **Skip.** If occluded, return before any state setup/resource pack/command: the whole ~3.9 µs is
+   saved and the previous bound state is untouched, so the next draw's same-state continuation is
+   unaffected (`note_alu_draw`/`alu_continue` state stays valid).
+6. **Gate the skip only to what is provably safe at first:** main 1280×720 target only (identify via
+   `main_depth()`/surface pool check), color write on, depth test on with less/equal, depth write on,
+   blending disabled, stencil inactive, primitive triangles (list/strip), no capture/feedback/pass
+   switch, not the GamePad view, not the shadow pass. Everything else falls through unchanged.
+
+**Same-picture proof and checks:** the pure test header gets a unit test (`runtime/tools/`,
+`ctest -R cull`) covering: sphere fully behind / straddling / in front of a wall, near-plane cross,
+off-screen, the union of two camera matrices, mip selection conservatism, and the margin. On the
+console/Eden: deterministic frame dumps (same save-state slot, fixed seed) with `WWHD_OCCLUSION=0`
+and `=1` must be **byte-identical** over a scripted walk; `WWHD_T60_PAGEHASH` clean; save-state
+reload works; the sun depth peek keeps the same answers (the skipped draws are behind existing
+depth, so the depth bytes are unchanged). The log gets `[dk] occlusion: %u candidates, %u culled,
+%.1f us` in the 5 s stats.
+
+**Expected result:** 2–4.5 ms/frame off the render thread in dense island views (if 20–40 % of the
+~2,700–3,000 main-pass draws are occluded), plus the GPU work of the skipped draws in the GPU-bound
+views. No gain in the sea views (main-thread bound); the cost there is one table lookup per draw
+(only main-pass draws whose VS block address matches a recorded cull-matrix entry are ever tested).
+
+### 8.3 Phase 2 — tighter shadow caster cull (small, same picture)
+
+Enable a **cull-only** tight volume for shadow cascades 1/2 without touching the shadow map's
+projection or the mask (so texel density and the picture are unchanged):
+
+- Compute the cascade slice's light-space footprint with the existing pure function
+  `shadow_fit_tight_side(..., margin 1.06)` (`gfx/shadow_fit.h`, already unit-tested) for the
+  *default* path too (today it is only used with Shadow filtering on).
+- Apply the tighter bounds only where the cull job (`hook_027C93A8`) and the cull path read the
+  workspace bounds/projection (`ShadowContext+0x10C` / `mWorkspace.mDiameter` in `hook_027C8270`),
+  leaving the painter's map and the mask's lookup exactly the game's. Verify with frame dumps
+  identical on/off across a camera sweep; a caster missed by the tight bounds is a visible hole, so
+  the margin is deliberately conservative and the census counts dropped casters per cascade.
+- Expected: fewer shadow draws in cascades 1/2 (they are ~66 % of all draws, so every 5 % cut is
+  ~200 draws/frame); effort small.
+
+### 8.4 Phase 3 — instanced shadow draws (moderate; the big draw-count lever, picture-identical)
+
+This is not culling but it is the largest same-picture win available for the render thread: the
+shadow casters' draw runs differ only in one per-model matrix written to the **uniform registers**
+([optimizations-2026-12.md](optimizations-2026-12.md) §5, "What is left"). Add a vertex-shader
+variant that reads the matrix from a per-instance array (`gl_InstanceIndex`) and feed it from a
+gathered per-instance block, turning ~4,000 shadow draws into a few hundred. It reuses the
+same-state-run/`draw_batch` hold and the per-piece block gathering that the Vulkan grass batch
+already implements (`docs/deko-draw-runs-plan.md`), so it is a moderate extension of existing
+machinery. The new shader goes into the offline DKSH cache (built on a computer, never in play) and
+must pass the frame-dump identity check against the non-instanced path. Ship as a default only with
+the A/B.
+
+### 8.5 Phase 4 (optional) — GPU compute Hi-Z + indirect draws
+
+Only if the census shows GPU-bound views with significant occlusion after zcull: move the Phase 1
+test into a compute shader against the Hi-Z texture and issue occluded draws with
+`dkCmdBufDrawIndexedIndirect` with `indexCount = 0` (args in a GPU buffer). Same picture, no CPU
+readback; render-thread CPU stays unchanged (state is still bound per draw), so it only buys GPU
+time. See §5.
+
+### 8.6 Why this keeps the picture identical
+
+| Mechanism | Picture effect | Logic effect | Why it is safe |
+|---|---|---|---|
+| Phase 1 Hi-Z skip | None when conservative: the sphere's nearest point is strictly behind the max depth of all covered Hi-Z texels by ≥ 2 texels, so no fragment the draw would have written can pass the depth test; shadows/peek are depth-based and unchanged | None: game thread records only, actor draw decisions untouched | Union of previous+current projection, padded sphere, near-plane/off-screen rejection; only plain depth-tested opaque draws |
+| Phase 2 tight caster cull | None: the mask samples only inside the slice footprint (+ 6 % margin); casters outside it contribute no sampled texel | None: shadow lists are render-only | Pure bounds change; frame-dump A/B |
+| Phase 3 instanced shadows | None: identical vertices, matrices and shader math; same draw order | None | Frame-dump A/B against the per-piece path |
+
+### 8.7 Acceptance for each phase
+
+1. `ctest -R cull` (pure test header) green; build with the pinned toolchain, last line
+   `built build\switch-dk\wwhd.nro`.
+2. Off vs on on the same save state and scripted walk (Vulkan/desktop and console/Eden):
+   deterministic frame dumps byte-identical (the port's usual check, e.g. the 60 fps bit-identity
+   test); `[dk] clocks` line read; `tools/switch/perf_test.py compare-to main` A/B (ABBA, 4 boots,
+   tell the user before the console restarts).
+3. Report `render thread busy`, fps, `us per draw`, `[dk] GPU passes`, and the occlusion counter;
+   keep the phase only with a console win and no artifact in the sweep. Test switches go in the
+   Dev tab (behind "Show developer options"), not the player's settings, per AGENTS.md.
+
+---
+
 ## Appendix: file/address map
 
 | Item | Address / location |

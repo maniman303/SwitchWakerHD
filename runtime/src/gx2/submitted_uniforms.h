@@ -53,7 +53,10 @@ inline void dedupe(std::vector<Range>& r) {
       break;
     }
   }
-  if (!inOrder) std::sort(r.begin(), r.end(), range_less);
+  // (2026-12-17) a lambda, not the function pointer `range_less`: a function-pointer comparator made every
+  // comparison an indirect call (range_less 2.0% + introsort 1.0% of worker2's samples in DisplayListIndex::publish)
+  if (!inOrder)
+    std::sort(r.begin(), r.end(), [](const Range& a, const Range& b) { return range_less(a, b); });
   // (2026-12-09) one entry per address in a single linear pass, in both cases: the comparator puts the largest of an
   // address group first, so the group keeps it. (The in-order path used to return early without this, so a list that
   // bound the same block itself and through a called list kept it twice and the snapshot copied it twice.)
@@ -107,7 +110,8 @@ public:
         ends.push_back(blocks.size());
       }
       for (size_t i = 1; i < ends.size(); ++i)
-        std::inplace_merge(blocks.begin(), blocks.begin() + ends[i - 1], blocks.begin() + ends[i], range_less);
+        std::inplace_merge(blocks.begin(), blocks.begin() + ends[i - 1], blocks.begin() + ends[i],
+                           [](const Range& a, const Range& b) { return range_less(a, b); });
     }
     dedupe(blocks);  // (in order now: the linear pass keeps the largest entry per address)
     {

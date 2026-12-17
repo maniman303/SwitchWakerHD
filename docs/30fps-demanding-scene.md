@@ -325,10 +325,12 @@ Follow-up (2026-12-16, points 1-9 in `docs/recomp-optimization-opportunities.md`
 `tls-o3`), native lighting hooks `setLightTevColorType` + `kankyo_color_ratio_set` (~+1.2%
 over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh (~+1.2% over
 `lighting2`) are kept; point 5 CR locals, LTO, a native `GroundCrossGrpRp` hook and point 7
-flush deferral were tested and reverted. Current console build is `build/wl/best5.nro`
-(~29.4 fps in the demanding sea scene at stock clocks, no PGO) with the aspect fast path,
-worker-thread profiling and the core-2 placement wiring fixed (default core 0 -> core
-0 ~51% / core 1 98% / core 2 79%); the 2026-12-17 results are in the opportunities doc.
+flush deferral were tested and reverted. Current console build is
+`build/wl/c3ranges.nro` (`best5` plus the `dedupe`/publish inline comparator in
+`submitted_uniforms.h`; ~29.5 fps in the demanding sea scene at stock clocks, no PGO) with
+the aspect fast path, worker-thread profiling and the core-2 placement wiring fixed
+(default core 0 -> core 0 ~51% / core 1 98% / core 2 78%); the 2026-12-17 results (20 s
+profile, TLS fix reverted, candidate 3 comparator kept) are in the opportunities doc.
 
 ## 8. Evidence pointers
 
