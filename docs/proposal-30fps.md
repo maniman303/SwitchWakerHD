@@ -302,6 +302,8 @@ The measured follow-up (points 1-9 in `docs/recomp-optimization-opportunities.md
 `thread_local` removal + runtime `-O3` (~+1.4%), extended CR compare→branch fusion (~+1.5% over
 `tls-o3`), the native lighting hooks (`setLightTevColorType` + `kankyo_color_ratio_set`, ~+1.2%
 over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh (~+1.2% over
-`lighting2`); LTO and CR locals were tested and reverted. Current console build:
-`build/wl/hotref.nro` (~29.3 fps in the demanding sea scene, stock clocks). Next: fresh
-profile of `hotref` and the top remaining game-function target; see the opportunities doc.
+`lighting2`); LTO, CR locals, a native `GroundCrossGrpRp` hook and point 7 flush deferral
+were tested and reverted. Current console build: `build/wl/hotref.nro` (~29.3 fps in the
+demanding sea scene, stock clocks). The 2026-12-17 round fixed the profiling tools, tested
+the worker scheduling switches (emulated-core-2 on host core 2 kept as default, +~0.3 fps)
+and added the aspect fast path; see the opportunities doc for the next step.

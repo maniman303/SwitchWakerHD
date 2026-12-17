@@ -1,6 +1,7 @@
 // SwitchWakerHD (this fork): host thread placement and priorities, included from host.h. They act on the
 // Switch (Horizon cores and priorities) and do nothing elsewhere, so shared code calls them without #ifdefs.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <thread>
@@ -49,20 +50,30 @@ inline void place_thread(uint32_t core) {
     if (core % 3 == 1) set_thread_cores(1, 0x2);
     else set_thread_cores(core % 3, 0x5);
 }
-// (2026-12-09) A guest thread of emulated core 2 prefers host core 0. Host core 2 is where the render thread is pinned
-// (it runs at 0x2C against the guest threads' 0x3B), so on core 2 those threads only ran in its gaps (the
-// investigation measured a ~23% run share) while core 0 sat 33-35% busy. The emulated core is unchanged - the guest
-// still sees core 2, and its threads are still serialised by the emulated-core scheduler - only the host core moves.
-// WWHD_CORE2_HOST=2 restores the old placement.
+// (2026-12-17) Emulated-core-2 guest threads run on host core 2 again by default: the fresh profile showed
+// moving them to core 0 (2026-12-09) left the main thread waiting in drainWorkerQueues (2.22% self vs 1.37%
+// with them on core 2) because core 0's higher-priority audio/update_ubo threads (0x2B) preempted the workers.
+// WWHD_CORE2_HOST=0 restores the core-0 placement (used by the scheduling A/B).
+inline std::atomic<bool>& core2_prefers_core0_flag() {
+    static std::atomic<bool> v = [] {
+        const char* e = getenv("WWHD_CORE2_HOST");
+        return e && *e == '0';
+    }();
+    return v;
+}
 inline bool core2_prefers_core0() {
 #ifdef __SWITCH__
-    static const bool on = [] {
-        const char* e = getenv("WWHD_CORE2_HOST");
-        return !(e && *e == '2');
-    }();
-    return on;
+    return core2_prefers_core0_flag().load(std::memory_order_relaxed);
 #else
     return false;
+#endif
+}
+// runtime test switch (Dev tab / debug server, not saved): false places emulated-core-2 guest threads on core 2.
+inline void set_core2_prefers_core0(bool on) {
+#ifdef __SWITCH__
+    core2_prefers_core0_flag().store(on, std::memory_order_relaxed);
+#else
+    (void)on;
 #endif
 }
 // the host core a thread of emulated core `emulated` runs on (also for the [thread] start line)

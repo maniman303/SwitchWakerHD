@@ -7,18 +7,23 @@ ELF disassembly, `decomp/` and upstream commits).
 
 ## Status
 
-- **Implemented and kept (2026-12-16):** points 1 (hot `thread_local` removal) and 6
+- **Implemented and kept (2026-12-16/17):** points 1 (hot `thread_local` removal) and 6
   (runtime `-O3`) in `f962d254`; point 2 (non-leaf / tail inline copies) in `4af9aadf`;
   point 4 (extended CR compare→branch fusion) in `cf210f8b`; point 8 (full call-count
   hot-list and per-function inline-cap refresh) in `hotref.nro`; point 9 lighting hooks
-  (`setLightTevColorType` + `kankyo_color_ratio_set`) in `ac2f7a4c`. See the status
-  updates below for the measured `scene_bench` pairs. Current console build:
-  `build/wl/hotref.nro` (no-PGO).
-- **Implemented, measured and reverted:** point 3 (LTO: ~neutral, ~40 min extra link)
-  and point 5 (CR locals in non-leaves: neutral/slightly worse).
-- **Still proposals:** point 7 (flush coalescing — no current profile evidence) and
-  point 10 (render-side, lower priority while the main thread is the limiter). Candidate
-  sections 1-6 and 9 are kept below for their evidence; each heading has its status.
+  (`setLightTevColorType` + `kankyo_color_ratio_set`) in `ac2f7a4c`; the emulated-core-2
+  guest threads back on host core 2 (`WWHD_CORE2_HOST=0` restores core 0) and the aspect
+  hook fast path in `best2.nro`. See the status updates below for the measured
+  `scene_bench` pairs. Current console build: `build/wl/best2.nro` (no-PGO).
+- **Implemented, measured and reverted:** point 3 (LTO: ~neutral, ~40 min extra link),
+  point 5 (CR locals in non-leaves: neutral/slightly worse), a native
+  `GroundCrossGrpRp` collision hook (slower than the original; see update below) and
+  point 7 (generalized flush deferral/coalescing: cut `svcStoreProcessDataCache` self
+  time but slightly slower fps; see update below).
+- **Still proposals:** point 10 (render-side, lower priority while the main thread is the
+  limiter). Scheduling A/Bs, profile-tooling fixes and the aspect fast path are now done
+  (see the 2026-12-17 update below); re-profile `best2` before the next attempt.
+  Candidate sections 1-9 are kept below for their evidence; each heading has its status.
 - **Point 5 (shared upstream PR #1005 pieces) is implemented and tested**:
   cached misses in `submitted_uniforms.h`; batched `set_regs` in `gx2_state.cpp` /
   `gx2_resources.cpp`; 7-word uniform-block fast path in `gx2_core.cpp`; single-block
@@ -211,10 +216,31 @@ build, `test_calleeregs.py`, lockstep.
 - Follow-up profile with only `hook_02562F5C` active (`build/wl/profile-lighting-hook-game.txt`):
   `setLightTevColorType` left the self-time list, `kankyo_color_ratio_set` remained at 4.79% (now
   hooked in `lighting2.nro`), then `LayoutPane::updateMatrix` 1.42%, `wave_move` 1.05%,
-  `cM3d_Cross_CylLin` 0.90%, `drawVrkumo` 0.82%. The fresh `lighting2` profile
-  (`build/wl/profile-lighting2-fresh.txt`) puts `ShapePacket::submitShape` at 5.09% self
-  (0.30% in the earlier profile — verify with a fresh `hotref` profile), then 1.42%, 1.05%,
-  0.82%, 0.82%.
+  `cM3d_Cross_CylLin` 0.90%, `drawVrkumo` 0.82%. The real fresh `hotref` profile
+  (`build/wl/profile-hotref-real.txt`, from `build/wl/hotref-real.samples`) shows game code
+  71.4% / runtime 28.6% with `svcStoreProcessDataCache` 3.36% on top, then
+  `GroundCrossGrpRp` 2.50%, `gx2::emit` 1.92%, `LayoutPane::updateMatrix` 1.26%,
+  `hook_02562F5C` 1.20%, `ShapePacket::submitShape` 1.05% (not 5%) and many ~0.8-1.1%
+  functions. **Symbol-table caveat (found 2026-12-17):** `main_profile.py` reads `nm`
+  `t/T/w/W` symbols, so weak/TLS data symbols (e.g. `host::thread_label` at TLS offset
+  0x2CA8 inside `f_02759564`'s text range) steal samples. Filtering to ELF `STT_FUNC`
+  symbols shows `drainWorkerQueues` (02759564) at **2.22% self** instead of
+  `host::thread_label` 2.22%; use the corrected list below. Earlier `bench_*_prof.samples`
+  files were stale copies (scene_bench picked the wrong newest `prof_` file); use the
+  fetched `prof_<n>.samples` and read its log line.
+
+  Corrected `hotref` game-thread self top (STT_FUNC symbols, 4,676 samples):
+  `svcStoreProcessDataCache` 3.36%, `GroundCrossGrpRp` 2.50%, `drainWorkerQueues` 2.22%,
+  `memmove` 2.12%, `gx2::emit` 1.92%, `svcWaitProcessWideKeyAtomic` 1.90%,
+  `LayoutPane::updateMatrix` 1.26%, `hook_02562F5C` 1.20%, `ModelBinding_build` 1.20%,
+  `mDoExt_McaMorf_calcJoints` 1.13%, `uploadMatrixValues` 1.09%,
+  `ShapePacket::submitShape` 1.05%, `hook_02555E5C` 1.03%, `wave_move` 1.03%,
+  `daSea_packet_c::execute` 0.98%, `drawVrkumo` 0.92%, `WorldSkeleton_l::updateWorldCompensated`
+  0.90%, `WallCorrectGrpRp` 0.90%, `JPADrawExecStripeCross::exec` 0.88%,
+  `GroundCrossRp` 0.79%. The `svcWaitProcessWideKeyAtomic` samples are all
+  `GX2DrawDone -> render_sync` waits (88 of 89; 1 mutex wait). Render thread: 28.64%
+  parked in `svcWaitProcessWideKeyAtomic`, 10.91% `pack_uniforms_cached`, 7.18% `draw_impl`,
+  6.65% `apply_regs_now`.
 
 ### 6. Runtime compile flags: `-O3` for hot runtime TUs
 
@@ -232,7 +258,7 @@ code size and Eden/lockstep. Expected unknown, likely small; low implementation 
 
 ### 7. Generalize flush deferral/coalescing to all flush HLEs
 
-**Status: proposal only.**
+**Status (2026-12-16): implemented, measured slightly slower/no gain, reverted (see update below).**
 
 **Evidence.** `runtime/src/platform/switch_cache.cpp` defers only
 `DCFlushRangeNoSync`/`DCStoreRangeNoSync`; `DCFlushRange`/`DCStoreRange` still call
@@ -262,8 +288,9 @@ ab` on demanding scenes. Expected 0.2–0.5 ms; low risk, needs measurement time
 
 ### 9. Game-side hot-function hooks / native rewrites (decomp-guided)
 
-**Status (2026-12-16): lighting part done (`ac2f7a4c`, `build/wl/lighting2.nro`, ~+1.2%); other
-functions still open.**
+**Status (2026-12-16): lighting part done (`ac2f7a4c`, `build/wl/lighting2.nro`, ~+1.2%);
+`GroundCrossGrpRp` hook attempted and reverted (slower than the original); other functions
+still open.**
 
 **Evidence.** At village the main thread is 79% guest code, flat; top self time is 3.1%
 `drainWorkerQueues` (waiting for worker jobs, not fixable by speeding the spin).
@@ -303,6 +330,53 @@ moves until main < ~33 ms.
 - Upstream `8ce72c2c` / `49fd4b97` are Vulkan/cheapib replay-specific; upstream
   per-file declarations (#1028) affect build caching, not runtime FPS.
 
+## Status update (2026-12-17) — profile tools, worker scheduling A/Bs, aspect fast path
+
+- **Profile tooling fixed.** `tools/switch/main_profile.py:read_symbols` now parses ELF
+  `STT_FUNC` symbols (size-0 syscall stubs included) instead of `nm`'s `t/T/w/W`, so weak
+  TLS/data objects such as `host::thread_label` no longer steal samples from
+  `f_02759564`; verified on `build/wl/hotref-real.samples` (`drainWorkerQueues` 2.22%).
+  `tools/switch/scene_bench.py --profile` now waits for the new `[profile] logs/prof_<n>.samples`
+  log line and fetches that exact file (the old "newest listing" pick returned stale files);
+  `--cmd` forwards debug-server commands before the recipe.
+- **Scheduling switches added** in runtime (`threads::worker_boost/tick_us`, mutable
+  `host::set_core2_prefers_core0`), exposed in the Dev tab (not saved) and as debug-server
+  commands `workerboost`, `tick_us`, `core2host`. No rebuild needed per A/B.
+- **Results** on `build/wl/schedboot.nro`, stock clocks (CPU 1020 / GPU 384 / memory 1331 MHz):
+  - baseline: 29.40 / 29.60 / 29.15 fps (avg 29.38)
+  - `workerboost 1` (WorkerMgr threads 0x3B → 0x2B): 29.80 / 29.50 (avg 29.65, noise)
+  - `tick_us 100` (from 200): 29.60 / 29.70 (avg 29.65, noise)
+  - `core2host 2` (emulated-core-2 guest threads on host core 2): 29.95 / 29.70 / 29.25 /
+    29.90 (avg 29.70, +0.32 fps; profile: `drainWorkerQueues` 2.22% → 1.37%, `svcWait`
+    1.90% → 2.14%): **kept as the default**, `WWHD_CORE2_HOST=0` restores core 0.
+  - combos `workerboost+core2` (29.50) and `core2+tick100` (29.20) no better; worker boost
+    and fast tick remain Dev-tab test switches, off by default.
+- **Aspect hook fast path** in `aspect.cpp`/`button_glyphs.cpp`: `calculate_aspect_pane`
+  computes `factors`/`hud_factors` only for root or anchored panes (the non-anchored child
+  fast path skips them); `button_glyphs::calculate_pane` calls `marking_refresh()` once
+  instead of through `marking()` + `positions_now()`. `build/wl/best2.nro` passed Eden
+  gameplay (grass hash diff 2/302); combined A/B vs `hotref` was within scene noise
+  (29.20/29.40/29.60 vs ~29.4-29.7), kept as a low-risk reduction. Console left on
+  `build/wl/best2.nro`.
+
+## Status update (point 7) — generalized flush deferral tested, reverted
+
+(2026-12-16) Added `HLE_NODRAIN` for the four `DCFlushRange`/`DCStoreRange` HLEs (and
+NoSync variants) so they queue through `switchcache::defer_guest` instead of draining the
+previous range first; ordinary imports, preempt, `publish_staged` and `DCInvalidateRange`
+still drain. `flush_deferred` now sorts/merges in place with a 4 KiB merge distance and
+retains its vector capacity. No-PGO `build/wl/flushall.nro`: Eden gameplay PASS (grass hash
+diff 2/302). Console `scene_bench` at stock clocks: `flushall` 29.45/29.30/29.40 fps
+(avg 29.383) vs `hotref` 29.25/30.00/29.90 (avg 29.717) = **-0.33 fps / -1.1%** (one extra
+no-reload run at 3,652 draws was invalid and excluded). Profile showed
+`svcStoreProcessDataCache` self share down from 3.36% to 2.20%, but runtime share 28.9%
+vs 28.6% and fps did not improve — the flush work is not on the critical path (same verdict
+as 2026-12-10 P2). On the corrected symbol mapping the flushall profile puts
+`drainWorkerQueues` at **4.88%** vs 2.22% in `hotref` (and `svcWaitProcessWideKeyAtomic`
+2.18% vs 1.90%): the saved syscall time came back as longer worker-drain waits, exactly
+the D2'/D4 absorption pattern. Reverted the runtime changes; console left on
+`build/wl/hotref.nro`.
+
 ## Status update (point 8) — full call-count hot list and per-function inline caps
 
 (2026-12-16) Ran a counting build (`build/wl/counting-all.nro`) with `WWHD_RECOMP_COUNT_CALLS`
@@ -318,11 +392,36 @@ followed by the 590 old zero-count entries in old order for menus/other scenes. 
 diff 6/302 lines, same draw counts). Console `scene_bench` at stock clocks (CPU 1020, GPU 384,
 memory 1331 MHz): interleaved `hotref` 29.20/29.45 fps (avg 29.325) vs `lighting2` baseline
 29.10/28.85 fps (avg 28.975) = **+0.35 fps / ~1.2%**, both pairs positive. Console left on
-`build/wl/hotref.nro`. Fresh pre-change profile (`build/wl/profile-lighting2-fresh.txt`):
-`kankyo_color_ratio_set` gone; top game self `ShapePacket::submitShape` 5.09% (was 0.30% in the
-prior profile — noisy attribution), `LayoutPane::updateMatrix` 1.42%, `wave_move` 1.05%,
-`CcDataHD::cCcD_TriAttr::CalcAabBox` 0.82%, `drawVrkumo` 0.82%, `JPADrawExecStripeCross::exec`
-0.30%.
+`build/wl/hotref.nro`. Real fresh profile of `hotref` (`build/wl/hotref-real.samples`,
+14028 samples, 4676 game samples; corrected STT_FUNC symbol mapping,
+`build/wl/profile-hotref-real.txt`): game code 71.4% / runtime 28.6%; top self
+`svcStoreProcessDataCache` 3.36%, `GroundCrossGrpRp` 2.50%, `drainWorkerQueues` 2.22%,
+`memmove` 2.12%, `gx2::emit` 1.92%, `svcWaitProcessWideKeyAtomic` 1.90% (GX2DrawDone
+`render_sync` wait), `LayoutPane::updateMatrix` 1.26%, `hook_02562F5C` 1.20%,
+`ModelBinding_build` 1.20%, `mDoExt_McaMorf_calcJoints` 1.13%, `uploadMatrixValues` 1.09%,
+`ShapePacket::submitShape` 1.05%, `wave_move` 1.03%, `hook_02555E5C` 1.03%, then
+`drawVrkumo` 0.92% etc. Note: the earlier "5.09% ShapePacket" reading came from a stale
+`bench_*_prof.samples` file (the scene_bench `--profile` fetch picked the wrong `prof_`
+entry); the real share is 1.05%. Note: `main_profile.py`'s `nm`-based symbol table had
+attributed 2.22% of samples to the weak TLS data symbol `host::thread_label` (its TLS
+value 0x2CA8 numerically overlaps `f_02759564`'s text range); filtering to ELF
+`STT_FUNC` symbols shows that time is `drainWorkerQueues` (02759564) 2.22%.
+Render thread: 28.64% `svcWaitProcessWideKeyAtomic` (parked), 10.91% `pack_uniforms_cached`,
+7.18% `draw_impl`, 6.65% `apply_regs_now`.
+
+## Status update (point 9) — GroundCrossGrpRp hook tested, reverted
+
+(2026-12-16) Real fresh `hotref` profile put `cBgWMesh::GroundCrossGrpRp` (0200B380) at 2.50%
+self of the game thread, so a native hook was implemented in `runtime/src/hooks_collision.cpp`
+(listed in `hooks_perf.txt`): inline AABB tests, native recursion, inlined
+`dBgW::ChkGrpThrough` and base-vtable skip, direct `f_0200AF30` call. Two variants were built
+and Eden gameplay passed each; console `scene_bench` at stock clocks (interleaved vs `hotref`):
+first (`hotcoll2`) 29.05/28.90 fps vs `hotref` 29.65/29.60 (avg -0.65 fps); lazy-load variant
+(`hotcoll3`) 29.00/29.20 vs `hotref` 29.35/29.20 (avg -0.18 fps, within noise but not a gain).
+Profile of `hotcoll2` showed the native `ground_cross_grp` at 3.21% self vs the original
+`f_0200B380` 2.50%, i.e. the C++ rewrite is slower than the already-optimized guest code plus
+hook wrapper spill. Reverted the hook, test and `hooks_perf.txt` entry; `build/gen` regenerated
+and `build/wl/hotref_final.nro` matches `hotref.nro` (same SHA-256). Console left on `hotref.nro`.
 
 ## Status update (point 9) — lighting hooks tested
 
@@ -382,12 +481,15 @@ matches prior builds within the usual 2/302 timing variation. Hardware A/B not r
 
 ## Recommendation
 
-**Profile `hotref.nro` fresh and confirm whether `ShapePacket::submitShape` is a real 5% target
-(5.09% self in the `lighting2` profile vs 0.30% in the earlier one).**
-If confirmed, make it the next decomp-guided native hook/rewrite (point 9): `submitShape` is
-the per-draw J3D bind chain over 6-7k draws/frame. If the profile shows it back near noise, the
-next targets are the remaining point 9 items: `CcDataHD::cCcD_TriAttr::CalcAabBox` /
-`cM3d_Cross_CylLin` / `GroundCrossGrpRp` / `JPADrawExecStripeCross::exec` (~0.8-0.9% self each),
-or native-rewriting `LayoutPane::updateMatrix`'s guest body (1.42% self, existing aspect hook).
-Do not start point 7 (flush coalescing) until a fresh profile shows residual flush time;
-render-side point 10 stays lower priority until the main thread passes 33 ms.
+**Re-profile `best2` with the fixed tooling first; no high-confidence non-PGO lever is
+currently proven.**
+
+The 2026-12-17 round closed the three scheduling/tooling/aspect items: profiling tools now
+report the true symbols, `core2host 2` is the default (emulated-core-2 guest threads back on
+host core 2, measured +~0.3 fps and `drainWorkerQueues` 2.22%→1.37%), worker boost and
+100 us tick were noise-level and stay off, and the aspect fast path is in. If a fresh
+`best2` profile still shows `drainWorkerQueues` high, the remaining worker-side move is to
+profile the four `WorkerMgr` threads (register them with the sampler via the test switch)
+and optimize the job bodies they run; otherwise the remaining items are flat ~1% game
+functions and the out-of-scope PGO lever. Do not retry flush coalescing (closed twice),
+new `GroundCrossGrpRp`-style hooks, LTO, CR locals, or DrawDone deferral.

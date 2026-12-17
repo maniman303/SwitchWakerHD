@@ -157,6 +157,7 @@ def main():
     run.add_argument("--sample", type=float, default=30, help="seconds of [dk] samples")
     run.add_argument("--no-reload", action="store_true", help="the game is already running")
     run.add_argument("--profile", action="store_true", help="a 12 s profile of the game thread afterwards")
+    run.add_argument("--cmd", action="append", default=[], help="debug-server command to send before the recipe (repeatable)")
     run.add_argument("--label", default="scene")
 
     args = ap.parse_args()
@@ -176,6 +177,10 @@ def main():
         print("[bench] the debug server never answered", file=sys.stderr)
         return 2
     print(f"[bench] live: {cur.get('version')} stage={cur.get('stage')} frame={cur.get('frame')}")
+    for cmd in args.cmd:
+        parts = cmd.split()
+        print("[bench] cmd", cmd)
+        dbg("raw", *parts, timeout=60)
     run_steps(args.steps.format(stick=args.stick_ms))
     print("[bench] waiting for the shader queue to drain")
     wait_shaders()
@@ -191,17 +196,27 @@ def main():
             break
     if args.profile:
         print("[bench] profiling 12 s")
+        before = dbg("raw", "logtext")
+        old = set(re.findall(r"\[profile\] logs/(prof_[0-9]+\.samples):", before))
         dbg("raw", "profile", "12")
-        time.sleep(18)
-        names = [l for l in dbg("logs").splitlines() if "prof_" in l]
-        if names:
-            remote = names[-1].split()[-1]
+        remote = None
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            time.sleep(2)
+            text = dbg("raw", "logtext")
+            new = [m for m in re.findall(r"\[profile\] logs/(prof_[0-9]+\.samples):", text) if m not in old]
+            if new:
+                remote = new[-1]
+                break
+        if remote:
             local = ROOT / "build" / f"bench_{args.label}.samples"
             dbg("get", f"logs/{remote}", str(local), timeout=300)
             print(subprocess.run([PY, str(ROOT / "tools" / "switch" / "main_profile.py"), str(local),
                                   "--thread", "game", "--top", "12",
                                   "--elf", str(ROOT / "build" / "switch-dk" / "wwhd.elf")],
                                  capture_output=True, text=True).stdout)
+        else:
+            print("[bench] profile output not found in the log", file=sys.stderr)
     return 0 if result else 1
 
 

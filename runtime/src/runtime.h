@@ -91,6 +91,12 @@ void set_main_sampler(bool on);
 bool main_sampler();
 void set_sched_stats(bool on);
 bool sched_stats();
+// scheduling A/B switches (Dev tab, not saved): boost the game's sead WorkerMgr threads to host priority 0x2B,
+// and the scheduler tick period that delivers deferred receiver wakes (default 200 us).
+bool worker_boost();
+void set_worker_boost(bool on);
+int tick_us();
+void set_tick_us(int us);
 // For a hang (gx2 watchdog): every guest thread's state, wait object, lr and guest call chain, and each
 // core's owner and waiters. Locks are only tried, so the values may be slightly inconsistent.
 void dump_state();

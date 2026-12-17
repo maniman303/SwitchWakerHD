@@ -42,6 +42,7 @@
 #include "debug_switch.h"
 #include "input_switch.h"  // input::prompt_text with the game's request (the firmware keyboard)
 #include "prepare_graphics_switch.h"
+#include "host_switch.h"
 #include "settings_switch.h"
 #include "shader_wait_switch.h"
 #include "../menu_i18n.h"
@@ -778,6 +779,22 @@ void tab_developer() {
         if (check("Log the game threads' CPU use", threads::sched_stats(), &v)) threads::set_sched_stats(v);
         help("Every 5 s the log says each game thread's share of its core ([sched] lines).\n"
              "Applies at once. Not saved: off at the next start.");
+    }
+    {
+        // scheduling A/B switches (test, not saved): worker boost, wake tick, core-2 placement
+        bool v;
+        if (check("Boost sead worker threads (test)", threads::worker_boost(), &v)) threads::set_worker_boost(v);
+        help("Raises the game's WorkerMgr threads from host priority 0x3B to 0x2B (with audio and\n"
+             "update_ubo) so core 0's higher-priority threads do not delay the worker jobs the main\n"
+             "thread waits for. Applies at once. Not saved: off at the next start.");
+        if (check("Fast wake tick (100 us, test)", threads::tick_us() == 100, &v)) threads::set_tick_us(v ? 100 : 200);
+        help("The scheduler tick that delivers deferred receiver wakes: 100 us instead of 200 us.\n"
+             "Applies at once. Not saved: 200 us at the next start.");
+        if (check("Emulated-core-2 threads on host core 0 (test)", host::core2_prefers_core0(), &v)) host::set_core2_prefers_core0(v);
+        help("The 2026-12-09 placement: pins emulated-core-2 guest threads to host core 0; off (the\n"
+             "default) lets them use core 2, where their worker jobs no longer wait behind core 0's\n"
+             "higher-priority audio and update_ubo threads. Applies as each thread next takes its\n"
+             "emulated core. Not saved: core 2 at the next start.");
     }
     {
         // (frame_profile.h) one [fprof] line every 120 frames: ms/frame per part, aggregated in memory

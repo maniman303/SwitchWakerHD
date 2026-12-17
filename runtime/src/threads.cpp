@@ -344,11 +344,12 @@ static constexpr auto kSlice = std::chrono::microseconds(500);
 // to one cadence late. The cadence was the round-robin slice, 500 us; the deferred-wake part is nearly free when
 // nothing is queued (one atomic load), so it runs twice as often. The slice itself is unchanged (equal-priority
 // threads still round-robin every kSlice). WWHD_TICK_US overrides (0 keeps the old 500 us).
-static const auto kTickUs = [] {
+static const auto kTickUsDefault = [] {
     const char* e = getenv("WWHD_TICK_US");
     const long v = e && *e ? strtol(e, nullptr, 10) : 200;
     return std::chrono::microseconds(v > 0 ? v : 500);
 }();
+static std::atomic<int> g_tick_us{kTickUsDefault.count()};
 
 static bool should_yield(CoreSched& k, HostThread* t) {  // k.m held
     HostThread* next = best_ready(k);
@@ -452,7 +453,7 @@ static void sched_tick_thread() {
     for (;;) {
         // (this fork) the fixed cadence (kTickUs), not upstream's idle wait (g_tick.wait_idle): the deferred
         // wakes below are only flushed here
-        std::this_thread::sleep_for(kTickUs);
+        std::this_thread::sleep_for(std::chrono::microseconds(g_tick_us.load(std::memory_order_relaxed)));
         flush_deferred_wakes();
         ++tick_wakes;
 #ifdef WWHD_MSGQ_FAST
@@ -965,6 +966,27 @@ void set_sched_stats(bool on) {
     if (on) report_sched();  // (starts the measuring span: the first report covers the next 5 s)
 }
 bool sched_stats() { return g_sched_stats.load(std::memory_order_relaxed); }
+static std::atomic<bool> g_worker_boost{false};
+bool worker_boost() { return g_worker_boost.load(std::memory_order_relaxed); }
+int tick_us() { return g_tick_us.load(std::memory_order_relaxed); }
+void set_tick_us(int us) {
+    const int v = us > 0 ? us : 200;
+    if (g_tick_us.exchange(v) == v) return;
+    LOG("[thread] scheduler tick %d us (Dev tab, not saved)", v);
+}
+static bool worker_thread_name(const std::string& name) { return name.rfind("WorkerMgr/", 0) == 0; }
+void set_worker_boost(bool on) {
+    if (g_worker_boost.exchange(on) == on) return;
+    LOG("[thread] sead worker priority boost %s (Dev tab, not saved)", on ? "on" : "off");
+#ifdef __SWITCH__
+    std::lock_guard<std::mutex> lk(g_threads_mutex);
+    for (auto& [g, t] : g_threads) {
+        if (t->nx == INVALID_HANDLE || t->exited.load(std::memory_order_relaxed)) continue;
+        const std::string name = mem::read_cstr(ld32(t->guest + osthread::kName));
+        if (worker_thread_name(name)) svcSetThreadPriority(t->nx, on ? 0x2B : 0x3B);
+    }
+#endif
+}
 
 }  // namespace threads
 
@@ -1000,6 +1022,7 @@ static void* thread_main(void* p) {
     host::set_thread_name(name.empty() ? "guest" : name.c_str());
     host::place_thread(ht->core);
 #ifdef __SWITCH__
+    ht->nx = threadGetCurHandle();
     // the game's audio threads (guest priority <= 8: JASThread 2-3, nw::snd 3-4) run above the
     // render and GL threads on the host: they are light and mostly wait for messages, and when the
     // render thread delayed them, the sound thread's queue filled and the main thread (~800 sends a
@@ -1009,9 +1032,10 @@ static void* thread_main(void* p) {
     // host priority the render and GL threads preempted it, also while it held the queue's lock (the
     // main thread then waited with its core: OSSendMessage 12-23% of its time), and when the queue
     // was full the main thread ran the job itself.
-    if (host::core_layout_on() && (ht->prio <= 8 || boosted_thread(name))) {
+    const bool worker = threads::worker_thread_name(name);
+    if (host::core_layout_on() && (ht->prio <= 8 || boosted_thread(name) || (threads::worker_boost() && worker))) {
         svcSetThreadPriority(threadGetCurHandle(), 0x2B);
-        if (ht->prio > 8) LOG("[thread] \"%s\" runs above the render thread (WWHD_BOOST_THREADS)", name.c_str());
+        if (ht->prio > 8 && !worker) LOG("[thread] \"%s\" runs above the render thread (WWHD_BOOST_THREADS)", name.c_str());
     }
 #endif
     {
@@ -1034,9 +1058,6 @@ static void* thread_main(void* p) {
 #endif
 #ifdef __APPLE__
     ht->mach = pthread_mach_thread_np(pthread_self());
-#endif
-#ifdef __SWITCH__
-    ht->nx = threadGetCurHandle();
 #endif
     if (ht->is_main) mainprof::start(&ht->cpu);
     // keep guest threads on performance cores (see host::boost_thread_priority): the default QoS

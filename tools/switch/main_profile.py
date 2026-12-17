@@ -114,6 +114,30 @@ def cost_per_call(counts, n, self_c, incl_c, label, tag):
 
 
 def read_symbols(elf):
+    """(addresses, names) of the executable's function symbols, sorted by address. Parses ELF STT_FUNC symbols
+    (including size-0 syscall stubs) so weak/TLS data objects (whose small TLS offsets overlap .text and which
+    `nm` reports as W) cannot steal samples from the function that contains that address."""
+    with open(elf, "rb") as f:
+        data = f.read()
+    if data[:4] == b"\x7fELF" and data[4] == 2 and data[5] == 1:
+        shoff, = struct.unpack_from("<Q", data, 0x28)
+        shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
+        secs = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+        pairs = []
+        for sec in secs:
+            if sec[1] != 2:  # SHT_SYMTAB
+                continue
+            strtab = secs[sec[6]]
+            for off in range(sec[4], sec[4] + sec[5], 24):
+                name, info, _, shndx, value, _size = struct.unpack_from("<IBBHQQ", data, off)
+                if (info & 0xF) != 2:  # STT_FUNC
+                    continue
+                if not (0 < shndx < shnum) or not (secs[shndx][2] & 4):  # SHF_EXECINSTR
+                    continue
+                end = data.index(b"\0", strtab[4] + name)
+                pairs.append((value, data[strtab[4] + name:end].decode(errors="replace")))
+        pairs.sort(key=lambda p: p[0])
+        return [a for a, _ in pairs], [n for _, n in pairs]
     nm = None
     for tool in ("nm", "llvm-nm", "aarch64-none-elf-nm"):
         try:
@@ -126,7 +150,7 @@ def read_symbols(elf):
     addrs, names = [], []
     for line in nm.splitlines():
         p = line.split()
-        if len(p) == 3 and p[1] in "tTwW":
+        if len(p) == 3 and p[1] in "tT":  # functions only (W/w can be weak data objects)
             addrs.append(int(p[0], 16))
             names.append(p[2])
     return addrs, names

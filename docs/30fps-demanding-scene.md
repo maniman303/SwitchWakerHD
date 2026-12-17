@@ -324,8 +324,11 @@ Follow-up (2026-12-16, points 1-9 in `docs/recomp-optimization-opportunities.md`
 `thread_local` removal + runtime `-O3` (~+1.4%), extended CR compare→branch fusion (~+1.5% over
 `tls-o3`), native lighting hooks `setLightTevColorType` + `kankyo_color_ratio_set` (~+1.2%
 over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh (~+1.2% over
-`lighting2`) are kept; point 5 CR locals and LTO were reverted. Current console build is
-`build/wl/hotref.nro` (~29.3 fps in the demanding sea scene at stock clocks, no PGO).
+`lighting2`) are kept; point 5 CR locals, LTO, a native `GroundCrossGrpRp` hook and point 7
+flush deferral were tested and reverted. Current console build is `build/wl/best2.nro`
+(~29.4 fps in the demanding sea scene at stock clocks, no PGO) with emulated-core-2 threads
+back on host core 2 and the aspect fast path; the 2026-12-17 scheduling/tooling results are
+in the opportunities doc.
 
 ## 8. Evidence pointers
 

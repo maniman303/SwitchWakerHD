@@ -601,10 +601,10 @@ static void calculate_aspect_pane(Cpu* c) {
     using namespace aspect;
     uint32_t pane = c->r[3];
     uint32_t parent = ld32(pane + kPaneParent);
-    float kx, ky, hkx, hky;
-    factors(g_game, kx, ky);
-    hud_factors(g_game, hkx, hky);
     if (!parent) {  // a layout's root: decide for the whole tree
+        float kx, ky, hkx, hky;
+        factors(g_game, kx, ky);
+        hud_factors(g_game, hkx, hky);
         uint32_t saveRoot = t_root;
         bool saveAnchor = t_anchor;
         t_root = pane;
@@ -637,6 +637,9 @@ static void calculate_aspect_pane(Cpu* c) {
         f_028766CC_orig(c);
         return;
     }
+    float kx, ky, hkx, hky;
+    factors(g_game, kx, ky);
+    hud_factors(g_game, hkx, hky);
     float tx = (float)ldf32(pane + kPaneTrans), ty = (float)ldf32(pane + kPaneTrans + 4);
     float sx = (float)ldf32(pane + kPaneScale), sy = (float)ldf32(pane + kPaneScale + 4);
     float nx = tx, ny = ty, nsx = sx, nsy = sy;

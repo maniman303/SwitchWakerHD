@@ -34,6 +34,7 @@ namespace gx2 { extern uint32_t g_render_thread_handle; }  // (gx2_core.cpp: rtc
 #include "../overlay/hostui.h"
 #include "debug_server.h"
 #include "cores_switch.h"
+#include "host_switch.h"
 #include "prepare_graphics_switch.h"
 #include "shader_scan_switch.h"
 #include "background_shaders_switch.h"
@@ -393,6 +394,24 @@ debugsrv::Reply guestcore3(const debugsrv::Args& a) {
                         (cores::allowed() ? "" : " (the process has no core 3: the forwarder's NPDM)"));
 }
 
+debugsrv::Reply workerboost(const debugsrv::Args& a) {
+    if (!a.empty()) threads::set_worker_boost(atoi(a[0].c_str()) != 0);
+    return debugsrv::ok(std::string("workerboost ") + (threads::worker_boost() ? "on" : "off"));
+}
+
+debugsrv::Reply tick_us(const debugsrv::Args& a) {
+    if (!a.empty()) threads::set_tick_us(atoi(a[0].c_str()));
+    return debugsrv::ok("tick_us " + std::to_string(threads::tick_us()));
+}
+
+debugsrv::Reply core2host(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        host::set_core2_prefers_core0(atoi(a[0].c_str()) != 2);
+        LOG("[debug] emulated-core-2 threads prefer host core %d", host::core2_prefers_core0() ? 0 : 2);
+    }
+    return debugsrv::ok(std::string("core2_prefers_core0 ") + (host::core2_prefers_core0() ? "on (core 0)" : "off (core 2)"));
+}
+
 debugsrv::Reply pacing(const debugsrv::Args& a) {
     if (!a.empty()) frame_pacing::set_mode(atoi(a[0].c_str()));
     return debugsrv::ok("pacing " + std::to_string(frame_pacing::mode()) + ": swap interval " +
@@ -603,6 +622,9 @@ void start() {
     debugsrv::add_command("coreprobe", "coreprobe [core] [s] [prio]  how much of a core a spinning thread gets (test)", coreprobe);
     debugsrv::add_command("core3", "core3 [0|1]            background shader compiles on core 3 (test)", core3);
     debugsrv::add_command("guestcore3", "guestcore3 [0|1]       guest threads of cores 0/2 also on core 3 (test)", guestcore3);
+    debugsrv::add_command("workerboost", "workerboost [0|1]      sead worker threads at priority 0x2B (test, not saved)", workerboost);
+    debugsrv::add_command("tick_us", "tick_us [us]           scheduler tick period delivering deferred wakes (test, not saved)", tick_us);
+    debugsrv::add_command("core2host", "core2host [0|2]        emulated-core-2 threads prefer host core 0 or 2 (test, not saved)", core2host);
     debugsrv::add_command("pacing", "pacing [0|1]           frame pacing: 1 swap interval the game's, 0 always 1", pacing);
     debugsrv::add_command("hudmark", "hudmark [0|1]          FXAA at the game's HUD start, 0 the guess alone (not saved)", hudmark);
     debugsrv::add_command("bloom", "bloom [0|1]            the Switch tab's Bloom (not saved)", bloom);

@@ -574,7 +574,8 @@ extern "C" void hook_026F8CD0(Cpu* c) {
 void button_glyphs::calculate_pane(Cpu* c, PpcFunc calculate) {
     // (this fork) every pane's matrix passes here (thousands a frame): in a session that never
     // restyled the prompts nothing below applies, so the name compares are skipped (docs/perf-test.md)
-    if (!marking() && !positions_now()) return calculate(c);  // (this fork: once a frame)
+    marking_refresh();
+    if (!g_marking.load(std::memory_order_relaxed) && !g_positions.load(std::memory_order_relaxed)) return calculate(c);
     const uint32_t pane = c->r[3];
     const int face = face_group(pane_name(pane));
     if (face < 0) return calculate(c);
