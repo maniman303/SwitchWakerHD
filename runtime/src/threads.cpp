@@ -1055,6 +1055,14 @@ static void* thread_main(void* p) {
         thread_sampler::add_current_thread(name.c_str());
         thread_sampler::set_guest_stack(&ht->cpu.r[1]);
     }
+    // sead WorkerMgr threads (four: two Worker1/two Worker2) in the profiles too, as worker1..worker4
+    if (!boosted_thread(name) && worker) {
+        static std::atomic<int> worker_index{0};
+        char tag[24];
+        snprintf(tag, sizeof tag, "worker%d", worker_index.fetch_add(1) + 1);
+        thread_sampler::add_current_thread(tag);
+        thread_sampler::set_guest_stack(&ht->cpu.r[1]);
+    }
 #endif
 #ifdef __APPLE__
     ht->mach = pthread_mach_thread_np(pthread_self());

@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cstdlib>
 
+#include "host_switch.h"
+
 namespace cores {
 // whether the process may use core 3 (the forwarder's NPDM)
 inline bool allowed() {
@@ -41,13 +43,19 @@ inline std::atomic<bool>& guest_wanted() {
     return w;
 }
 // a guest thread of emulated core `core` that just took it: its host cores follow guest_wanted() (the thread's own
-// setting is changed, so a switch at run time reaches every thread the next time it runs)
+// setting is changed, so a switch at run time reaches every thread the next time it runs). Emulated-core-2 threads
+// follow host::core2_prefers_core0() (the Dev-tab / WWHD_CORE2_HOST=0 placement) too: without this check this
+// function overwrote host::place_guest_thread's placement on every core acquire and pinned them to core 2.
 inline void place_guest_thread(uint32_t core) {
     if (core % 3 == 1) return;  // the main thread's core keeps its own placement
+    const int c = int(core % 3);
+    const bool use_core0 = c == 2 && host::core2_prefers_core0();
+    const int want = c * 2 + (allowed() && guest_wanted().load(std::memory_order_relaxed) ? 1 : 0);
+    const int tag = use_core0 ? 6 : want;
     thread_local int applied = -1;
-    const int want = int(core % 3) * 2 + (allowed() && guest_wanted().load(std::memory_order_relaxed) ? 1 : 0);
-    if (want == applied) return;
-    applied = want;
-    svcSetThreadCoreMask(threadGetCurHandle(), s32(core % 3), (want & 1) ? 0xD : 0x5);
+    if (tag == applied) return;
+    applied = tag;
+    if (use_core0) svcSetThreadCoreMask(threadGetCurHandle(), 0, 0x1);
+    else svcSetThreadCoreMask(threadGetCurHandle(), s32(c), (want & 1) ? 0xD : 0x5);
 }
 }  // namespace cores

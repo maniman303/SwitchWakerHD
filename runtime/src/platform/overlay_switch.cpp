@@ -790,11 +790,10 @@ void tab_developer() {
         if (check("Fast wake tick (100 us, test)", threads::tick_us() == 100, &v)) threads::set_tick_us(v ? 100 : 200);
         help("The scheduler tick that delivers deferred receiver wakes: 100 us instead of 200 us.\n"
              "Applies at once. Not saved: 200 us at the next start.");
-        if (check("Emulated-core-2 threads on host core 0 (test)", host::core2_prefers_core0(), &v)) host::set_core2_prefers_core0(v);
-        help("The 2026-12-09 placement: pins emulated-core-2 guest threads to host core 0; off (the\n"
-             "default) lets them use core 2, where their worker jobs no longer wait behind core 0's\n"
-             "higher-priority audio and update_ubo threads. Applies as each thread next takes its\n"
-             "emulated core. Not saved: core 2 at the next start.");
+        if (check("Core-2 threads on host core 2 (test)", !host::core2_prefers_core0(), &v)) host::set_core2_prefers_core0(!v);
+        help("Lets the game's emulated-core-2 guest threads use host core 2 (their 2026-12-17 test\n"
+             "placement) instead of the default pinning to core 0. Applies as each thread next takes\n"
+             "its emulated core. Not saved: back to core 0 at the next start.");
     }
     {
         // (frame_profile.h) one [fprof] line every 120 frames: ms/frame per part, aggregated in memory

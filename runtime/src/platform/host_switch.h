@@ -50,14 +50,15 @@ inline void place_thread(uint32_t core) {
     if (core % 3 == 1) set_thread_cores(1, 0x2);
     else set_thread_cores(core % 3, 0x5);
 }
-// (2026-12-17) Emulated-core-2 guest threads run on host core 2 again by default: the fresh profile showed
-// moving them to core 0 (2026-12-09) left the main thread waiting in drainWorkerQueues (2.22% self vs 1.37%
-// with them on core 2) because core 0's higher-priority audio/update_ubo threads (0x2B) preempted the workers.
-// WWHD_CORE2_HOST=0 restores the core-0 placement (used by the scheduling A/B).
+// (2026-12-09) Emulated-core-2 guest threads are pinned to host core 0 by default: host core 2 is where the
+// render thread is pinned (0x2C against the guest threads' 0x3B), so on core 2 those threads only ran in its
+// gaps; core 0 sits ~40% busy and its higher-priority audio/update_ubo threads (0x2B) still run first.
+// WWHD_CORE2_HOST=2 restores the core-2 placement (Dev tab test switch; the placement takes effect at the
+// thread's next emulated-core acquire).
 inline std::atomic<bool>& core2_prefers_core0_flag() {
     static std::atomic<bool> v = [] {
         const char* e = getenv("WWHD_CORE2_HOST");
-        return e && *e == '0';
+        return !(e && *e == '2');
     }();
     return v;
 }

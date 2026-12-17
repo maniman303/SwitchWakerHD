@@ -305,5 +305,6 @@ over `crfuse`) and the full call-count hot-list/per-function inline-cap refresh 
 `lighting2`); LTO, CR locals, a native `GroundCrossGrpRp` hook and point 7 flush deferral
 were tested and reverted. Current console build: `build/wl/hotref.nro` (~29.3 fps in the
 demanding sea scene, stock clocks). The 2026-12-17 round fixed the profiling tools, tested
-the worker scheduling switches (emulated-core-2 on host core 2 kept as default, +~0.3 fps)
-and added the aspect fast path; see the opportunities doc for the next step.
+the worker scheduling switches, added the aspect fast path, profiled the workers (`best3`)
+and fixed the core-2 placement wiring (`best5`, core-0 default restored); no new hotspot
+appeared — see the opportunities doc for details.

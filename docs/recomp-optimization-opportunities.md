@@ -13,8 +13,10 @@ ELF disassembly, `decomp/` and upstream commits).
   hot-list and per-function inline-cap refresh) in `hotref.nro`; point 9 lighting hooks
   (`setLightTevColorType` + `kankyo_color_ratio_set`) in `ac2f7a4c`; the emulated-core-2
   guest threads back on host core 2 (`WWHD_CORE2_HOST=0` restores core 0) and the aspect
-  hook fast path in `best2.nro`. See the status updates below for the measured
-  `scene_bench` pairs. Current console build: `build/wl/best2.nro` (no-PGO).
+  hook fast path in `best2`/`best3.nro`, plus the placement-wiring fix in `best5.nro`. See the
+  status updates below for the measured `scene_bench` pairs. Current console build:
+  `build/wl/best5.nro` (no-PGO; restores the core-0 placement default with the toggle now
+  actually effective).
 - **Implemented, measured and reverted:** point 3 (LTO: ~neutral, ~40 min extra link),
   point 5 (CR locals in non-leaves: neutral/slightly worse), a native
   `GroundCrossGrpRp` collision hook (slower than the original; see update below) and
@@ -347,8 +349,7 @@ moves until main < ~33 ms.
   - `workerboost 1` (WorkerMgr threads 0x3B → 0x2B): 29.80 / 29.50 (avg 29.65, noise)
   - `tick_us 100` (from 200): 29.60 / 29.70 (avg 29.65, noise)
   - `core2host 2` (emulated-core-2 guest threads on host core 2): 29.95 / 29.70 / 29.25 /
-    29.90 (avg 29.70, +0.32 fps; profile: `drainWorkerQueues` 2.22% → 1.37%, `svcWait`
-    1.90% → 2.14%): **kept as the default**, `WWHD_CORE2_HOST=0` restores core 0.
+    29.90 (avg 29.70) — **but this test was invalid**: see the placement bug below.
   - combos `workerboost+core2` (29.50) and `core2+tick100` (29.20) no better; worker boost
     and fast tick remain Dev-tab test switches, off by default.
 - **Aspect hook fast path** in `aspect.cpp`/`button_glyphs.cpp`: `calculate_aspect_pane`
@@ -356,8 +357,42 @@ moves until main < ~33 ms.
   fast path skips them); `button_glyphs::calculate_pane` calls `marking_refresh()` once
   instead of through `marking()` + `positions_now()`. `build/wl/best2.nro` passed Eden
   gameplay (grass hash diff 2/302); combined A/B vs `hotref` was within scene noise
-  (29.20/29.40/29.60 vs ~29.4-29.7), kept as a low-risk reduction. Console left on
-  `build/wl/best2.nro`.
+  (29.20/29.40/29.60 vs ~29.4-29.7), kept as a low-risk reduction.
+- **Follow-up profile and worker-job check (best2/best3, 2026-12-17):**
+  - Fresh `best2` profile (`build/bench_best2_fresh.samples`, corrected tooling): game
+    thread self `svcStoreProcessDataCache` 3.96%, `memmove` 2.33%,
+    `svcWaitProcessWideKeyAtomic` 2.25%, `GroundCrossGrpRp` 2.22%,
+    `drainWorkerQueues` 2.03%, `gx2::emit` 1.50%, `ShapePacket::submitShape` 1.45%,
+    `ModelPipeline_l::updateLighting` 1.28%, `dCcMassS_MngNative::Chk` 1.22%,
+    `ModelBinding_build` 1.20%, `LayoutPane::updateMatrix_orig` 1.05%,
+    `drawVrkumo` 1.03%. The core-2 placement did not reproduce the earlier 1.37% drain
+    figure (2.03% vs 2.22% baseline, combined A/B flat), so it remains provisional.
+  - Added always-on registration of the four `WorkerMgr` threads with the thread sampler
+    (`worker1..worker4`; `threads.cpp`; only active when a profile runs) and fixed the
+    registration condition (`!boosted_thread(name) && worker`). Build `best3.nro` passed
+    Eden gameplay (grass hash diff 2/302).
+  - `best3` profile (`build/bench_best3b_prof.samples`): `worker1`/`worker3`/`worker4`
+    are >99% parked in `OSReceiveMessage`/`svcWaitProcessWideKeyAtomic`; `worker2` is
+    ~76% parked and active ~24%, where its top self is `gx2::emit` 3.58%,
+    `ShapePacket::submitShape` 2.53%, `submitted::range_less` 1.97%,
+    `GrassHD::dGrass_packet_c::draw` 1.61%, `flush_deferred` 1.15%, `introsort` 1.02%,
+    `updateMatrixValues` 0.76%, `bindTextureSampler` 0.79%. These are the same flat
+    game/runtime functions as the main thread, split into a ~24%-duty thread: no new
+    worker-specific hotspot. `update_ubo` remains ~87% parked.
+  - **Placement bug found and fixed (best4/best5, 2026-12-17):** `host::place_guest_thread`
+    implemented `core2_prefers_core0`, but `threads.cpp:312` called
+    `cores::place_guest_thread(core)` on every emulated-core acquire, which set the preferred
+    core to `core % 3` and mask 0x5/0xD, overwriting that placement — so every `core2host`
+    A/B above actually ran with emulated-core-2 threads on host core 2, and the `[thread]`
+    log line printed the intended (unused) core. This explained why core 2 stayed ~87-90%
+    busy while core 0 sat ~40% (render thread ~70% + the core-2 guest threads, including the
+    ~24%-duty `worker2`). `cores::place_guest_thread` now honours
+    `host::core2_prefers_core0()`; measured with the fix (`best4`):
+    - default core-2 placement: core 0 40%, core 1 98%, core 2 88%; 29.55 fps.
+    - `core2host 0` (actual core-0 placement): core 0 50%, core 1 98%, core 2 79%; 29.65 fps.
+    The placements are fps-equivalent within noise, so the default is restored to the
+    earlier core-0 balance (`WWHD_CORE2_HOST=2` / Dev-tab switch selects core 2).
+    `build/wl/best5.nro` passed Eden gameplay and leaves core 0 ~51% / core 1 98% / core 2 79%.
 
 ## Status update (point 7) — generalized flush deferral tested, reverted
 
@@ -479,17 +514,67 @@ and `build/gen` was regenerated (1682 inline copies). No-PGO build `build/wl/poi
 passed Eden gameplay (title → Quest Log → grass hash → village hold/screenshot); grass hash
 matches prior builds within the usual 2/302 timing variation. Hardware A/B not run yet.
 
+## Status update (2026-12-17) — 20 s `best5` profile and improvement candidates
+
+Fresh 20 s profile of the running sea scene (`build/wl/best5_prof20.samples`, 4,956
+samples per thread, corrected tools; clocks CPU 1020 / GPU 384 / memory 1331 MHz):
+
+- Game thread 73.8% game code / 26.2% runtime; core busy core 0 49%, core 1 98%,
+  core 2 78%. Render thread 29.6% parked.
+- Game self top: `svcStoreProcessDataCache` 3.77%, `drainWorkerQueues` 2.95%,
+  `memmove` 2.26%, `GroundCrossGrpRp` 2.20%, `svcWaitProcessWideKeyAtomic` 2.02%
+  (all GX2DrawDone x100), `gx2::emit` 1.74%, `WallCorrectGrpRp` 1.37%,
+  `ShapePacket::submitShape` 1.35%, `hook_02562F5C` 1.29%, `wave_move` 1.17%,
+  `hook_02555E5C` 1.07%, `flush_deferred` 1.07%, `updateLighting` 1.03%,
+  `ModelBinding_build` 1.03%, `LayoutPane::updateMatrix_orig` 0.99%; collision cluster
+  (`GroundCross*` + `WallCorrect*` + `ChkGrpThrough`) ~6% self.
+- Render self top: `pack_uniforms_cached` 10.23%, `apply_regs_now` 10.0%,
+  `draw_impl` 7.06%, `execute` 3.53%, `memmove` 3.05%, `alu_continue` 2.70%,
+  `prepare_stage` 2.44%, `submitted_uniform_block_held` 2.28%.
+- Workers: `worker2` is ~25% active doing `submitShape` 3.61%, `gx2::emit` 3.13%,
+  `range_less` 2.04%, `flush_deferred` 1.45%, `GrassHD::draw` 1.21%, `introsort` 0.95%,
+  `bindMatrix` 0.95%; the other three workers >99% parked. `update_ubo` ~12% active
+  (`svcStoreProcessDataCache` 3.63%, `uploadFrameValues` 1.51%).
+- `__aarch64_read_tp` 0.52% main, 22 of 26 samples from `flush_deferred`'s
+  `thread_local` deferred vector: a global `pending` atomic checked before the TLS
+  access would remove that lookup from every HLE import.
+
+Candidate places for non-PGO improvement, ranked by expected value/risk:
+1. **Offload flush write-backs to a core-0 helper thread** (core 0 ~50% idle; main spends
+   ~3.77% `svcStore` + 1.07% `flush_deferred` + 0.52% TLS, update_ubo another 3.63%
+   active; previous same-thread batching was absorbed by worker waits, but a core-0
+   thread with a publish handshake is untested). Medium risk, potential ~0.5–1 ms main.
+2. **Remove TLS lookup from `switch_cache::flush_deferred`** via an atomic pending flag
+   (quick, low risk, ~0.4–0.5% main self).
+3. **Submission/ranges hot paths**: `gx2::emit` (~2.5% combined main + worker2),
+   `ShapePacket::submitShape` (~2.3%), and `range_less`/`introsort`/`dedupe` (~2.5%
+   combined) — optimize runtime staging/snapshot range work; helps main and the worker
+   job latency (`drainWorkerQueues` 2.95%).
+4. **Lighting hook micro-optimisation**: our native `hook_02562F5C` 1.29% +
+   `hook_02555E5C` 1.07% still consume 2.36% self; hoist invariant reads and optimize
+   `fctiwz`/`round25` arithmetic while preserving PPC exactness.
+5. **Collision cluster (~6% main)**: `GroundCross*`/`WallCorrect*`; per-group hook was
+   slower, so a higher-level native entry (fewer wrapper/spill costs) or codegen pass
+   would be needed; higher risk.
+Do not retry flush batching on the same thread, new `GroundCrossGrpRp`-style per-group
+hooks, LTO, CR locals, or DrawDone deferral (all previously neutral/reverted). Render-side
+point 10 is lower priority while the render thread is parked 30%.
+
+(2026-12-17 follow-up) The quick `switch_cache` TLS fix (global atomic pending count before
+`flush_deferred`'s `thread_local` vector) was implemented in `build/wl/tlsfix.nro`, passed
+Eden gameplay, and measured on the console at stock clocks: `tlsfix` 29.60/29.50 fps vs
+`best5` 29.85/29.65 (avg -0.2 fps, both interleaved pairs lower), so it was reverted; the
+console is left on `best5.nro`. Candidate 1 (core-0 flush offload) and candidates 3–5
+remain open.
+
 ## Recommendation
 
-**Re-profile `best2` with the fixed tooling first; no high-confidence non-PGO lever is
-currently proven.**
+**The quick TLS fix measured slightly slower and was reverted; the next non-PGO target is
+the core-0 flush offload (candidate 1), then the submission/ranges hot paths (candidate 3).**
 
-The 2026-12-17 round closed the three scheduling/tooling/aspect items: profiling tools now
-report the true symbols, `core2host 2` is the default (emulated-core-2 guest threads back on
-host core 2, measured +~0.3 fps and `drainWorkerQueues` 2.22%→1.37%), worker boost and
-100 us tick were noise-level and stay off, and the aspect fast path is in. If a fresh
-`best2` profile still shows `drainWorkerQueues` high, the remaining worker-side move is to
-profile the four `WorkerMgr` threads (register them with the sampler via the test switch)
-and optimize the job bodies they run; otherwise the remaining items are flat ~1% game
-functions and the out-of-scope PGO lever. Do not retry flush coalescing (closed twice),
-new `GroundCrossGrpRp`-style hooks, LTO, CR locals, or DrawDone deferral.
+The 20 s `best5` profile still gives concrete non-PGO targets: flush work costs ~5% of the
+main thread (plus update_ubo), the submission/`emit`/`submitShape`/range-set group totals
+~7% across main and worker2, the native lighting hooks self-time 2.36%, and collision
+descent ~6% (higher risk). The `drainWorkerQueues` wait (2.95%) follows the worker2 job
+bodies, so speeding shared submission code helps both. PGO remains out of scope by owner
+rule.
