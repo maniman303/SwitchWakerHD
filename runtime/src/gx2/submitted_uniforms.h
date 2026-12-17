@@ -41,29 +41,67 @@ inline bool range_less(const Range& a, const Range& b) {
   return a.addr != b.addr ? a.addr < b.addr : a.size > b.size;
 }
 
+// sorts by address (4 x 8-bit LSD radix passes over the 32-bit address; stable, no comparator calls)
+inline void radix_sort_by_addr(std::vector<Range>& r) {
+  const size_t n = r.size();
+  Range stack[512];
+  std::vector<Range> heap;
+  Range* tmp = stack;
+  if (n > sizeof(stack) / sizeof(stack[0])) {
+    heap.resize(n);
+    tmp = heap.data();
+  }
+  Range* a = r.data();
+  Range* b = tmp;
+  for (int shift = 0; shift < 32; shift += 8) {
+    size_t count[256] = {};
+    for (size_t i = 0; i < n; i++) count[(a[i].addr >> shift) & 255]++;
+    size_t at = 0;
+    for (int k = 0; k < 256; k++) {
+      const size_t c = count[k];
+      count[k] = at;
+      at += c;
+    }
+    for (size_t i = 0; i < n; i++) {
+      const uint32_t addr = a[i].addr;
+      b[count[(addr >> shift) & 255]++] = a[i];
+    }
+    std::swap(a, b);
+  }
+  // 4 passes: even, so the result is back in r's own buffer
+}
+
 // sorts by address and keeps one entry per address (the largest size)
 inline void dedupe(std::vector<Range>& r) {
-  // (2026-12-08) a display list's ranges come from its published entry, which publish() already deduped in this
-  // order, so the sort below is pure overhead for the common case: one linear check, and only a list that is not
-  // already in order is sorted (a hundred addresses, ~0.4 ms a frame on the submitting thread)
+  if (r.size() < 2) return;
+  // (2026-12-17) only a non-decreasing address order is needed: the pass below keeps the largest
+  // size per address regardless of tie order; the output is strictly ascending by address
   bool inOrder = true;
   for (size_t i = 1; i < r.size(); ++i) {
-    if (r[i - 1].addr > r[i].addr || (r[i - 1].addr == r[i].addr && r[i - 1].size <= r[i].size)) {
+    if (r[i - 1].addr > r[i].addr) {
       inOrder = false;
       break;
     }
   }
-  // (2026-12-17) a lambda, not the function pointer `range_less`: a function-pointer comparator made every
-  // comparison an indirect call (range_less 2.0% + introsort 1.0% of worker2's samples in DisplayListIndex::publish)
-  if (!inOrder)
-    std::sort(r.begin(), r.end(), [](const Range& a, const Range& b) { return range_less(a, b); });
-  // (2026-12-09) one entry per address in a single linear pass, in both cases: the comparator puts the largest of an
-  // address group first, so the group keeps it. (The in-order path used to return early without this, so a list that
-  // bound the same block itself and through a called list kept it twice and the snapshot copied it twice.)
+  // (2026-12-17) worker2 spent introsort 2.01% + dedupe 0.82% sorting ~100 Range entries per
+  // display-list publish; radix sort above that size, inline-lambda std::sort for small vectors
+  if (!inOrder) {
+    if (r.size() >= 64)
+      radix_sort_by_addr(r);
+    else
+      std::sort(r.begin(), r.end(), [](const Range& a, const Range& b) { return a.addr < b.addr; });
+  }
   size_t w = 0;
-  for (size_t i = 0; i < r.size(); ++i) {
-    if (w && r[w - 1].addr == r[i].addr) continue;
-    r[w++] = r[i];
+  for (size_t i = 0; i < r.size();) {
+    const uint32_t addr = r[i].addr;
+    uint32_t size = r[i].size;
+    size_t j = i + 1;
+    while (j < r.size() && r[j].addr == addr) {
+      if (r[j].size > size) size = r[j].size;
+      j++;
+    }
+    r[w++] = {addr, size};
+    i = j;
   }
   r.resize(w);
 }
@@ -110,8 +148,10 @@ public:
         ends.push_back(blocks.size());
       }
       for (size_t i = 1; i < ends.size(); ++i)
+        // both runs have unique addresses (dedupe), so comparing addr alone is enough; the final
+        // dedupe keeps the largest size if an address appears in more than one run
         std::inplace_merge(blocks.begin(), blocks.begin() + ends[i - 1], blocks.begin() + ends[i],
-                           [](const Range& a, const Range& b) { return range_less(a, b); });
+                           [](const Range& a, const Range& b) { return a.addr < b.addr; });
     }
     dedupe(blocks);  // (in order now: the linear pass keeps the largest entry per address)
     {
