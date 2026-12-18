@@ -2061,6 +2061,7 @@ void clear_color(const uint32_t*, uint32_t cb, const float rgba[4]) {
     s->hudFull = false;
     s->derivedFrom = nullptr;
     fit_scale(s, false);  // cleared whole: nothing to keep
+    gpu_pass_mark("clear", s, nullptr);
     if (g_traceFrame) trace_event("clear %s", trace_name(s).c_str());
     sync_clear_begin(s);
     bind_whole(s->img.pw, s->img.ph);
@@ -2133,6 +2134,7 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
         }
     }
     if (!clearNum) return;
+    gpu_pass_mark(is_shadow_map(s) ? "shadow clear" : "clear", nullptr, s);
     if (g_traceFrame) trace_event("clear %s", trace_name(s).c_str());
     sync_clear_begin(s);
     bind_whole(s->img.pw, s->img.ph);
@@ -2198,6 +2200,7 @@ void copy_surface(uint32_t srcAddr, uint32_t srcMip, uint32_t srcSlice, uint32_t
         if (srcSlice >= gpuSrc->img.layers || dstSlice >= dst->img.layers) return;
         if (gpuSrc == dst && gpuLevel == 0 && srcSlice == dstSlice) return;
         if (fromGamepad) dst->derivedFrom = gpuSrc;
+        gpu_pass_mark("copy", gpuSrc, nullptr);
         if (g_traceFrame) trace_event("copy %s level %u -> %s", trace_name(gpuSrc).c_str(), gpuLevel, trace_name(dst).c_str());
         if (gpuSrc != dst && gpuSrc->scale == dst->scale && !gpuSrc->fmt.depth) {
             const uint32_t pw = std::min(scaled_size(cw, dst->scale), std::max(gpuSrc->img.pw >> gpuLevel, 1u));

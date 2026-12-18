@@ -357,6 +357,9 @@ std::atomic<bool> g_warpPending{false};
 
 void warp_service() {
     if (ld8(kNextStage + 12)) return;  // a scene change is already on its way: after it
+    // A scene change during an arrival event hits the game's c_xyz.cpp:285 assert (M2tower -> M_DaiB):
+    // wait until Link has control (no event, message, menu or scene change), as prepare_graphics_switch.cpp does.
+    if (!ss::control_problem().empty()) return;
     std::lock_guard<std::mutex> lk(g_warpMu);
     for (uint32_t i = 0; i < 8; i++) st8(kNextStage + i, uint8_t(g_warpStage[i]));
     st16(kNextStage + 8, uint16_t(int16_t(g_warpPoint)));

@@ -801,18 +801,21 @@ bool g_gpuPassSampling = false;  // the frame being recorded is sampled
 
 struct GpuPasses {
     static constexpr uint32_t kSlots = kQuerySize / 16;  // 16 bytes per report: counter value, timestamp
+    static constexpr uint64_t kSampleEvery = 30;
     struct Mark {
         uint32_t slot;
-        std::string label;
+        char label[64];
         uint64_t draws;
         uint64_t cpuNs;  // when it was recorded
     };
     // the GPU idle at a sampled frame's start, against the CPU time from the frame's start to the first pass
     // being recorded: equal when the GPU waits for the game to send the frame (not for its own work)
     double idleSumMs = 0, queueSumMs = 0;
+    double activeSumMs = 0, frameSumMs = 0, spanSumMs = 0;
     bool on = false, ready = false, fullLogged = false;
     uint64_t startCpu = 0;                    // when the sampled frame's start was submitted (GpuClock)
-    double lastIdleMs = -1, lastBusyMs = -1;  // the last sampled frame: GPU idle at its start, and the rest
+    uint64_t prevSampleFrame = 0, prevSampleCpu = 0;
+    double lastIdleMs = -1, lastBusyMs = -1, lastFrameMs = -1;
     uint64_t collected = 0;                   // sampled frames read
     uint64_t incomplete = 0;                  // sampled frames whose timestamps were not all written (skipped)
     std::vector<Mark> marks;                  // of the sampled frame whose results are pending
@@ -836,13 +839,14 @@ struct GpuPasses {
         return t;
     }
     // the frame profile's part for a pass (frame_profile.h): the kind the label starts with
-    static fprof::Part part_of(const std::string& label) {
-        if (label == "frame start") return fprof::kGpuIdle;
-        if (!label.compare(0, 4, "draw")) return fprof::kGpuDraw;
-        if (!label.compare(0, 5, "clear")) return fprof::kGpuClear;
-        if (!label.compare(0, 4, "copy")) return fprof::kGpuCopy;
-        if (!label.compare(0, 7, "present")) return fprof::kGpuPresent;
-        if (!label.compare(0, 4, "fxaa") || !label.compare(0, 6, "radial")) return fprof::kGpuPost;
+    static fprof::Part part_of(const char* label) {
+        if (!strcmp(label, "frame start")) return fprof::kGpuIdle;
+        if (!strncmp(label, "shadow", 6)) return strstr(label, "clear") ? fprof::kGpuClear : fprof::kGpuDraw;
+        if (!strncmp(label, "draw", 4)) return fprof::kGpuDraw;
+        if (!strncmp(label, "clear", 5)) return fprof::kGpuClear;
+        if (!strncmp(label, "copy", 4)) return fprof::kGpuCopy;
+        if (!strncmp(label, "present", 7)) return fprof::kGpuPresent;
+        if (!strncmp(label, "fxaa", 4) || !strncmp(label, "radial", 6)) return fprof::kGpuPost;
         return fprof::kGpuOther;
     }
     void collect() {  // the previous sampled frame's results
@@ -862,18 +866,43 @@ struct GpuPasses {
         }
         gpuClock.sample(startCpu, t[0]);
         const double k = gpuClock.factor / 1e6;
-        for (size_t i = 0; i + 1 < marks.size(); i++) {
-            Total& x = totals[marks[i].label];
-            const double ms = double(t[i + 1] - t[i]) * k;
-            x.ms += ms;
-            x.draws += marks[i + 1].draws - marks[i].draws;
-            // one sampled frame in 30 stands for the frames since: ms/frame when the window divides by its frames
-            fprof::add(part_of(marks[i].label), uint64_t(ms * 1e6));
+        // Pass marks are contiguous inside a submitted chunk; the gaps between chunks and before the
+        // first chunk are idle waiting for the CPU, not GPU work.
+        bool chunkOpen = false;
+        uint64_t chunkStart = 0;
+        double activeMs = 0;
+        for (size_t i = 0; i < marks.size(); i++) {
+            const char* label = marks[i].label;
+            const bool last = i + 1 == marks.size();
+            if (!strcmp(label, "frame start")) {
+                // the first actual pass (not the chunk boundary marks)
+                size_t j = i + 1;
+                while (j < marks.size() && (!strcmp(marks[j].label, "chunk start") || !strcmp(marks[j].label, "chunk end"))) j++;
+                if (j < marks.size()) {
+                    lastIdleMs = double(t[j] - t[i]) * k;
+                    idleSumMs += lastIdleMs;
+                    queueSumMs += double(marks[j].cpuNs - marks[i].cpuNs) / 1e6;
+                }
+            } else if (!strcmp(label, "chunk start")) {
+                chunkStart = t[i];
+                chunkOpen = true;
+            } else if (!strcmp(label, "chunk end")) {
+                if (chunkOpen) activeMs += double(t[i] - chunkStart) * k;
+                chunkOpen = false;
+            } else if (!last) {
+                Total& x = totals[label];
+                const double ms = double(t[i + 1] - t[i]) * k;
+                x.ms += ms;
+                x.draws += marks[i + 1].draws - marks[i].draws;
+                // one sampled frame in 30 stands for the frames since: ms/frame when the window divides by its frames
+                fprof::add(part_of(label), uint64_t(ms * 1e6));
+            }
         }
-        lastIdleMs = double(t[1] - t[0]) * k;
-        idleSumMs += lastIdleMs;
-        queueSumMs += double(marks[1].cpuNs - marks[0].cpuNs) / 1e6;
-        lastBusyMs = double(t.back() - t[1]) * k;
+        lastBusyMs = activeMs;
+        activeSumMs += activeMs;
+        const double periodMs = lastFrameMs > 0 ? lastFrameMs : double(t.back() - t[0]) * k;
+        frameSumMs += periodMs;
+        spanSumMs += double(t.back() - t[0]) * k;
         collected++;
         frames++;
         marks.clear();
@@ -882,10 +911,16 @@ struct GpuPasses {
     void frame_start(uint64_t frame) {
         if (!ready) setup();
         g_gpuPassSampling = false;
-        if (!on || frame % 30) return;
+        if (!on || frame % kSampleEvery) return;
+        const uint64_t nowCpu = now_ns();
+        lastFrameMs = prevSampleFrame && frame > prevSampleFrame
+                          ? double(nowCpu - prevSampleCpu) / 1e6 / double(frame - prevSampleFrame)
+                          : -1;
+        prevSampleFrame = frame;
+        prevSampleCpu = nowCpu;
         collect();
         g_gpuPassSampling = true;
-        startCpu = now_ns();
+        startCpu = nowCpu;
         mark("frame start", nullptr, nullptr);
         // sent now: the GPU writes it when it is done with the previous frame's work, not when the first pass
         // is submitted (what lies between is the GPU idle at the frame's start)
@@ -893,6 +928,7 @@ struct GpuPasses {
         stream_copies_finish();  // (issue #145) the copy thread's bytes before the GPU can read them
         dkQueueSubmitCommands(R.queue, dkCmdBufFinishList(R.cmd));
         dkQueueFlush(R.queue);
+        mark("chunk start", nullptr, nullptr);
     }
     void mark(const char* kind, const Surface* color, const Surface* depth) {
         if (marks.size() >= kSlots) {
@@ -903,10 +939,12 @@ struct GpuPasses {
             }
             return;
         }
-        char label[96];
+        char label[64] = {};
         if (color || depth) {
             const Surface* s = color ? color : depth;
-            snprintf(label, sizeof label, "%s %ux%u%s%s", kind, s->width, s->height,
+            const uint32_t w = s->img.valid && s->img.pw ? s->img.pw : s->width;
+            const uint32_t h = s->img.valid && s->img.ph ? s->img.ph : s->height;
+            snprintf(label, sizeof label, "%s %ux%u%s%s", kind, w, h,
                      color ? (" color " + std::to_string(color->format)).c_str() : "",
                      depth ? (" depth " + std::to_string(depth->format)).c_str() : "");
         } else
@@ -914,11 +952,22 @@ struct GpuPasses {
         const uint32_t slot = uint32_t(marks.size());
         memset(query_memory().cpu + size_t(slot) * 16, 0, 16);
         dkCmdBufReportCounter(R.cmd, DkCounter_Timestamp, query_memory().gpu + DkGpuAddr(slot) * 16);
-        marks.push_back({slot, label, R.drawCount, now_ns()});
+        Mark m{};
+        m.slot = slot;
+        memcpy(m.label, label, sizeof m.label);
+        m.draws = R.drawCount;
+        m.cpuNs = now_ns();
+        marks.push_back(m);
+    }
+    void chunk_end() {
+        if (g_gpuPassSampling) mark("chunk end", nullptr, nullptr);
+    }
+    void chunk_start() {
+        if (g_gpuPassSampling) mark("chunk start", nullptr, nullptr);
     }
     void frame_end() {  // present, before the frame's fence
         if (!g_gpuPassSampling) return;
-        mark("frame end", nullptr, nullptr);
+        mark("chunk end", nullptr, nullptr);
         g_gpuPassSampling = false;
     }
     std::string report() {
@@ -930,17 +979,16 @@ struct GpuPasses {
             sum += t.ms;
         }
         std::sort(v.rbegin(), v.rend());
-        // the GPU's own work: everything but the idle time at the frame's start (P4: the figure to compare
-        // between builds and switches, which the CPU's pace does not change)
-        double startMs = 0;
-        if (auto it = totals.find("frame start"); it != totals.end()) startMs = it->second.ms;
-        char head[192];
-        snprintf(head, sizeof head, "%.1f ms a frame in %zu kinds of passes (GPU busy %.1f ms without the frame start; "
-                 "%llu sampled frames%s):", sum / double(frames), totals.size(), (sum - startMs) / double(frames),
-                 (unsigned long long)frames,
+        const double active = activeSumMs / double(frames);
+        const double frameMs = frameSumMs / double(frames);
+        const double activePct = frameMs > 0 ? 100.0 * active / frameMs : 0.0;
+        char head[320];
+        snprintf(head, sizeof head, "%.1f ms active in %zu kinds of passes (GPU active %.1f ms/frame, %.0f%% of frame; "
+                 "%.1f ms span; %llu sampled frames%s):", sum / double(frames), totals.size(), active, activePct,
+                 spanSumMs / double(frames), (unsigned long long)frames,
                  incomplete ? (", " + std::to_string(incomplete) + " incomplete skipped").c_str() : "");
         std::string out = head;
-        for (size_t i = 0; i < v.size() && i < 10; i++) {
+        for (size_t i = 0; i < v.size() && i < 12; i++) {
             char item[160];
             snprintf(item, sizeof item, " %s%s %.1f ms (%.0f draws)", i ? ";" : "", v[i].second.c_str(), v[i].first,
                      double(totals[v[i].second].draws) / double(frames));
@@ -951,6 +999,7 @@ struct GpuPasses {
                  idleSumMs / double(frames), queueSumMs / double(frames));
         out += tail;
         idleSumMs = queueSumMs = 0;
+        activeSumMs = frameSumMs = spanSumMs = 0;
         totals.clear();
         frames = 0;
         incomplete = 0;
@@ -1165,6 +1214,11 @@ void frame_stats() {
 }
 
 }  // namespace
+// GPU time per render pass (dk_draw.h): a timestamp in sampled frames
+void gpu_pass_mark(const char* kind, const Surface* color, const Surface* depth) {
+    if (g_gpuPassSampling) gpuPasses.mark(kind, color, depth);
+}
+
 std::atomic<bool> g_padShown{false};  // the last frame presented the GamePad picture (skip_tv, draw.cpp)
 
 // ---- edge smoothing (FXAA, issue #21): off by default (WWHD_FXAA=1, the Switch tab's Picture)
@@ -1187,6 +1241,7 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
     const PresentUbo p{{1.0f, 1.0f, 1.0f, 1.0f}, {0, 0, 0, linear ? 2 : 1}};  // identity grade, no encoding/FSR, FXAA
     memcpy(u.cpu, &p, sizeof p);
     if (g_traceFrame) trace_event("fxaa %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
+    gpu_pass_mark("fxaa", nullptr, nullptr);
     forget_state();  // the game's next draw binds its targets and state again
     // the scene complete and the texture cache current before it is sampled
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
@@ -1219,7 +1274,8 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear) {
 bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst) {
     if (!g_presentOk || !g_radialOk || !src.valid || !dst.valid) return false;
     if (g_traceFrame) trace_event("radial blur downsample %ux%u -> %ux%u", src.pw, src.ph, dst.pw, dst.ph);
-        forget_state();
+    gpu_pass_mark("radial down", nullptr, nullptr);
+    forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
     commit_descriptors();
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
@@ -1267,7 +1323,8 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     if (g_traceFrame)
         trace_event("radial blur %ux%u + %ux%u -> %ux%u, strength %.2f", sharp.pw, sharp.ph, blur.pw, blur.ph, dst.pw,
                     dst.ph, double(p.params[0]));
-        forget_state();
+    gpu_pass_mark("radial blur", nullptr, nullptr);
+    forget_state();
     sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
     commit_descriptors();
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
@@ -1356,9 +1413,11 @@ void submit_commands(const char* why) {
         Stage stage("deko3d: submitting commands");
         check_queue(why, R.frame + 1);
         stream_copies_finish();  // (issue #145) the copy thread's bytes before the GPU can read them
+        gpuPasses.chunk_end();
         dkQueueSubmitCommands(R.queue, dkCmdBufFinishList(R.cmd));
         dkQueueFlush(R.queue);
     }
+    gpuPasses.chunk_start();
     R.perf.flushes++;
     if (!strcmp(why, "draws")) R.perf.midFrameSubmits++;
     const uint64_t flushNs = now_ns() - t0;
@@ -1469,6 +1528,7 @@ void present() {
     if (capture) LOG("[dk] capture frame %llu: frame open (fence) %.2f ms, swapchain image %d after %.2f ms",
                      (unsigned long long)frame, double(t1 - t0) / 1e6, slot, double(t2 - t1) / 1e6);
     if (g_traceFrame) trace_event("present");
+    gpu_pass_mark("present", nullptr, nullptr);
     forget_state();  // the present pass binds its own targets and state
     // state the game's draws set that the passes below do not: back to the defaults
     static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,

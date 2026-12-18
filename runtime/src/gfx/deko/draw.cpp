@@ -2981,6 +2981,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
             gs.depthControl = depthControl;
             gs.colorWriteKnown = false;  // the gap targets' masks
             if (g_traceFrame) trace_pass(colors, depth);
+            gpu_pass_mark(depth && is_shadow_target(depth) ? "shadow" : "draw", first >= 0 ? colors[first] : nullptr, depth);
         }
     }
 

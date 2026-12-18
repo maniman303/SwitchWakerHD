@@ -71,7 +71,7 @@ WWHD_STATE_DIR=sdmc:/switch/wwhd/states-eu
 | `press A [B ...] [ms]` | buttons pressed together (`A+B` is the same); 120 ms by default; replies once released |
 | `hold X`, `release [X]` | held until released (`release` alone lets go of everything) |
 | `stick L\|R x y [ms]` | stick override, -1..1, y up; `stick L 0 0` lets go |
-| `warps`, `warp N`, `warp STAGE [ROOM] [POINT]` | the Warp tab's destinations, by number or by name |
+| `warps`, `warp N`, `warp STAGE [ROOM] [POINT]` | the Warp tab's destinations, by number or by name; refused while a game is in progress and Link has no control (cutscene/event, message, menu, stage/scene transition) |
 | `get`, `put`, `ls`, `rm`, `mkdir` | SD card files; paths are relative to `sdmc:/switch/wwhd` unless they start with `/` |
 | `logs`, `lastlog [LOCAL]` | the session logs in `logs/`; download the newest one. The running session's file cannot be opened while the game writes it (its listed size stays 0), so `lastlog` then takes the text the console keeps in memory (`logtext`: the last 2 MiB; the server starts before the first log line) |
 | `crashes [--fetch DIR]` | Atmosphère's crash reports (`/atmosphere/crash_reports`) |

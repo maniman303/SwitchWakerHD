@@ -428,8 +428,8 @@ void moon_jump_step(Cpu* cpu, uint32_t link, bool before);
 bool moon_jump_move(uint32_t link, float& x, float& z);
 void cheats_service();          // game main thread, frame start (interp.cpp)
 // teleport (settings overlay, mods/warps.h): the game's own scene change request (dComIfGp_setNextStage)
-// to stage / room / spawn point, written by cheats_service once a file is loaded and no other scene
-// change is pending
+// to stage / room / spawn point, written by cheats_service once a file is loaded, no scene change is
+// pending, and Link has control (no event, message or game menu)
 void request_warp(const char* stage, int room, int point);  // any thread
 bool warp_pending();
 std::string current_stage();  // the stage the game is in ("sea", "LinkRM"...; any thread, "" before the game data)

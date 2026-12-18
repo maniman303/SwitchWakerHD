@@ -2757,6 +2757,7 @@ std::string control_problem() {
     if (ld8(kMesgStatus) || ld8(kScopeMesgStatus)) return "a message or dialogue is open";
     if (ld8(kMenuFlag)) return "a game menu is open";
     if (ld8(kNextStage + 12)) return "a stage change is in progress";
+    if (ld32(GD(0x101F36CC))) return "a scene transition is in progress";  // l_fopOvlpM_overlap[0]
     if (ld32(kPlayerPtr) != ld32(kLinkPtr)) return "Link is not the controlled character";
     return "";
 }

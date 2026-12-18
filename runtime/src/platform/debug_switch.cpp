@@ -29,6 +29,7 @@
 namespace gx2 { extern uint32_t g_render_thread_handle; }  // (gx2_core.cpp: rtcores)
 #include "../mods/mods.h"
 #include "../mods/warps.h"
+#include "../savestate.h"
 #include "../hle/olv_park.h"
 #include "../runtime.h"
 #include "../overlay/hostui.h"
@@ -125,6 +126,15 @@ debugsrv::Reply warp(const debugsrv::Args& a) {
         if (stage.size() > 7) return debugsrv::err("a stage name has 7 characters at most");
         if (a.size() > 1) room = atoi(a[1].c_str());
         if (a.size() > 2) point = atoi(a[2].c_str());
+    }
+    // Reject only while a game is in progress and Link is not under control; before a file loads the request
+    // still queues until gameplay (except after the title screen has lost its placeholder save).
+    const std::string st = mods::current_stage();
+    if (!st.empty() && st != "sea_T" && st != "Name") {
+        if (const std::string why = ss::control_problem(); !why.empty()) {
+            LOG("[debug] warp to %s room %d point %d refused: %s", stage.c_str(), room, point, why.c_str());
+            return debugsrv::err("warp refused: " + why);
+        }
     }
     LOG("[debug] warp to %s room %d point %d requested", stage.c_str(), room, point);
     mods::request_warp(stage.c_str(), room, point);
