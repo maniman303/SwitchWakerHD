@@ -115,8 +115,13 @@ bool defer_on() {
 
 void flush_deferred() {
     if (g_deferred.empty()) return;
-    std::vector<std::pair<uint32_t, uint32_t>> ranges;
-    ranges.swap(g_deferred);
+    if (g_deferred.size() == 1) {  // the common case: one pending NoSync range, no sort or allocation
+        const auto r = g_deferred[0];
+        g_deferred.clear();  // keep capacity: this thread reuses it for the next range
+        if (watched(r.first, r.second)) clean(mem::ptr(r.first), r.second);
+        return;
+    }
+    auto& ranges = g_deferred;
     std::sort(ranges.begin(), ranges.end());
     uint32_t start = ranges[0].first, end = ranges[0].first + ranges[0].second;
     for (size_t i = 1; i <= ranges.size(); i++) {
@@ -127,6 +132,7 @@ void flush_deferred() {
         if (watched(start, end - start)) clean(mem::ptr(start), end - start);
         if (i < ranges.size()) start = ranges[i].first, end = ranges[i].first + ranges[i].second;
     }
+    ranges.clear();  // keep capacity for the next batch on this thread
 }
 
 void defer_guest(uint32_t addr, uint32_t size) {

@@ -15,7 +15,7 @@
 namespace thread_sampler {
 void add_current_thread(const char* tag);  // tag: a short name for the report ("render", "game")
 #ifdef __SWITCH__
-std::string start(double seconds);  // "" or why not
+std::string start(double seconds, double flushSeconds = 1.0);  // "" or why not; flush interval in seconds
 std::string status();               // "running", or the last run's file and counts
 // the thread registered last runs guest code with its r1 at *r1 (its Cpu): a sample also walks the guest stack's back
 // chain from there and keeps each frame's saved return address (the game's call stack, frames the host chain skips)

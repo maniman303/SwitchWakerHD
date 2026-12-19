@@ -874,7 +874,7 @@ static submitted::Snapshot* submit_snapshot(uint32 list, uint32 size) {
         if (!g_snap_free.empty()) { s = g_snap_free.back(); g_snap_free.pop_back(); }
     }
     if (!s) s = new submitted::Snapshot;
-    const size_t bytes = s->build(++g_snap_ids, ranges, [](uint32 a) { return (const uint8_t*)mem::ptr(a); }, snapshot_readable);
+    const size_t bytes = s->build(++g_snap_ids, ranges, [](uint32 a) { return (const uint8_t*)mem::ptr(a); }, snapshot_readable, true);
     // debug: WWHD_GX2_SUBMITTED_STATS=1 logs the copies made, every 1000 submissions
     static const bool stats = getenv("WWHD_GX2_SUBMITTED_STATS") != nullptr;
     if (stats) {
@@ -1272,8 +1272,11 @@ static bool stage_regs(Staging& s, uint32 first, const uint32* values, uint32 co
 
 static void start_render_thread() {
     static std::once_flag once;
+    static std::atomic<bool> started{false};
+    if (__builtin_expect(started.load(std::memory_order_acquire), 1)) return;
     std::call_once(once, [] {
         host::start_thread([] { exception_report::boundary("GX2 render thread", render_thread_main); }, 8 << 20);
+        started.store(true, std::memory_order_release);
     });
 }
 static void enqueue(Op op, const uint32* payload, uint32 n) {

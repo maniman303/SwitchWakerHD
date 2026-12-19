@@ -50,6 +50,17 @@ int main() {
   std::vector<Range> next = {{kBase + 0x3000, 0x20}};
   s.build(8, next, ptr, readable);
   assert(s.find(kBase + 0x1100, 0) == nullptr && s.find(kBase + 0x2000, 0) == nullptr && s.find(kBase + 0x3000, 0x20));
+  // large address-sorted range sets (radix path, >= 64 entries) with aligned addresses: constant bytes skipped
+  {
+    std::vector<Range> many;
+    for (uint32_t i = 0; i < 200; i++) many.push_back({kBase + ((i * 73) % 200) * 0x100, 0x100});
+    DisplayListIndex idx2;
+    idx2.publish(0x20002000, 0x100, many, {});
+    std::vector<Range> out;
+    assert(idx2.blocks(0x20002000, 0x100, out));
+    assert(out.size() == 200);
+    for (size_t i = 1; i < out.size(); i++) assert(out[i - 1].addr < out[i].addr);
+  }
   std::puts("submitted_uniforms_test: ok");
   return 0;
 }

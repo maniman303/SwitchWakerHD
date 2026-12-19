@@ -53,7 +53,12 @@ inline void radix_sort_by_addr(std::vector<Range>& r) {
   }
   Range* a = r.data();
   Range* b = tmp;
+  // skip every byte that is the same in all addresses (uniform blocks are aligned and usually share the high byte)
+  uint32_t varying = 0;
+  const uint32_t first = a[0].addr;
+  for (size_t i = 1; i < n; i++) varying |= a[i].addr ^ first;
   for (int shift = 0; shift < 32; shift += 8) {
+    if (((varying >> shift) & 255u) == 0) continue;
     size_t count[256] = {};
     for (size_t i = 0; i < n; i++) count[(a[i].addr >> shift) & 255]++;
     size_t at = 0;
@@ -68,7 +73,7 @@ inline void radix_sort_by_addr(std::vector<Range>& r) {
     }
     std::swap(a, b);
   }
-  // 4 passes: even, so the result is back in r's own buffer
+  if (a != r.data()) memcpy(r.data(), a, n * sizeof(Range));  // an odd number of passes ended in the scratch buffer
 }
 
 // sorts by address and keeps one entry per address (the largest size)
@@ -212,9 +217,9 @@ public:
   // Copies each range's bytes (rounded up to 16) through `ptr(addr)`; `readable(addr, size)` says
   // which ranges may be read at all (others are left to guest memory). Returns the bytes copied.
   template <class Ptr, class Readable>
-  size_t build(uint64_t id, std::vector<Range>& ranges, Ptr&& ptr, Readable&& readable) {
+  size_t build(uint64_t id, std::vector<Range>& ranges, Ptr&& ptr, Readable&& readable, bool deduped = false) {
     id_ = id;
-    dedupe(ranges);
+    if (!deduped) dedupe(ranges);  // (DisplayListIndex::blocks already returns sorted unique ranges)
     addrs_.clear();
     entries_.clear();
     size_t total = 0;

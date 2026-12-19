@@ -493,10 +493,14 @@ debugsrv::Reply miiverse(const debugsrv::Args& a) {
     return debugsrv::ok(std::string("miiverse ") + (hle_olv::parked() ? "0 (parked)" : "1 (running, 1 ms nap per step)"));
 }
 
-// "profile [seconds]": sample the frame threads (thread_sampler.h, docs/cpu-threading-plan.md 0.2); "profile status"
+// "profile [seconds] [flush_seconds]": sample the frame threads (thread_sampler.h, docs/cpu-threading-plan.md 0.2);
+// "profile status". The optional flush interval defaults to 1 s (the original behaviour); a value >= seconds buffers
+// the whole run in memory and writes it once at the end.
 debugsrv::Reply profile(const debugsrv::Args& a) {
     if (!a.empty() && a[0] == "status") return debugsrv::ok("profile: " + thread_sampler::status());
-    const std::string why = thread_sampler::start(a.empty() ? 10 : atof(a[0].c_str()));
+    const double seconds = a.empty() ? 10 : atof(a[0].c_str());
+    const double flush = a.size() >= 2 ? atof(a[1].c_str()) : 1.0;
+    const std::string why = thread_sampler::start(seconds, flush);
     return why.empty() ? debugsrv::ok("profile: sampling") : debugsrv::err("profile: " + why);
 }
 
@@ -614,7 +618,7 @@ void start() {
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);
-    debugsrv::add_command("profile", "profile [s] | status   sample the main and render threads (logs/prof_*.samples)",
+    debugsrv::add_command("profile", "profile [s] [flush_s] | status   sample the main and render threads (logs/prof_*.samples)",
                           profile);
     debugsrv::add_command("dspguard", "dspguard [0|1]         the game's DSP-overload guard: 1 its own, 0 off", dspguard);
     debugsrv::add_command("clockrate", "clockrate [1-4]        the game clock's rate (as fast forward sets it)", clockrate);

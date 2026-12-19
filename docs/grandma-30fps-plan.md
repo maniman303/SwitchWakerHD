@@ -230,3 +230,6 @@ kept, rebuilt and deployed. The different draw count seen in the later run was
 from manual controller input, not this bug. `AGENTS.md` now prohibits
 screenshots outright. Phase 1 perf should be re-measured with the console
 untouched before relying on the earlier ~1 ms figure.
+
+Orbit smoothness findings, the profiler flush parameter and `scene_bench3.py` are
+in [grandma-orbit-smoothness.md](grandma-orbit-smoothness.md).

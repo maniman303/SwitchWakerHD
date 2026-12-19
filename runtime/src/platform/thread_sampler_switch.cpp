@@ -54,6 +54,7 @@ std::mutex g_statusMu;
 Thread g_thread;
 bool g_threadMade = false;  // (joined and closed before the next run)
 double g_seconds = 0;
+double g_flushSeconds = 1.0;
 
 uint64_t ticks_ns(uint64_t t) { return armTicksToNs(t); }
 
@@ -141,12 +142,6 @@ bool sample_thread(int i, Sample& s, uint64_t& pausedNs, uint64_t& worstNs, uint
     return true;
 }
 
-void write_sample(FILE* out, const Sample& s) {
-    fwrite(&s.thread, 4, 1, out);
-    fwrite(&s.count, 4, 1, out);
-    fwrite(s.frames, 8, s.count, out);
-}
-
 FILE* open_samples(const char* kind, int n, char* path, size_t pathSize) {
     snprintf(path, pathSize, "logs/%s_%llu.samples", kind, (unsigned long long)(armGetSystemTick() / 19200000));
     FILE* out = fopen(path, "wb");
@@ -157,6 +152,7 @@ FILE* open_samples(const char* kind, int n, char* path, size_t pathSize) {
     return out;
 }
 
+void append(std::vector<uint8_t>& b, const Sample& s);
 // logs/prof_<n>.counts beside the samples (WWHDCALLS1): the run's seconds and frames, then per counted function its
 // canonical address, its calls during the run (every thread's) and 1 when its callers use an inline copy
 void write_counts(const char* samplesPath, const std::vector<unsigned long long>& before, double seconds,
@@ -185,8 +181,11 @@ void sampler_main(void*) {
     // (plain counters, read while the game runs: a count can be off by the calls in flight)
     std::vector<unsigned long long> counts(g_recomp_counts, g_recomp_counts + g_recomp_count_n);
     const uint64_t firstFrame = render::frame_count();
-    std::vector<Sample> batch;
-    batch.reserve(2048);
+    std::vector<uint8_t> batch;  // serialized records: written once per flush interval, not per sample
+    batch.reserve(1 << 20);
+    size_t batchSamples = 0;
+    const bool defaultFlush = g_flushSeconds <= 1.0;  // preserve the old 1 s / 2000 sample behaviour
+    const uint64_t flushNs = uint64_t((g_flushSeconds > 0 ? g_flushSeconds : 1.0) * 1e9);
     uint64_t samples = 0, failed = 0, pausedNs = 0, worstNs = 0;
     const uint64_t start = armGetSystemTick();
     uint64_t lastFlush = start;
@@ -197,19 +196,21 @@ void sampler_main(void*) {
             Sample s{};
             if (!sample_thread(i, s, pausedNs, worstNs, failed, lastError)) continue;
             samples++;
-            batch.push_back(s);
+            append(batch, s);
+            batchSamples++;
         }
         const uint64_t now = armGetSystemTick();
         const double elapsed = double(ticks_ns(now - start)) / 1e9;
-        if (ticks_ns(now - lastFlush) >= 1'000'000'000 || batch.size() >= 2000) {
-            for (const Sample& s : batch) write_sample(out, s);
+        if (ticks_ns(now - lastFlush) >= flushNs || (defaultFlush && batchSamples >= 2000)) {
+            if (!batch.empty()) fwrite(batch.data(), 1, batch.size(), out);
             fflush(out);
             batch.clear();
+            batchSamples = 0;
             lastFlush = now;
         }
         if (elapsed >= g_seconds) break;
     }
-    for (const Sample& s : batch) write_sample(out, s);
+    if (!batch.empty()) fwrite(batch.data(), 1, batch.size(), out);
     fclose(out);
     if (g_recomp_count_n)
         write_counts(path, counts, double(ticks_ns(armGetSystemTick() - start)) / 1e9, render::frame_count() - firstFrame);
@@ -407,7 +408,7 @@ void set_guest_stack(const uint32_t* r1) {
     if (const int i = g_count.load(); i > 0) g_targets[i - 1].guestR1 = r1;
 }
 
-std::string start(double seconds) {
+std::string start(double seconds, double flushSeconds) {
     if (g_count.load() == 0) return "no thread registered yet";
     if (g_running.exchange(true)) return "already running";
     if (g_threadMade) {
@@ -416,6 +417,7 @@ std::string start(double seconds) {
         g_threadMade = false;
     }
     g_seconds = seconds > 0 ? seconds : 10;
+    g_flushSeconds = flushSeconds > 0 ? flushSeconds : 1.0;
     set_status("running");
     // core 0 (the main thread has core 1, the render thread core 2), above the game's threads
     Result rc = threadCreate(&g_thread, sampler_main, nullptr, nullptr, 64 * 1024, 0x28, 0);
