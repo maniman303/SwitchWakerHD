@@ -79,7 +79,7 @@ bool color_compression() {
 }
 bool depth_compression() {
     static const bool on = [] {
-        const bool v = env_flag("WWHD_DK_DEPTH_COMPRESSION", false);
+        const bool v = env_flag("WWHD_DK_DEPTH_COMPRESSION", true);
         LOG("[dk] depth buffers: %s (WWHD_DK_DEPTH_COMPRESSION)", v ? "hardware compression" : "no compression");
         return v;
     }();

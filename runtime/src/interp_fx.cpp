@@ -3751,12 +3751,12 @@ extern "C" void hook_027987BC(Cpu* c) {
     }
     f_027987BC_orig(c);
 }
-extern "C" void f_027FB678_orig(Cpu*);
+extern "C" void jpa_uniform_pair_advance(Cpu*);
 extern "C" void hook_027FB678(Cpu* c) {
-    if (!g_in_shadow_pass) { f_027FB678_orig(c); return; }
-    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { f_027FB678_orig(c); return; }
+    if (!g_in_shadow_pass) { jpa_uniform_pair_advance(c); return; }
+    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { jpa_uniform_pair_advance(c); return; }
     const uint32_t e = c->r[3];
-    if (e < 0x10000000 || e >= 0x50000000) { f_027FB678_orig(c); return; }
+    if (e < 0x10000000 || e >= 0x50000000) { jpa_uniform_pair_advance(c); return; }
     float cur[4], mod[4], out[4];
     for (int i = 0; i < 4; i++) cur[i] = (float)ldf32(e + 0x1D4 + 4 * i);
     for (int i = 0; i < 4; i++) mod[i] = cur[i];
@@ -3781,13 +3781,13 @@ extern "C" void hook_027FB678(Cpu* c) {
         blend = split_blend(r, curv, outv, true);
         if (blend) for (int i = 0; i < 4; i++) out[i] = outv[i];
     }
-    if (!blend && !changed) { f_027FB678_orig(c); return; }
+    if (!blend && !changed) { jpa_uniform_pair_advance(c); return; }
     uint32_t exact[4];
     for (int i = 0; i < 4; i++) {
         exact[i] = ld32(e + 0x1D4 + 4 * i);
         stf32(e + 0x1D4 + 4 * i, blend ? out[i] : mod[i]);
     }
-    f_027FB678_orig(c);
+    jpa_uniform_pair_advance(c);
     // The environment object is uploaded again by the main scene and the materials after the shadow
     // pass. Keep the distance mode's fades there (as the split array is kept), otherwise the next upload
     // puts the game's default near/far fade back and High looks like Default except for one frame.

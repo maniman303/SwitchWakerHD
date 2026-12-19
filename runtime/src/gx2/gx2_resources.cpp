@@ -2,6 +2,7 @@
 // uniforms and vertex attribute buffers.
 #include "Cafe/HW/Latte/Core/FetchShader.h"
 #include "gx2.h"
+#include "gx2_fast.h"
 #include "fetch_attributes.h"
 #include "gx2_cmd.h"
 #include "gx2_regs.h"
@@ -22,6 +23,46 @@ using gx2::set_regs;
 template <typename T>
 static T* gp(uint32 addr) { return (T*)mem::ptr(addr); }
 static float fa(Cpu* c, int i) { return (float)c->f[1 + i].ps0; }
+
+// Last words recorded for the state groups the JPA/J3D path re-binds every draw (fetch shader,
+// textures, samplers, borders). A group whose words are unchanged need not be staged again; any
+// other write to these registers (a called display list, a context load, a restored save state)
+// invalidates the cache. GX2 calls come from the game thread.
+namespace {
+constexpr uint32_t kRegCacheSlots = 2048;
+struct RegCacheEntry { uint32_t stamp = 0, first = 0, n = 0, w[7] = {}; };
+RegCacheEntry g_reg_cache[kRegCacheSlots];
+uint32_t g_reg_cache_stamp = 1;
+#ifndef WWHD_NATIVE_DRAW
+inline void set_regs_cached(uint32_t first, const uint32_t* w, uint32_t n) {
+    if (n > 7) { set_regs(first, w, n); return; }
+    RegCacheEntry& e = g_reg_cache[((first * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
+    if (e.stamp == g_reg_cache_stamp && e.first == first && e.n == n) {
+        bool same = true;
+        for (uint32_t i = 0; i < n; i++)
+            if (e.w[i] != w[i]) { same = false; break; }
+        if (same) return;
+    }
+    set_regs(first, w, n);
+    e.stamp = g_reg_cache_stamp;
+    e.first = first;
+    e.n = n;
+    for (uint32_t i = 0; i < n; i++) e.w[i] = w[i];
+}
+#else
+inline void set_regs_cached(uint32_t first, const uint32_t* w, uint32_t n) { set_regs(first, w, n); }
+#endif
+}  // namespace
+namespace gx2 {
+void invalidate_reg_cache() {
+#ifndef WWHD_NATIVE_DRAW
+    if (++g_reg_cache_stamp == 0) {
+        g_reg_cache_stamp = 1;
+        for (RegCacheEntry& e : g_reg_cache) e.stamp = 0;
+    }
+#endif
+}
+}  // namespace gx2
 
 // ---------------------------------------------------------------- surfaces
 HLE(gx2, GX2CalcSurfaceSizeAndAlignment) { gx2calc::CalcSurfaceSizeAndAlignment(gp<GX2Surface>(arg(c, 0))); }
@@ -117,7 +158,7 @@ static void set_texture(uint32 texAddr, uint32 baseReg, uint32 unit) {
     uint32 w[7] = {tex->regTexWord0.value().getRawValue(), tex->regTexWord1.value().getRawValue(), image >> 8, mip >> 8,
                    tex->regTexWord4.value().getRawValue(), tex->regTexWord5.value().getRawValue(),
                    tex->regTexWord6.value().getRawValue()};
-    set_regs(baseReg + unit * 7, w, 7);
+    set_regs_cached(baseReg + unit * 7, w, 7);
 }
 HLE(gx2, GX2SetPixelTexture) { set_texture(arg(c, 0), REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS, arg(c, 1)); }
 HLE(gx2, GX2SetVertexTexture) { set_texture(arg(c, 0), REGADDR::SQ_TEX_RESOURCE_WORD0_N_VS, arg(c, 1)); }
@@ -140,7 +181,7 @@ HLE(gx2, GX2InitSamplerDepthCompare) { GX2::GX2InitSamplerDepthCompare(gp<GX2::G
 
 static void set_sampler(uint32 sampler, uint32 index) {
     uint32 w[3] = {ld32(sampler), ld32(sampler + 4), ld32(sampler + 8)};
-    set_regs(REGADDR::SQ_TEX_SAMPLER_WORD0_0 + index * 3, w, 3);
+    set_regs_cached(REGADDR::SQ_TEX_SAMPLER_WORD0_0 + index * 3, w, 3);
 }
 HLE(gx2, GX2SetPixelSampler) { set_sampler(arg(c, 0), arg(c, 1) + SAMPLER_BASE_INDEX_PIXEL); }
 HLE(gx2, GX2SetVertexSampler) { set_sampler(arg(c, 0), arg(c, 1) + SAMPLER_BASE_INDEX_VERTEX); }
@@ -148,7 +189,7 @@ HLE(gx2, GX2SetGeometrySampler) { set_sampler(arg(c, 0), arg(c, 1) + SAMPLER_BAS
 
 static void set_border(uint32 base, Cpu* c) {
     uint32 v[4] = {gx2::fbits(fa(c, 0)), gx2::fbits(fa(c, 1)), gx2::fbits(fa(c, 2)), gx2::fbits(fa(c, 3))};
-    set_regs(base + arg(c, 0) * 4, v, 4);
+    set_regs_cached(base + arg(c, 0) * 4, v, 4);
 }
 HLE(gx2, GX2SetPixelSamplerBorderColor) { set_border(REGADDR::TD_PS_SAMPLER0_BORDER_RED, c); }
 HLE(gx2, GX2SetVertexSamplerBorderColor) { set_border(REGADDR::TD_VS_SAMPLER0_BORDER_RED, c); }
@@ -251,7 +292,7 @@ HLE(gx2, GX2InitFetchShaderEx) {
 HLE(gx2, GX2SetFetchShader) {
     uint32 fs = arg(c, 0);
     uint32 w[2] = {ld32(fs + 0x0C) >> 8, ld32(fs + 0x08) >> 3};
-    set_regs(mmSQ_PGM_START_FS, w, 2);
+    set_regs_cached(mmSQ_PGM_START_FS, w, 2);
 }
 
 // ---------------------------------------------------------------- uniforms and attribute buffers
@@ -303,3 +344,42 @@ HLE(gx2, GX2GetPixelShaderGPRs) { ret(c, ld32(arg(c, 0)) & 0xFF); }
 HLE(gx2, GX2GetPixelShaderStackEntries) { ret(c, (ld32(arg(c, 0)) >> 8) & 0xFF); }
 HLE(gx2, GX2GetGeometryShaderGPRs) { ret(c, ld32(arg(c, 0)) & 0xFF); }
 HLE(gx2, GX2GetGeometryShaderStackEntries) { ret(c, (ld32(arg(c, 0)) >> 8) & 0xFF); }
+
+namespace gx2 {
+void fast_set_fetch_shader(uint32_t fs) {
+    uint32 w[2] = {ld32(fs + 0x0C) >> 8, ld32(fs + 0x08) >> 3};
+    set_regs_cached(mmSQ_PGM_START_FS, w, 2);
+}
+void fast_set_attrib_buffer(uint32_t index, uint32_t size, uint32_t stride, uint32_t data) {
+    uint32 w[7] = {data, size - 1, (stride & 0xFFFF) << 11, 0, 0, 0, 0xC0000000};
+    set_regs(mmSQ_VTX_ATTRIBUTE_BLOCK_START + index * 7, w, 7);
+}
+void fast_set_pixel_texture(uint32_t texAddr, uint32_t unit) { set_texture(texAddr, REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS, unit); }
+void fast_set_vertex_texture(uint32_t texAddr, uint32_t unit) { set_texture(texAddr, REGADDR::SQ_TEX_RESOURCE_WORD0_N_VS, unit); }
+void fast_set_geometry_texture(uint32_t texAddr, uint32_t unit) { set_texture(texAddr, REGADDR::SQ_TEX_RESOURCE_WORD0_N_GS, unit); }
+void fast_set_pixel_sampler(uint32_t sampler, uint32_t index) { set_sampler(sampler, index + SAMPLER_BASE_INDEX_PIXEL); }
+void fast_set_vertex_sampler(uint32_t sampler, uint32_t index) { set_sampler(sampler, index + SAMPLER_BASE_INDEX_VERTEX); }
+void fast_set_geometry_sampler(uint32_t sampler, uint32_t index) { set_sampler(sampler, index + SAMPLER_BASE_INDEX_GEOMETRY); }
+static void fast_border(uint32_t base, uint32_t index, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+    uint32 v[4] = {r, g, b, a};
+    set_regs_cached(base + index * 4, v, 4);
+}
+void fast_set_pixel_sampler_border(uint32_t i, uint32_t r, uint32_t g, uint32_t b, uint32_t a) { fast_border(REGADDR::TD_PS_SAMPLER0_BORDER_RED, i, r, g, b, a); }
+void fast_set_vertex_sampler_border(uint32_t i, uint32_t r, uint32_t g, uint32_t b, uint32_t a) { fast_border(REGADDR::TD_VS_SAMPLER0_BORDER_RED, i, r, g, b, a); }
+void fast_set_geometry_sampler_border(uint32_t i, uint32_t r, uint32_t g, uint32_t b, uint32_t a) { fast_border(REGADDR::TD_GS_SAMPLER0_BORDER_RED, i, r, g, b, a); }
+static void fast_uniform_block(uint32_t blockStart, uint32_t location, uint32_t size, uint32_t addr) {
+    switchcache::flush_deferred();  // as the GX2Set*UniformBlock import does, before the block bind
+    note_uniform_block(addr, size);  // the active display list snapshots the block when submitted
+    uint32 w[7] = {addr, size - 1, 0, 1, 0, 0, 0xC0000000};
+    set_regs(blockStart + location * 7, w, 7);
+}
+void fast_set_vertex_uniform_block(uint32_t location, uint32_t size, uint32_t addr) {
+    fast_uniform_block(mmSQ_VTX_UNIFORM_BLOCK_START, location, size, addr);
+}
+void fast_set_pixel_uniform_block(uint32_t location, uint32_t size, uint32_t addr) {
+    fast_uniform_block(mmSQ_PS_UNIFORM_BLOCK_START, location, size, addr);
+}
+void fast_set_geometry_uniform_block(uint32_t location, uint32_t size, uint32_t addr) {
+    fast_uniform_block(mmSQ_GS_UNIFORM_BLOCK_START, location, size, addr);
+}
+}  // namespace gx2

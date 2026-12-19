@@ -307,3 +307,9 @@ still needed to separate event cost from steady gameplay.
   compare with `bench rec 300` main/render/GPU active, check `[dk] GPU passes`
   and `GPU sync`, verify visuals with screenshots/lockstep where applicable, and
   never change `settings.ini` as a fix.
+
+**Follow-up (2026-12-19):** after the Phase 1 lighting/aspect and runtime hot-path
+fixes all four spots report 30.00 fps in a fresh `scene_bench2.py` run; Xboss0 is
+now the lowest (only remaining settled dips, highest GPU duty 78%). Fresh Xboss0
+profile, re-run table and the next optimization plan are in
+[xboss0-30fps-plan.md](xboss0-30fps-plan.md).

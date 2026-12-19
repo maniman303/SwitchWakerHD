@@ -32,6 +32,8 @@
 
 #include "gx2.h"
 #include "gx2_cmd.h"
+#include "gx2_fast.h"
+#include "../platform/switch_cache.h"
 #include "submitted_uniforms.h"
 #include "../cloud_proto.h"
 #include "gx2_regs.h"
@@ -991,6 +993,7 @@ static void render_thread_main() {
     if (!r5_slow_render::apply("GX2 render")) host::boost_thread_priority();
     perf_hint::add_current_thread();
     thread_sampler::add_current_thread("render");
+    switchcache::set_render_batching(true);
     for (;;) {
         {
             std::unique_lock<std::mutex> lk(g_q_mutex);
@@ -1065,6 +1068,7 @@ static void render_thread_main() {
             g_q_ready.store(false, std::memory_order_release);  // (P4: nothing queued now)
         }
         {
+            switchcache::drain_render_cleans();
             std::lock_guard<std::recursive_mutex> lk(g_exec_mutex);
             render::with_autorelease_pool([] {
                 // buffer by buffer: a command never spans two buffers (the staging thread only hands over whole
@@ -2593,6 +2597,7 @@ HLE(gx2, GX2Init) {
         else std::thread(watchdog_thread).detach();
 #endif
     });
+    gx2::invalidate_reg_cache();
     set_default_state();
     LOG("[gx2] initialized (native GX2 -> %s)", render::api_name(render::active()));
     if(uncapped_benchmark())
@@ -2601,6 +2606,7 @@ HLE(gx2, GX2Init) {
 
 HLE(gx2, GX2SetupContextStateEx) {
     uint32 ctx = arg(c, 0);
+    gx2::invalidate_reg_cache();
     emit_host(OP_SETUP_CONTEXT, {ctx});
     set_default_state();
     // the context's "restore" display list lives inside the (0xA100 byte) context structure
@@ -2609,7 +2615,7 @@ HLE(gx2, GX2SetupContextStateEx) {
     w[0] = OP_SET_CONTEXT | (1u << 8);
     w[1] = ctx;
 }
-HLE(gx2, GX2SetContextState) { emit(OP_SET_CONTEXT, {arg(c, 0)}); }
+HLE(gx2, GX2SetContextState) { gx2::invalidate_reg_cache(); emit(OP_SET_CONTEXT, {arg(c, 0)}); }
 HLE(gx2, GX2GetContextStateDisplayList) {
     if (arg(c, 1)) st32(arg(c, 1), arg(c, 0) + 0x9800);
     if (arg(c, 2)) st32(arg(c, 2), 8);
@@ -2625,6 +2631,7 @@ uint64_t native_draw::list_serial() { return g_native_list_serial.load(std::memo
 #endif
 HLE(gx2, GX2BeginDisplayListEx) {
     NATIVE_LIST_SERIAL();
+    gx2::invalidate_reg_cache();  // a list's first writes must not be elided against earlier state
 #ifdef WWHD_DECOMP_FAST
     if (drawoff::g_trace) drawoff::note_begin_list(c->lr);
     if (drawoff::lists_on()) drawoff::list_begin(arg(c, 0));  // (its vertex copies: drawoff/drawoff.h)
@@ -2639,6 +2646,7 @@ HLE(gx2, GX2BeginDisplayListEx) {
 }
 HLE(gx2, GX2EndDisplayList) {
     NATIVE_LIST_SERIAL();
+    gx2::invalidate_reg_cache();
 #ifdef WWHD_DECOMP_FAST
     if (drawoff::lists_on()) {  // (its vertex ranges / copies: drawoff/drawoff.h)
         const Recording* r = recording();
@@ -2675,6 +2683,7 @@ HLE(gx2, GX2GetCurrentDisplayList) {
 // A list called while another is recorded runs with that one (its blocks are noted for it); a call
 // from the command stream takes the blocks of the list as they are now with it (submitted_uniforms.h).
 static void call_display_list(uint32 list, uint32 size) {
+    gx2::invalidate_reg_cache();  // the called list may write any cached state
     if (!submitted_uniforms_on()) {  // (this fork) the Switch's default: the call as before (no recording slot look-up)
         emit(OP_CALL, {list, size});
         return;
@@ -3255,4 +3264,5 @@ void gx2_ss_load(ss::Reader& r) {
     render::ss_reset();  // the renderer forgets surface contents and shader memos (Vulkan)
     g_dl_index.clear();  // lists recorded before the load say nothing about the loaded ones
     set_active_snapshot(nullptr);
+    gx2::invalidate_reg_cache();
 }

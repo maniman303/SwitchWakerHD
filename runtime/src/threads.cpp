@@ -182,6 +182,7 @@ namespace threads {
 Cpu* current() { return t_cpu; }
 uint32_t current_thread() { return t_self ? t_self->guest : 0; }
 int current_core() { return t_self ? int(t_self->core) : -1; }
+bool current_is_main() { return t_self && t_self->is_main; }
 bool current_stack_bounds(const Cpu* c, uint32_t& bottom, uint32_t& top) {
     bottom=top=0;
     HostThread* const t=t_self;

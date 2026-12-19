@@ -29,8 +29,33 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 namespace gx2::submitted {
+
+// Uniform-block snapshots are 16-byte multiples copied on the main thread; 64-byte LD1/ST1
+// pairs move twice the bytes per instruction of the libc word-pair loop on the Switch core.
+inline void copy_snapshot_bytes(void* dst, const void* src, size_t n) {
+#if defined(__aarch64__)
+    uint8_t* d = static_cast<uint8_t*>(dst);
+    const uint8_t* s = static_cast<const uint8_t*>(src);
+    while (n >= 64) {
+        const uint8x16x4_t v = vld1q_u8_x4(s);
+        vst1q_u8_x4(d, v);
+        s += 64; d += 64; n -= 64;
+    }
+    while (n >= 16) {
+        const uint8x16_t v = vld1q_u8(s);
+        vst1q_u8(d, v);
+        s += 16; d += 16; n -= 16;
+    }
+    if (n) std::memcpy(d, s, n);
+#else
+    std::memcpy(dst, src, n);
+#endif
+}
 
 struct Range {
   uint32_t addr, size;
@@ -233,11 +258,34 @@ public:
     const size_t need = total + kTail;
     if (bytes_.size() < need) bytes_.resize(need);
     size_t at = 0;
-    for (const Range& r : ranges) {
+    // The blocks are scattered over guest memory: prefetch the next blocks' lines while copying the current one
+    // (the per-block DRAM latency dominated the copy: ~5000 blocks of ~550 bytes a frame). Unrolled: the loop
+    // this replaces was over half of call_display_list's time.
+    auto prefetch = [&](const Range& r) {
+      const uint32_t size = std::min(r.size, kMaxBlock);
+      if (!size) return;
+      const uint8_t* p = ptr(r.addr);
+      const uint32_t n = std::min((size + 15) & ~15u, 640u);
+      __builtin_prefetch(p, 0, 3);
+      if (n > 64) __builtin_prefetch(p + 64, 0, 3);
+      if (n > 128) __builtin_prefetch(p + 128, 0, 3);
+      if (n > 192) __builtin_prefetch(p + 192, 0, 3);
+      if (n > 256) __builtin_prefetch(p + 256, 0, 3);
+      if (n > 320) __builtin_prefetch(p + 320, 0, 3);
+      if (n > 384) __builtin_prefetch(p + 384, 0, 3);
+      if (n > 448) __builtin_prefetch(p + 448, 0, 3);
+      if (n > 512) __builtin_prefetch(p + 512, 0, 3);
+      if (n > 576) __builtin_prefetch(p + 576, 0, 3);
+    };
+    if (!ranges.empty()) prefetch(ranges[0]);
+    if (ranges.size() > 1) prefetch(ranges[1]);
+    for (size_t i = 0; i < ranges.size(); i++) {
+      if (i + 2 < ranges.size()) prefetch(ranges[i + 2]);
+      const Range& r = ranges[i];
       const uint32_t size = std::min(r.size, kMaxBlock);
       if (!size || !readable(r.addr, size)) continue;
       const uint32_t copied = (size + 15) & ~15u;
-      std::memcpy(bytes_.data() + at, ptr(r.addr), copied);
+      copy_snapshot_bytes(bytes_.data() + at, ptr(r.addr), copied);
       addrs_.push_back(r.addr);
       entries_.push_back({uint32_t(at), size});
       at += copied;

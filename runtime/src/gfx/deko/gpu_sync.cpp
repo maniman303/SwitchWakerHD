@@ -68,7 +68,7 @@ bool sync_upload_batch() {
 }
 bool sync_tiled_cache() {
     static const bool on = [] {
-        const bool v = env_on("WWHD_DK_TILED_CACHE", false);
+        const bool v = env_on("WWHD_DK_TILED_CACHE", true);
         if (const char* e = getenv("WWHD_DK_TILE_SIZE"); e && *e) {
             // WxH or N (square), powers of two from 16 to 16384 (dkCmdBufSetTileSize)
             unsigned w = 0, h = 0;

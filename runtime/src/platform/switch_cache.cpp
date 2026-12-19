@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -15,12 +16,28 @@
 #endif
 
 namespace switchcache {
+
+std::atomic<bool> g_watch_on{false}, g_defer_on{false};
+std::atomic<uint32_t> g_deferred_count{0};
+namespace {
+std::atomic<bool> g_render_batching{false};
+std::mutex g_clean_mutex;
+std::vector<std::pair<uint32_t, uint32_t>> g_clean_pending;
+}
+
 namespace {
 
 std::atomic<uint32_t> g_watchStart{0}, g_watchEnd{0};
 bool watched(uint32_t addr, uint32_t size) {
     const uint32_t start = g_watchStart.load(std::memory_order_relaxed), end = g_watchEnd.load(std::memory_order_relaxed);
     return size && start < end && addr < end && uint64_t(addr) + size > start;
+}
+bool defer_on() {
+    static const bool v = [] {
+        const char* e = getenv("WWHD_DC_DEFER");
+        return !(e && *e == '0');
+    }();
+    return v;
 }
 
 #ifdef __SWITCH__
@@ -85,6 +102,8 @@ bool available() {
 void watch_guest(uint32_t start, uint32_t size) {
     g_watchStart.store(start, std::memory_order_relaxed);
     g_watchEnd.store(start + size, std::memory_order_relaxed);
+    g_watch_on.store(size != 0, std::memory_order_release);
+    g_defer_on.store(size != 0 && defer_on(), std::memory_order_release);
 }
 
 bool clean(void* address, size_t size) {
@@ -104,20 +123,45 @@ bool clean_guest(uint32_t addr, uint32_t size) {
 
 namespace {
 thread_local std::vector<std::pair<uint32_t, uint32_t>> g_deferred;  // (worklog S6) NoSync ranges queued
-bool defer_on() {
-    static const bool v = [] {
-        const char* e = getenv("WWHD_DC_DEFER");
-        return !(e && *e == '0');
-    }();
-    return v;
-}
 }  // namespace
 
-void flush_deferred() {
+void set_render_batching(bool on) { g_render_batching.store(on, std::memory_order_release); }
+
+void drain_render_cleans() {
+    if (!g_render_batching.load(std::memory_order_relaxed)) return;
+    thread_local std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    {
+        std::lock_guard<std::mutex> lk(g_clean_mutex);
+        if (g_clean_pending.empty()) return;
+        ranges.swap(g_clean_pending);  // both vectors keep their capacity across swaps
+    }
+    std::sort(ranges.begin(), ranges.end());
+    uint32_t start = ranges[0].first, end = start + ranges[0].second;
+    for (size_t i = 1; i <= ranges.size(); i++) {
+        if (i < ranges.size() && uint64_t(ranges[i].first) <= uint64_t(end) + 64) {
+            end = std::max(end, ranges[i].first + ranges[i].second);
+            continue;
+        }
+        if (watched(start, end - start)) clean(mem::ptr(start), end - start);
+        if (i < ranges.size()) start = ranges[i].first, end = start + ranges[i].second;
+    }
+    ranges.clear();
+}
+
+void flush_deferred_slow() {
     if (g_deferred.empty()) return;
-    if (g_deferred.size() == 1) {  // the common case: one pending NoSync range, no sort or allocation
+    const uint32_t pending = (uint32_t)g_deferred.size();
+    if (g_render_batching.load(std::memory_order_acquire) && threads::current_is_main()) {
+        std::lock_guard<std::mutex> lk(g_clean_mutex);
+        g_clean_pending.insert(g_clean_pending.end(), g_deferred.begin(), g_deferred.end());
+        g_deferred.clear();
+        g_deferred_count.fetch_sub(pending, std::memory_order_relaxed);
+        return;
+    }
+    if (pending == 1) {  // the common case: one pending NoSync range, no sort or allocation
         const auto r = g_deferred[0];
         g_deferred.clear();  // keep capacity: this thread reuses it for the next range
+        g_deferred_count.fetch_sub(1, std::memory_order_relaxed);
         if (watched(r.first, r.second)) clean(mem::ptr(r.first), r.second);
         return;
     }
@@ -133,16 +177,18 @@ void flush_deferred() {
         if (i < ranges.size()) start = ranges[i].first, end = ranges[i].first + ranges[i].second;
     }
     ranges.clear();  // keep capacity for the next batch on this thread
+    g_deferred_count.fetch_sub(pending, std::memory_order_relaxed);
 }
 
-void defer_guest(uint32_t addr, uint32_t size) {
+void defer_guest_slow(uint32_t addr, uint32_t size) {
 #ifdef __SWITCH__
     if (!defer_on() || !watched(addr, size)) {
         clean_guest(addr, size);
         return;
     }
     g_deferred.emplace_back(addr, size);
-    if (g_deferred.size() >= 8192) flush_deferred();
+    g_deferred_count.fetch_add(1, std::memory_order_relaxed);
+    if (g_deferred.size() >= 8192) flush_deferred_slow();
 #else
     (void)addr;
     (void)size;
