@@ -72,7 +72,10 @@ void set_light_tev_color_type(Cpu* c) {
             guest_call(c, GC(kTevInit), {tev, (uint32_t)(int32_t)(int8_t)ld8(GD(kStayRoomNo)), 0xFF});
         guest_call(c, GC(kSettingTev), {t, 99, 0, tev});
     }
-    const uint32_t n = ld16(ld32(ld32(model + 0xAC)) + 0x24);
+    const uint32_t md = ld32(model + 0xAC);
+    const uint32_t materialCount = ld32(md + 0x0C);
+    const uint32_t materialBase = ld32(md + 0x10);
+    const uint32_t n = ld16(ld32(md) + 0x24);
     if (!n) return;
     const uint32_t env = guest_call(c, GC(kEnvLight), {});
     const uint32_t play = guest_call(c, GC(kPlay), {});
@@ -84,35 +87,44 @@ void set_light_tev_color_type(Cpu* c) {
     }
     const double one = ldf32(GD(kOne)), k255 = ldf32(GD(kColorScale));
     const double fade = ldf32(env + 0x1030);
+    const uint32_t ambientBits = ld32(env + 0x10D0);
+    uint8_t bg[3];
+    for (uint32_t i = 0; i < 3; i++) bg[i] = ld8(env + 0xBA4 + i);
+    const bool lightMode = ld8(tev + 0xBB) != 0;
+    const uint32_t szb = ld32(tev + 0xA8), ezb = ld32(tev + 0xAC);
+    const uint32_t fogStart = u32_as_f32(szb) > u32_as_f32(ezb) ? ezb : szb;
+    const uint32_t view = play ? ld32(play + GI(0x5FA4)) : 0;
+    const uint32_t fogNear = view ? ld32(view + 0xCC) : 0;
+    const uint32_t fogFar = view ? ld32(view + 0xD0) : 0;
+    const uint8_t fogR = (uint8_t)ld16(tev + 0xA0), fogG = (uint8_t)ld16(tev + 0xA2);
+    const uint8_t fogB = (uint8_t)ld16(tev + 0xA4), fogA = (uint8_t)ld16(tev + 0xA6);
+    const uint32_t k0Scale = ld32(tev + 0x24);
+    const uint32_t c0Intensity = ld32(tev + 0x28);
+    const uint32_t lightPos = ld32(tev + 0x18);
     double lp[3];
     transform_point(GD(kJ3d) + 0x38, tev + 0x84, lp);
+    const float lpx = (float)lp[0], lpy = (float)lp[1], lpz = (float)lp[2];
     int32_t idx = (int32_t)n - 1;
     for (uint32_t cnt = n; cnt != 0; cnt--, idx--) {
-        const uint32_t md = ld32(model + 0xAC);
         const uint32_t i16 = (uint32_t)idx & 0xFFFFu;
-        uint32_t mat = ld32(md + 0x10);
-        if (i16 < ld32(md + 0x0C)) mat += i16 * 0x39C;
-        const uint32_t lightMode = ld8(tev + 0xBB);
-        if (lightMode != 0) {
-            const uint32_t tb = ld32(mat + 0x18);
-            vcall(c, tb, 4, 0x34, tb, 3);  // getTevColor(3), result unused
-        }
-        st32(tev + 0x00, f32_as_u32((float)lp[0]));
-        st32(tev + 0x04, f32_as_u32((float)lp[1]));
-        st32(tev + 0x08, f32_as_u32((float)lp[2]));
-        st32(tev + 0xC0, f32_as_u32((float)lp[0]));
-        st32(tev + 0xC4, f32_as_u32((float)lp[1]));
-        st32(tev + 0xC8, f32_as_u32((float)lp[2]));
-        st32(tev + 0xD8, ld32(tev + 0x18));
+        uint32_t mat = materialBase;
+        if (i16 < materialCount) mat += i16 * 0x39C;
+        const uint32_t tb = ld32(mat + 0x18);
+        if (lightMode) vcall(c, tb, 4, 0x34, tb, 3);  // getTevColor(3), result unused
+        st32(tev + 0x00, f32_as_u32(lpx));
+        st32(tev + 0x04, f32_as_u32(lpy));
+        st32(tev + 0x08, f32_as_u32(lpz));
+        st32(tev + 0xC0, f32_as_u32(lpx));
+        st32(tev + 0xC4, f32_as_u32(lpy));
+        st32(tev + 0xC8, f32_as_u32(lpz));
+        st32(tev + 0xD8, lightPos);
         // setLight(0, &tev->mLightObj)
         const uint32_t cb = ld32(mat + 0x10);
         vcall(c, cb, 0, 0x3C, cb, 0, tev + 0xC0);
 
-        uint32_t tb = ld32(mat + 0x18);
         const uint32_t cptr = vcall(c, tb, 4, 0x34, tb, 0);  // getTevColor(0)
         if (cptr) {
             st16(tev + 0x96, ld16(cptr + 6));
-            tb = ld32(mat + 0x18);
             vcall(c, tb, 4, 0x24, tb, 0, tev + 0x90);  // setTevColor(0, &tev->mColorC0)
             double f[4];
             color_s10_to_f32(tev + 0x90, k255, f);
@@ -125,26 +137,23 @@ void set_light_tev_color_type(Cpu* c) {
             st16(tev + 0xDC, (uint16_t)ld16(tev + 0x90));
             st16(tev + 0xDE, (uint16_t)ld16(tev + 0x92));
             st16(tev + 0xE0, (uint16_t)ld16(tev + 0x94));
-            st32(tev + 0xE8, ld32(tev + 0x28));             // mMaterialLight.mC0Intensity = mLightObj.mC0Intensity
+            st32(tev + 0xE8, c0Intensity);                 // mMaterialLight.mC0Intensity = mLightObj.mC0Intensity
             st16(tev + 0xE2, (uint16_t)ld16(tev + 0x96));
             for (uint32_t i = 0; i < 3; i++) {
-                const uint8_t bg = ld8(env + 0xBA4 + i);
                 const int32_t cc = (int16_t)ld16(tev + 0x90 + 2 * i);
-                const double d = (double)(cc - (int32_t)bg);
-                const double v = fmadd_s(d, fade, (double)bg);
+                const double d = (double)(cc - (int32_t)bg[i]);
+                const double v = fmadd_s(d, fade, (double)bg[i]);
                 st16(tev + 0x160 + 2 * i, (uint16_t)(uint8_t)ppc_fctiwz(v));
             }
-            st32(tev + 0x16C, ld32(env + 0x10D0));  // mAmbientLight.mC0Intensity = mFogDensity
+            st32(tev + 0x16C, ambientBits);  // mAmbientLight.mC0Intensity = mFogDensity
         }
-        tb = ld32(mat + 0x18);
         const uint32_t kc = vcall(c, tb, 4, 0x4C, tb, 0);  // getTevKColor(0)
         if (kc) {
             st8(tev + 0x9B, ld8(kc + 3));
-            tb = ld32(mat + 0x18);
             vcall(c, tb, 4, 0x3C, tb, 0, tev + 0x98);  // setTevKColor(0, &tev->mColorK0)
             double f[4];
             color_u8_to_f32(tev + 0x98, k255, f);
-            const double scale = ldf32(tev + 0x24);  // mLightObj.mK0Intensity
+            const double scale = u32_as_f32(k0Scale);  // mLightObj.mK0Intensity
             const double x = scale_color_component(f[0], scale), y = scale_color_component(f[1], scale),
                          z = scale_color_component(f[2], scale);
             const double a = to_single((double)ld8(tev + 0x9B) / k255);
@@ -154,23 +163,19 @@ void set_light_tev_color_type(Cpu* c) {
         }
         vcall(c, cb, 0, 0x3C, cb, 1, tev + 0x144);  // setLight(1, &tev->mAmbientLight)
         const uint32_t fb = ld32(mat + 0x20);
-        const uint32_t fog = vcall(c, fb, 0, 0x14, fb);  // getFogInfo
-        if (!fog) continue;
-        const uint32_t fi = vcall(c, ld32(mat + 0x20), 0, 0x14, ld32(mat + 0x20));
+        const uint32_t fi = vcall(c, fb, 0, 0x14, fb);  // getFogInfo
+        if (!fi) continue;
         const uint8_t ty = ld8(fi);
         if (ty != 0 && ty != 2) continue;
         st8(fi, 2);
-        const uint32_t szb = ld32(tev + 0xA8), ezb = ld32(tev + 0xAC);
-        st32(fi + 4, szb);
+        st32(fi + 4, fogStart);
         st32(fi + 8, ezb);
-        if (u32_as_f32(szb) > u32_as_f32(ezb)) st32(fi + 4, ezb);
-        const uint32_t pg = ld32(play + GI(0x5FA4));
-        st32(fi + 0x0C, ld32(pg + 0xCC));
-        st32(fi + 0x10, ld32(pg + 0xD0));
-        st8(fi + 0x14, (uint8_t)ld16(tev + 0xA0));
-        st8(fi + 0x15, (uint8_t)ld16(tev + 0xA2));
-        st8(fi + 0x16, (uint8_t)ld16(tev + 0xA4));
-        st8(fi + 0x17, (uint8_t)ld16(tev + 0xA6));
+        st32(fi + 0x0C, fogNear);
+        st32(fi + 0x10, fogFar);
+        st8(fi + 0x14, fogR);
+        st8(fi + 0x15, fogG);
+        st8(fi + 0x16, fogB);
+        st8(fi + 0x17, fogA);
     }
 }
 }  // namespace
@@ -178,9 +183,9 @@ void set_light_tev_color_type(Cpu* c) {
 extern "C" void hook_02562F5C(Cpu* c) { set_light_tev_color_type(c); }
 
 // kankyo_color_ratio_set (02555E5C): three s16_data_ratio_set steps and a clamped colour ratio.
-int16_t s16_data_ratio(int32_t a, int32_t b, double ratio) {
+int16_t s16_data_ratio(int32_t a, int32_t b, double roundedRatio) {
     const int32_t diff = (int32_t)((uint32_t)b - (uint32_t)a);
-    const double v = to_single(to_single((double)diff) * round25(ratio));
+    const double v = to_single(to_single((double)diff) * roundedRatio);
     const int16_t d = (int16_t)(uint16_t)(uint32_t)ppc_fctiwz(v);
     return (int16_t)(uint16_t)((uint32_t)a + (uint32_t)(int32_t)d);
 }
@@ -190,9 +195,10 @@ extern "C" void hook_02555E5C(Cpu* c) {
         f_02555E5C_orig(c);
         return;
     }
-    const int16_t c0 = s16_data_ratio((int32_t)c->r[3], (int32_t)c->r[4], c->f[1].ps0);
-    const int16_t c1 = s16_data_ratio((int32_t)c->r[5], (int32_t)c->r[6], c->f[1].ps0);
-    const int16_t cc = s16_data_ratio(c0, c1, c->f[2].ps0);
+    const double r1 = round25(c->f[1].ps0), r2 = round25(c->f[2].ps0);
+    const int16_t c0 = s16_data_ratio((int32_t)c->r[3], (int32_t)c->r[4], r1);
+    const int16_t c1 = s16_data_ratio((int32_t)c->r[5], (int32_t)c->r[6], r1);
+    const int16_t cc = s16_data_ratio(c0, c1, r2);
     const int16_t v = (int16_t)(uint16_t)((uint32_t)(int32_t)cc + c->r[7]);
     const double ratio = to_single(ldf32(GD(kEnvLightData) + 0xFE4) * round25(c->f[3].ps0));
     const double value = to_single(to_single((double)v) * ratio);

@@ -126,12 +126,21 @@ gives an NRO whose Mods tab answers "not running: not loaded: the game code has 
 `make_sd.py` translates it with them, a recompiler run does not. Judge by the last line
 (`built build\switch-dk\wwhd.nro`) and `$LASTEXITCODE`: PowerShell shows gcc's warnings on stderr as errors.
 
+## Before Debug: never take screenshots
+
+**Agents must not take screenshots.** Do not run `tools/switch/wwhd_debug.py shot`,
+`raw shot`, capture commands, PNG dumps, or capture options, and do not ask for
+or inspect screenshots to diagnose rendering or verify a change. Agents cannot
+reliably pick the right moment or judge the picture, and screenshots have led to
+wrong conclusions. Use logs, profiles, counters, lockstep hashes and numeric
+checks instead; ask the player to confirm appearance if a visual check is
+needed.
+
 ## Debug
 
 ```sh
 tools/switch/wwhd_debug.py log --save build/session.log &   # the log as it is written
 tools/switch/wwhd_debug.py warps                            # the Warp tab's destinations
-tools/switch/wwhd_debug.py warp 4 && sleep 10 && tools/switch/wwhd_debug.py shot build/shot.png
 tools/switch/wwhd_debug.py press MINUS 600                  # buttons as if from the controller
 tools/switch/wwhd_debug.py get settings.ini build/settings.ini   # SD files, relative to sdmc:/switch/wwhd
 ```

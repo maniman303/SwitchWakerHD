@@ -536,15 +536,24 @@ bool anchor_changed(uint32_t root, bool anchor) {
 // zero (the HUD constraint, a rule that stopped applying) leaves a stale matrix that must be
 // recomputed just as a new offset does; the draw hook would otherwise take it for a parked pane.
 std::unordered_map<uint32_t, std::pair<float, float>> g_offsets;
+std::atomic<uint32_t> g_offsetsCount{0};
 bool set_offset(uint32_t pane, float dx, float dy) {
+    if (dx == 0.0f && dy == 0.0f) {
+        if (g_offsetsCount.load(std::memory_order_acquire) == 0) return false;
+        std::lock_guard<std::mutex> lk(g_root_mu);
+        const bool erased = g_offsets.erase(pane) != 0;
+        if (erased) g_offsetsCount.store(uint32_t(g_offsets.size()), std::memory_order_release);
+        return erased;
+    }
     std::lock_guard<std::mutex> lk(g_root_mu);
-    if (dx == 0.0f && dy == 0.0f) return g_offsets.erase(pane) != 0;
     auto it = g_offsets.find(pane);
     if (it != g_offsets.end() && it->second.first == dx && it->second.second == dy) return false;
     g_offsets[pane] = {dx, dy};
+    g_offsetsCount.store(uint32_t(g_offsets.size()), std::memory_order_release);
     return true;
 }
 std::pair<float, float> offset_of(uint32_t pane) {
+    if (g_offsetsCount.load(std::memory_order_acquire) == 0) return {0, 0};
     std::lock_guard<std::mutex> lk(g_root_mu);
     auto it = g_offsets.find(pane);
     return it == g_offsets.end() ? std::pair<float, float>{0, 0} : it->second;
