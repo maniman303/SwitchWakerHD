@@ -1962,6 +1962,14 @@ struct UniformCache {
     std::vector<std::pair<uint32_t, uint32_t>> texScales;  // offset, unit
     uint64_t frame = ~0ull;  // the frame its stream slice belongs to
     DkGpuAddr gpu = 0;
+    // (R2) incremental input tracking for pack_uniforms_cached: data is current for these inputs
+    uint64_t lastAluBankSeq = ~0ull;
+    bool packed = false;
+    bool looseValid = false;
+    uint32_t blockStableMask = 0;  // bit per slot: its bytes came from the snapshot (or are zero)
+    uint32_t lastLooseRegs[4]{};   // SX_ALPHA_REF, PA_SU_POINT_SIZE, PA_CL_VPORT_XSCALE, PA_CL_VPORT_YSCALE
+    uint32_t lastScaleBits[2]{};
+    std::vector<uint32_t> lastTexScaleBits;  // 2 per texScales entry
 };
 
 
@@ -2012,6 +2020,7 @@ UniformCache* uniform_cache(bool vertex, Shader& sh) {
     if (fits(offsets.offset_fragCoordScale, 16)) c->fragCoordScale = offsets.offset_fragCoordScale;
     for (int unit = 0; unit < LATTE_NUM_MAX_TEX_UNITS; ++unit)
         if (fits(offsets.offset_texScale[unit], 8)) c->texScales.push_back({uint32_t(offsets.offset_texScale[unit]), uint32_t(unit)});
+    c->lastTexScaleBits.assign(c->texScales.size() * 2, 0);
     // the grouped op lists: every op writes its own remapped offset (if two ever share one, their order
     // matters and the flat list stays). Sorted by source so a slot's entries read few cache lines.
     {
@@ -2066,10 +2075,61 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
         memcpy(data + offset, v, 16);
         mark(offset, 16);
     };
+    const uint64_t submission = gx2::submitted_uniforms_id();
+    const uint64_t bankSeq = gx2::g_alu_bank_seq[vertex ? 1 : 0];
+    // (R2) skip the whole scan when the shader's inputs are provably unchanged since its last pack:
+    // same ALU bank generation (all register-sourced entries and the uniform register range), same
+    // block address/size and stable snapshot bytes for every guest block slot, same aoNoise, and
+    // when loose entries would be repacked, the same raw loose registers/scales. The existing input
+    // memo was keyed on the snapshot id and !registerOps, so it almost never hit across draws.
+    const bool incOn = c.packed && g_uboInputMemo.load(std::memory_order_relaxed);
+    const bool bankSame = incOn && c.lastAluBankSeq == bankSeq;
+    const bool snapSame = incOn && c.submission == submission;
+    const bool aoSame = incOn && c.ao == aoNoise;
+    bool blocksSame = incOn;
+    if (blocksSame) {
+        for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+            const uint32_t address = regs[c.blockRegs[slot]];
+            const uint32_t size = address ? std::min<uint32_t>(regs[c.blockRegs[slot] + 1] + 1, 0x10000) : 0;
+            if (address != c.lastBlockAddr[slot] || size != c.lastBlockSize[slot] ||
+                (address && !(c.blockStableMask & (1u << slot)))) {
+                blocksSame = false;
+                break;
+            }
+        }
+    }
+    bool looseSame = true;
+    if (incOn && (!sameState || loose)) {
+        looseSame = c.looseValid && regs[Latte::REGADDR::SX_ALPHA_REF] == c.lastLooseRegs[0] &&
+                    regs[Latte::REGADDR::PA_SU_POINT_SIZE] == c.lastLooseRegs[1] &&
+                    regs[Latte::REGADDR::PA_CL_VPORT_XSCALE] == c.lastLooseRegs[2] &&
+                    regs[Latte::REGADDR::PA_CL_VPORT_YSCALE] == c.lastLooseRegs[3];
+        uint32_t sb[2];
+        memcpy(&sb[0], &scaleX, 4);
+        memcpy(&sb[1], &scaleY, 4);
+        looseSame = looseSame && sb[0] == c.lastScaleBits[0] && sb[1] == c.lastScaleBits[1];
+        if (looseSame && !c.texScales.empty()) {
+            static const float one[2] = {1.0f, 1.0f};
+            for (size_t i = 0; i < c.texScales.size(); i++) {
+                const float* vs = texScale ? texScale[c.texScales[i].second] : one;
+                uint32_t tb[2];
+                memcpy(tb, vs, 8);
+                if (tb[0] != c.lastTexScaleBits[2 * i] || tb[1] != c.lastTexScaleBits[2 * i + 1]) {
+                    looseSame = false;
+                    break;
+                }
+            }
+        }
+    }
+    const bool skipScan = incOn && bankSame && snapSame && aoSame && blocksSame &&
+                          ((!sameState || loose) ? looseSame : true);
+    if (skipScan) {
+        g_ufStats.incrementalHits++;
+    } else {
+    const bool regsSkip = sameState || (bankSame && aoSame);
     static const uint8_t zeros[16] = {};
     {
         uint32_t blockAddr[std::size(c.blockRegs)], blockSize[std::size(c.blockRegs)];
-        const uint64_t submission = gx2::submitted_uniforms_id();
         bool sameInputs = g_uboInputMemo.load(std::memory_order_relaxed) && c.opsStable && !c.registerOps &&
                           c.submission == submission && c.ao == aoNoise;
         uint32_t movedSlots = 0;  // (sameState: the blocks whose address or size moved since the last pack)
@@ -2087,21 +2147,47 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             // sameState: the registers did not change since the last pack (only vertex-shader block addresses did), so a
             // block that did not move copies what it copied last time and a register-sourced entry needs no work. The
             // ops of one moving block are the whole of a grass continuation's pack.
-            const uint32_t redoSlots = sameState ? movedSlots : ~0u;
+            // (R2) on a full pack, skip register-derived ops when the stage bank did not change and skip block slots
+            // whose address/size and submitted-snapshot bytes are proven unchanged; only moved/new slots are rescanned.
+            uint32_t redoSlots;
+            if (sameState) redoSlots = movedSlots;
+            else if (!c.packed || !aoSame) redoSlots = ~0u;
+            else {
+                redoSlots = movedSlots;
+                for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+                    if (!(redoSlots & (1u << slot)) && blockAddr[slot] &&
+                        !(snapSame && (c.blockStableMask & (1u << slot))))
+                        redoSlots |= 1u << slot;
+                }
+            }
             const uint8_t* blockSrc[std::size(c.blockRegs)] = {};
             bool stable = sameState ? c.opsStable : !c.registerOps;
+            uint32_t stableMask = 0;
             for (uint32_t slot = 0; slot < c.blockCount; slot++) {
-                if (!(redoSlots & (1u << slot))) continue;
+                const uint32_t bit = 1u << slot;
+                if (blockAddr[slot] == 0) {
+                    stableMask |= bit;
+                    continue;
+                }
+                if (!(redoSlots & bit)) {
+                    if (c.packed && snapSame && (c.blockStableMask & bit)) stableMask |= bit;
+                    continue;
+                }
                 const uint8_t* submitted = nullptr;
                 uint32_t held = 0;
-                if (blockAddr[slot]) {
-                    // one lookup for the bytes and how much of the block the snapshot holds (Snapshot::find_held),
-                    // instead of a find plus a separate covers/binary search per block
-                    submitted = gx2::submitted_uniform_block_held(blockAddr[slot], blockSize[slot], held);
-                }
+                // one lookup for the bytes and how much of the block the snapshot holds (Snapshot::find_held),
+                // instead of a find plus a separate covers/binary search per block
+                submitted = gx2::submitted_uniform_block_held(blockAddr[slot], blockSize[slot], held);
                 blockSrc[slot] = submitted;
                 // A non-zero block not wholly held by this immutable display-list snapshot still reads guest memory.
-                stable &= !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= held);
+                const bool slotStable = !blockAddr[slot] || (submitted && c.blockMaxEnd[slot] <= held);
+                stable &= slotStable;
+                // (R2) the skip proof additionally needs every op to have been read from the snapshot (not past
+                // the guest size into mutable memory): blockMaxEnd <= blockSize covers every op source() reads.
+                const bool maskStable = !blockAddr[slot] ||
+                                        (submitted && c.blockMaxEnd[slot] <= blockSize[slot]);
+                if (maskStable) stableMask |= bit;
+                else stableMask &= ~bit;
             }
             auto source = [&](const UniformCache::Op& op) -> const uint8_t* {
                 if (op.block == ~0u) return reinterpret_cast<const uint8_t*>(regs + op.src);
@@ -2129,7 +2215,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 // slot's, contiguous and in source order: no per-op filter, and a slot's entries share their lines
                 for (uint32_t slot = 0; slot <= c.blockCount; slot++) {
                     const bool isRegs = slot == c.blockCount;
-                    if (isRegs ? sameState : !(redoSlots & (1u << slot))) continue;
+                    if (isRegs ? regsSkip : !(redoSlots & (1u << slot))) continue;
                     for (const UniformCache::Op& op : isRegs ? c.ops : c.slotOps[slot]) {
                         g_ufStats.ops++;
                         const uint8_t* src = source(op);
@@ -2147,7 +2233,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 }
             } else {
                 for (const UniformCache::Op& op : c.ops) {
-                    if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : sameState) continue;  // (source unchanged)
+                    if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : regsSkip) continue;  // (source unchanged)
                     g_ufStats.ops++;
                     const uint8_t* src = source(op);
                     if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
@@ -2165,6 +2251,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             c.submission = submission;
             c.ao = aoNoise;
             c.opsStable = stable;
+            c.blockStableMask = stableMask;
             for (uint32_t slot = 0; slot < c.blockCount; slot++) {
                 c.lastBlockAddr[slot] = blockAddr[slot];
                 c.lastBlockSize[slot] = blockSize[slot];
@@ -2173,13 +2260,15 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
     }
     // (sameState: the registers did not change since the last pack, so these entries hold what that pack put there;
     // loose: only a loose value moved, e.g. the alpha-test reference - the register range is already right)
-    if (!sameState) {
+    // (R2: regsSkip also skips the register range on a full scan when the stage bank did not change.)
+    if (!regsSkip) {
         if (c.regs >= 0) {
             const auto* src = reinterpret_cast<const uint8_t*>(regs + c.regBase);
             for (uint32_t o = 0; o < c.regBytes; o += 16) put16(uint32_t(c.regs) + o, src + o);
         }
     }
     if (!sameState || loose) {
+      if (!(incOn && looseSame)) {
         auto bitsf = [](uint32_t value) {
             float result;
             memcpy(&result, &value, 4);
@@ -2208,6 +2297,23 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             static const float one[2] = {1.0f, 1.0f};
             put(offset, texScale ? texScale[unit] : one, 8);
         }
+        c.lastLooseRegs[0] = regs[Latte::REGADDR::SX_ALPHA_REF];
+        c.lastLooseRegs[1] = regs[Latte::REGADDR::PA_SU_POINT_SIZE];
+        c.lastLooseRegs[2] = regs[Latte::REGADDR::PA_CL_VPORT_XSCALE];
+        c.lastLooseRegs[3] = regs[Latte::REGADDR::PA_CL_VPORT_YSCALE];
+        memcpy(&c.lastScaleBits[0], &scaleX, 4);
+        memcpy(&c.lastScaleBits[1], &scaleY, 4);
+        c.lastTexScaleBits.resize(c.texScales.size() * 2);
+        for (size_t i = 0; i < c.texScales.size(); i++) {
+            static const float one[2] = {1.0f, 1.0f};
+            const float* vs = texScale ? texScale[c.texScales[i].second] : one;
+            memcpy(&c.lastTexScaleBits[2 * i], vs, 8);
+        }
+        c.looseValid = true;
+      }
+    }
+    if (!sameState) c.lastAluBankSeq = bankSeq;
+    c.packed = true;
     }
     const bool changed = lo < hi;  // (the granule bits are cleared at the end whatever the mode)
     auto clear_dirty = [&] {

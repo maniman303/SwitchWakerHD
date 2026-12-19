@@ -204,6 +204,7 @@ struct UniformPackStats {
     uint64_t granules = 0;     // 16-byte granules in those pushes
     uint64_t ops = 0;          // uniform entries compared/written (the per-shader op list)
     uint64_t inputMemoHits = 0;  // remapped inputs unchanged since this shader's previous draw
+    uint64_t incrementalHits = 0;  // (R2) packs skipped whole by register-bank/block/snapshot/loose change tracking
 };
 UniformPackStats uniform_pack_stats_take();
 

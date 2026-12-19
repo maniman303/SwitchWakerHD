@@ -120,6 +120,10 @@ bool submitted_uniform_covers(uint32_t addr, uint32_t size);
 void set_reg(uint32_t reg, uint32_t value);
 void set_regs(uint32_t first, const uint32_t* values, uint32_t count);
 
+// render thread: change counters of the two ALU constant banks ([0] pixel, [1] vertex/upper); a shader's
+// packed uniform block only needs repacking when a bank it reads changed (pack_uniforms_cached, R2)
+extern uint64_t g_alu_bank_seq[2];
+
 // the live register file used for execution
 uint32_t* regs();
 // (decomp fast mode, cheapib b1: a replayed call's net ALU-constant writes, applied as its execution would)

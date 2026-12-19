@@ -113,6 +113,16 @@ and the recording runs above:
 - **Broad same-thread flush batching / offload** (earlier): absorbed into worker/render
   waits; do not retry generalized; D2' render-thread deferred clean batching is the
   kept targeted version.
+- **Off-thread cache-clean helper** (2026-12-19): moved the render thread's deferred
+  `svcStoreProcessDataCache` batches onto a core-0 helper thread that the render thread
+  waited for (`queued >= cleaned`). Both builds crashed early at the title screen in the
+  GX2 render thread on bogus draw/clear arguments (`GX2ColorBuffer* = 0x68000000`,
+  `GX2DrawIndexedEx(count = 0x226fff60, indexAddr = 1)`) after
+  `[gx2] corrupt display list command ...` lines. The guest display-list memory was
+  being corrupted: the helper cleaned ranges asynchronously while the main thread kept
+  writing them (and the first, higher-priority version produced far more corrupt-list
+  lines). Reverted to the render-thread drain. Do not offload cache maintenance while
+  the main thread may still write the same lines.
 - **Lockstep single-frame picture flake**: `outset_grass` sometimes differs in exactly
   one frame (same game state/draws; e.g. step 45 hash `F119...` vs `82DB...`, step 74
   `6D12...` vs `05E5...`). This reproduces on the **old `jpa5.nro` baseline** under the

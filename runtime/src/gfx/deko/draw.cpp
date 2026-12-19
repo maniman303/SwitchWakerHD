@@ -1261,7 +1261,8 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         perFrame(u.pushes), perFrame(u.granules), perFrame(u.pushBytes) / 1024.0,
         u.blocks ? double(u.ops) / double(u.blocks) : 0.0, us(p.stateBindNs), us(p.stateFixedNs),
         100.0 * perDraw(p.fixedSkips), us(p.stateVertexNs));
-    LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame", perFrame(u.inputMemoHits));
+    LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame, incremental %.1f skips/frame",
+        perFrame(u.inputMemoHits), perFrame(u.incrementalHits));
     LOG("[dk] round 40 per frame: depth-only draws without their pixel shader %.0f (%s), with it %.0f (alpha test "
         "%.0f, other discard %.0f, depth output or memory writes %.0f); texture lookups at shared addresses %.1f (%s), "
         "cached hits %.0f; vertex layouts built %.1f (%s); submit every %u draws; render targets from the last "

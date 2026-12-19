@@ -112,6 +112,10 @@ namespace gx2 {
 
 // ---------------------------------------------------------------- register file and context states
 static uint32 g_regs[kNumRegs];
+// (R2) incremented when an ALU constant register in that stage's bank actually changes value:
+// [0] pixel bank (< mmSQ_ALU_CONSTANT0_0 + 0x400), [1] vertex bank (>= it). Read by the ufBlock
+// input check in shaders_dk.cpp; a context/save-state load bumps both.
+uint64_t g_alu_bank_seq[2] = {};
 static uint32* g_shadow = nullptr;  // register copy of the active GX2ContextState
 // (2026-12-08) the shadow's copy is deferred to the context switch: every register write also wrote it (a second
 // copy of the same words, ~1 ms a frame), but it is read only at GX2SetContextState / GX2SetupContextState. The
@@ -480,19 +484,31 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
         // (2026-12-08) the bank of the write: a continuation drawn now keeps every binding of the draw before it
         // and only repacks that stage's uniform block (draw.cpp alu_continue). Set for any uniform-register write:
         // the pack itself finds the values unchanged when they are.
+        // (R2) compare each word so the bank's change counter advances only on a real value change; shaders whose
+        // bank did not change skip their ufBlock op walk in pack_uniforms_cached.
         {
             const uint32_t vsBank = mmSQ_ALU_CONSTANT0_0 + 0x400;
             if (first < vsBank) draw_batch::alu_changed() |= 1u;
             if (first + n > vsBank) draw_batch::alu_changed() |= 2u;
+            uint32_t changedBanks = 0;
+            for (uint32 i = 0; i < n; i++) {
+                if (d[i] != v[i]) {
+                    d[i] = v[i];
+                    changedBanks |= first + i < vsBank ? 1u : 2u;
+                }
+            }
+            if (!draw_batch::state_broken() && changedBanks) draw_batch::state_broken() = true;
+            if (changedBanks & 1u) ++g_alu_bank_seq[0];
+            if (changedBanks & 2u) ++g_alu_bank_seq[1];
         }
-        if (!draw_batch::state_broken() && !same_words(d, v, n)) draw_batch::state_broken() = true;
+#else
+        copy_words(d, v, n);
 #endif
         g_dirty_groups |= 1u << kSgAluConst;
         if (g_classify) rprof::g_reg_dirty |= 1;
-        copy_words(d, v, n);
         shadow_mark(first, n);
         return;
-#endif
+#else
         if (memcmp(d, v, n * 4) != 0) {
 #ifdef WWHD_NATIVE_DRAW
             // (inside the declared instance register ranges of the packet drawn last: its next instance patches them)
@@ -504,9 +520,12 @@ static void apply_regs_now(uint32 first, const uint32* v, uint32 n) {
             g_dirty_groups |= 1u << kSgAluConst;
             if (g_classify) rprof::g_reg_dirty |= 1;
             copy_words(d, v, n);
+            if (first < mmSQ_ALU_CONSTANT0_0 + 0x400) ++g_alu_bank_seq[0];
+            if (first + n > mmSQ_ALU_CONSTANT0_0 + 0x400) ++g_alu_bank_seq[1];
         }
         shadow_mark(first, n);
         return;
+#endif
     }
 #ifdef WWHD_HAS_DEKO3D
     // Uniform blocks are 7 words (address, size, constants). The general path's per-word bookkeeping
@@ -1700,6 +1719,8 @@ static void set_context(uint32 ctx) {
     })) { ++g_shader_state_gen; ++g_shader_regs_gen; }
     note_full_state_change();
     bump_all_categories();  // (this fork) gx2.h RegCategory
+    ++g_alu_bank_seq[0];
+    ++g_alu_bank_seq[1];  // a context restore rewrote the register file (R2)
     rprof::g_reg_dirty |= 2;  // draw classifier: a context load counts as a full state change
 }
 
@@ -3254,6 +3275,8 @@ void gx2_ss_load(ss::Reader& r) {
     g_shader_state_gen++;
     note_full_state_change();
     g_shader_regs_gen++;
+    ++g_alu_bank_seq[0];
+    ++g_alu_bank_seq[1];  // save-state load rewrote the register file (R2)
     g_swap_interval.store(std::max<uint32>(r.u32(), 1), std::memory_order_relaxed);
     stereo::layoutDrawDepth = 0;
     uint64_t guest_swaps = r.u64();
