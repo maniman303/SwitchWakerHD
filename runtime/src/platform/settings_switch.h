@@ -67,6 +67,8 @@ constexpr const char* kKeyDevOptions = "switchDevOptions";  // "Show developer o
 constexpr const char* kKeyMainSampler = "switchMainSampler";
 // Debug: draws wait for their shaders (shader_wait_switch.h, #49): 0 off (the default) .. 3 always
 constexpr const char* kKeyShaderWait = "switchShaderWait";
+// Dev tab: disables the 30 fps present pacing grid (backend.cpp pace_present); on by default (pacing off)
+constexpr const char* kKeyDisablePresentPacing = "switchDisablePresentPacing";
 // per mode: <key>.handheld / <key>.docked
 constexpr const char* kKeyResScale = "switchResScale";
 constexpr const char* kKeyDynamicRes = "switchDynamicRes";

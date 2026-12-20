@@ -21,6 +21,7 @@ std::atomic<int> g_mode{[] {
     const char* e = getenv("WWHD_DK_PACING");
     return e ? std::clamp(atoi(e), 0, 1) : 1;  // hardware interval 2 at 30 fps by default (#23)
 }()};
+std::atomic<bool> g_present_pacing{false};
 }  // namespace
 
 int mode() { return g_mode.load(std::memory_order_relaxed); }
@@ -28,6 +29,12 @@ void set_mode(int m) {
     m = std::clamp(m, 0, 1);
     if (g_mode.exchange(m) != m)
         LOG("[dk] hardware swap interval mode %d: %s", m, m ? "the game's (2 at 30 fps)" : "1 (as before #23)");
+}
+
+bool present_pacing() { return g_present_pacing.load(std::memory_order_relaxed); }
+void set_present_pacing(bool on) {
+    if (g_present_pacing.exchange(on, std::memory_order_relaxed) != on)
+        LOG("[dk] 30 fps present pacing %s (Dev tab)", on ? "on" : "off");
 }
 
 uint32_t swap_interval() {

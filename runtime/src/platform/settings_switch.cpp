@@ -35,6 +35,7 @@
 
 #include "gfx/shadow_distance.h"
 #include "gfx/switch_renderer.h"
+#include "gfx/deko/frame_pacing.h"
 #include "input.h"
 #include "overlay/hostui.h"
 #include "screen_mode.h"
@@ -317,6 +318,7 @@ void apply_at_start() {
         if (hostui::get(kKeyBloom, v) && !v.empty()) gfxsw::set_bloom(v == "1");
         if (hostui::get(kKeyDistanceBlur, v) && !v.empty()) gfxsw::set_distance_blur(v == "1");
         if (hostui::get(kKeyShaderWait, v) && !v.empty()) shader_wait::set_mode(atoi(v.c_str()));
+        frame_pacing::set_present_pacing(hostui::get(kKeyDisablePresentPacing, v) && v == "0");
     }
 }
 

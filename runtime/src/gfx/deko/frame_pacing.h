@@ -12,4 +12,7 @@ namespace frame_pacing {
 uint32_t swap_interval();
 int mode();
 void set_mode(int m);
+// 30 fps present pacing grid (backend.cpp pace_present): off by default, Dev tab switch (saved)
+bool present_pacing();
+void set_present_pacing(bool on);
 }  // namespace frame_pacing

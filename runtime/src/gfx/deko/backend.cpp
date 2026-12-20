@@ -1085,7 +1085,8 @@ int64_t g_paceSpinNs = 1000000;
 uint64_t g_paceWaitNs = 0;
 
 void pace_present() {
-    const bool on = frame_pacing::swap_interval() == 2 && interp::mode() == 0 && !mods::fast_forward_active();
+    const bool on = frame_pacing::present_pacing() && frame_pacing::swap_interval() == 2 && interp::mode() == 0 &&
+                    !mods::fast_forward_active();
     if (!on) {
         g_presentDueNs = 0;
         return;

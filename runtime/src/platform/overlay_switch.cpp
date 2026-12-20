@@ -700,6 +700,14 @@ void tab_developer() {
              "Off: each finished frame reaches the display at the next refresh, as before #23, so a frame that\n"
              "finishes early can show for only one refresh. Applies from the next presented frame. Not saved: the\n"
              "game's interval at the next start.");
+        bool disabled;
+        if (check("Disable 30 fps present pacing", !frame_pacing::present_pacing(), &disabled)) {
+            frame_pacing::set_present_pacing(!disabled);
+            hostui::post([disabled] { hostui::set(kKeyDisablePresentPacing, disabled ? "1" : "0"); });
+        }
+        help("On: presents are not held to the fixed two-refresh (33.333 ms) grid; each frame is presented as soon\n"
+             "as it is ready. Off: presents are paced to the 33.333 ms grid. On by default. Applies from the next\n"
+             "presented frame; saved in settings.ini and loaded at the next start.");
     }
     heading("Camera (test)");
     {
