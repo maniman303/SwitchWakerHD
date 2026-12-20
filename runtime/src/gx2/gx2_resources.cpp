@@ -25,10 +25,10 @@ static T* gp(uint32 addr) { return (T*)mem::ptr(addr); }
 static float fa(Cpu* c, int i) { return (float)c->f[1 + i].ps0; }
 
 // Last words recorded for the state groups the JPA/J3D path re-binds every draw (fetch shader,
-// textures, samplers, borders). Only used while a thread records its own display list: the list
-// is a self-contained ordered command stream, so skipping a duplicate write within it is exact.
-// Immediate commands are never cached: guest threads emit them concurrently and another thread's
-// command can land between two writes to the same register.
+// textures, samplers, borders). Thread-local and only used inside an indivisible command run of
+// this thread: a display list being recorded, or the core-1 thread's unpublished staging chunk.
+// No other thread's command can land between two writes inside such a run, so skipping a duplicate
+// write there is exact; otherwise every write is emitted.
 namespace {
 constexpr uint32_t kRegCacheSlots = 256;
 struct RegCacheEntry { uint32_t stamp = 0, first = 0, n = 0, w[7] = {}; };
@@ -36,7 +36,7 @@ thread_local RegCacheEntry t_reg_cache[kRegCacheSlots];
 thread_local uint32_t t_reg_cache_stamp = 1;
 #ifndef WWHD_NATIVE_DRAW
 inline void set_regs_cached(uint32_t first, const uint32_t* w, uint32_t n) {
-    if (n > 7 || !gx2::recording_display_list()) { set_regs(first, w, n); return; }
+    if (n > 7 || !gx2::reg_cache_allowed()) { set_regs(first, w, n); return; }
     RegCacheEntry& e = t_reg_cache[((first * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
     if (e.stamp == t_reg_cache_stamp && e.first == first && e.n == n) {
         bool same = true;

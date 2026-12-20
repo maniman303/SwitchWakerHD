@@ -1414,6 +1414,7 @@ void apply_jpa_particle_record(const uint32_t* r) {
 
 static void publish_staged(Staging& s) {
     if (s.words.empty()) return;
+    gx2::invalidate_reg_cache();  // the next staging chunk starts after whatever the other threads queued meanwhile
     {
         std::lock_guard<std::mutex> lk(g_q_mutex);
         // (2026-12-09, docs/submission-pipeline-design.md D1) the block itself goes to the queue: no copy of its
@@ -1435,6 +1436,10 @@ static void publish_staged(Staging& s) {
     if (s.words.capacity() < kStageReserve) s.words.reserve(kStageReserve);
     s.last = SIZE_MAX;
     s.staged = s.merged = 0;
+}
+
+bool reg_cache_allowed() {
+    return recording_display_list() || (staging_on() && threads::current_core() == 1);
 }
 
 void publish_staged() {
