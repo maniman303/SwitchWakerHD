@@ -25,26 +25,27 @@ static T* gp(uint32 addr) { return (T*)mem::ptr(addr); }
 static float fa(Cpu* c, int i) { return (float)c->f[1 + i].ps0; }
 
 // Last words recorded for the state groups the JPA/J3D path re-binds every draw (fetch shader,
-// textures, samplers, borders). A group whose words are unchanged need not be staged again; any
-// other write to these registers (a called display list, a context load, a restored save state)
-// invalidates the cache. GX2 calls come from the game thread.
+// textures, samplers, borders). Only used while a thread records its own display list: the list
+// is a self-contained ordered command stream, so skipping a duplicate write within it is exact.
+// Immediate commands are never cached: guest threads emit them concurrently and another thread's
+// command can land between two writes to the same register.
 namespace {
-constexpr uint32_t kRegCacheSlots = 2048;
+constexpr uint32_t kRegCacheSlots = 256;
 struct RegCacheEntry { uint32_t stamp = 0, first = 0, n = 0, w[7] = {}; };
-RegCacheEntry g_reg_cache[kRegCacheSlots];
-uint32_t g_reg_cache_stamp = 1;
+thread_local RegCacheEntry t_reg_cache[kRegCacheSlots];
+thread_local uint32_t t_reg_cache_stamp = 1;
 #ifndef WWHD_NATIVE_DRAW
 inline void set_regs_cached(uint32_t first, const uint32_t* w, uint32_t n) {
-    if (n > 7) { set_regs(first, w, n); return; }
-    RegCacheEntry& e = g_reg_cache[((first * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
-    if (e.stamp == g_reg_cache_stamp && e.first == first && e.n == n) {
+    if (n > 7 || !gx2::recording_display_list()) { set_regs(first, w, n); return; }
+    RegCacheEntry& e = t_reg_cache[((first * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
+    if (e.stamp == t_reg_cache_stamp && e.first == first && e.n == n) {
         bool same = true;
         for (uint32_t i = 0; i < n; i++)
             if (e.w[i] != w[i]) { same = false; break; }
         if (same) return;
     }
     set_regs(first, w, n);
-    e.stamp = g_reg_cache_stamp;
+    e.stamp = t_reg_cache_stamp;
     e.first = first;
     e.n = n;
     for (uint32_t i = 0; i < n; i++) e.w[i] = w[i];
@@ -56,9 +57,9 @@ inline void set_regs_cached(uint32_t first, const uint32_t* w, uint32_t n) { set
 namespace gx2 {
 void invalidate_reg_cache() {
 #ifndef WWHD_NATIVE_DRAW
-    if (++g_reg_cache_stamp == 0) {
-        g_reg_cache_stamp = 1;
-        for (RegCacheEntry& e : g_reg_cache) e.stamp = 0;
+    if (++t_reg_cache_stamp == 0) {
+        t_reg_cache_stamp = 1;
+        for (RegCacheEntry& e : t_reg_cache) e.stamp = 0;
     }
 #endif
 }
@@ -351,16 +352,10 @@ void fast_set_fetch_shader(uint32_t fs) {
     set_regs_cached(mmSQ_PGM_START_FS, w, 2);
 }
 bool fast_set_fetch_shader_batch(uint32_t fs, uint32_t& w0, uint32_t& w1) {
+    // Always carry the two words: another thread's command may have changed the register since the
+    // previous particle. The renderer skips the continuation break when the program bytes match.
     w0 = ld32(fs + 0x0C) >> 8;
     w1 = ld32(fs + 0x08) >> 3;
-    RegCacheEntry& e = g_reg_cache[((mmSQ_PGM_START_FS * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
-    if (e.stamp == g_reg_cache_stamp && e.first == mmSQ_PGM_START_FS && e.n == 2 && e.w[0] == w0 && e.w[1] == w1)
-        return false;
-    e.stamp = g_reg_cache_stamp;
-    e.first = mmSQ_PGM_START_FS;
-    e.n = 2;
-    e.w[0] = w0;
-    e.w[1] = w1;
     return true;
 }
 void fast_set_attrib_buffer(uint32_t index, uint32_t size, uint32_t stride, uint32_t data) {
