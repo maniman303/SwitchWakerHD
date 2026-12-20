@@ -1276,6 +1276,9 @@ bool apply_portable(Cpu* c, const pstate::State& s, std::string& why, bool& retr
     mods::steer_reset();
     if (mod_stages::missing(s.stage)) { why = "it was made in a mod stage that no installed package makes"; retry = false; return false; }
     if (!gameplay_ready(why, retry)) return false;
+    // a pending load stays until the game lets go of a scene change: the stage change below deletes the
+    // current actors, and a resource phase still loading (id 1) asserts in hdGameInfo_dComIfG_resDelete
+    if (const std::string p = control_problem(); !p.empty()) { why = p; retry = true; return false; }
     // Portable states do not overwrite the runtime arena. Prove clean owned
     // unpublished lineage while workers are parked, or revoke/quarantine the
     // previous native publication before copying any portable progress.

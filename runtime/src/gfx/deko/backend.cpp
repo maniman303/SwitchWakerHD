@@ -54,6 +54,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "platform/settings_switch.h"
 #include "runtime.h"
 #include "lockstep.h"  // (this fork, #67)
+#include "../../interp.h"  // frame rate mode for the 30 fps present pacing
 
 // the renderer's own shaders, compiled by uam at build time (CMakeLists.txt, gfx/deko/shaders)
 #include "depth_fsh_dksh.h"
@@ -1075,6 +1076,41 @@ std::string core_report() {
 }
 
 uint64_t g_hitches = 0;      // frames over 55 ms (check_hitch)
+// 30 fps present pacing: the hardware refresh is 60.000 Hz (gx2_core.cpp kVsyncPeriod on the Switch), so one
+// 30 fps frame is two refreshes. Holding the present to the fixed grid keeps the render-thread present times
+// (SaltyNX's ticks and bench rec) exactly 33.333 ms apart when the frame work is ready before its slot.
+constexpr int64_t kPresentPaceNs = 2 * 16666667ll;
+int64_t g_presentDueNs = 0;
+int64_t g_paceSpinNs = 1000000;
+uint64_t g_paceWaitNs = 0;
+
+void pace_present() {
+    const bool on = frame_pacing::swap_interval() == 2 && interp::mode() == 0 && !mods::fast_forward_active();
+    if (!on) {
+        g_presentDueNs = 0;
+        return;
+    }
+    const int64_t now = int64_t(now_ns());
+    if (g_presentDueNs == 0 || now - g_presentDueNs > kPresentPaceNs) {
+        g_presentDueNs = (now / kPresentPaceNs + 1) * kPresentPaceNs;
+    }
+    const uint64_t before = now_ns();
+    if (now < g_presentDueNs) {
+        const int64_t sleepTarget = g_presentDueNs - g_paceSpinNs;
+        if (now < sleepTarget - 100000) {
+            std::this_thread::sleep_for(std::chrono::nanoseconds(sleepTarget - now));
+            const int64_t woke = int64_t(now_ns());
+            const int64_t over = woke - sleepTarget;
+            // the spin covers the measured wake lateness (not an ever-growing window); 0.25..1.5 ms
+            g_paceSpinNs = std::clamp<int64_t>(over + 200000, 250000, 1500000);
+        }
+        while (int64_t(now_ns()) < g_presentDueNs) std::this_thread::yield();
+        g_presentDueNs += kPresentPaceNs;
+    } else {
+        g_presentDueNs = now + kPresentPaceNs;
+    }
+    g_paceWaitNs += now_ns() - before;
+}
 Renderer::Perf g_hitchBase;  // R.perf after the previous present
 
 void frame_stats() {
@@ -1595,6 +1631,7 @@ void present() {
     boot_splash_present(R.cmd, color, g_winW, g_winH);
     gpuPasses.frame_end();
     frame_end();
+    pace_present();
     const uint64_t t3 = now_ns();
     check_queue("the submit", frame);
     stream_copies_finish();  // (issue #145) the copy thread's bytes before the GPU can read them
@@ -1608,7 +1645,7 @@ void present() {
     saltynx::frame(uint32_t(1280.0f * res_scale() + 0.5f), uint32_t(720.0f * res_scale() + 0.5f), g_winW, g_winH);
     const uint64_t t4 = now_ns();
     // (frame_profile.h) the present path: the swapchain image's acquire, the present pass, submit and present
-    fprof::add(fprof::kPresent, t4 - t1);
+    fprof::add(fprof::kPresent, t4 - t1 - g_paceWaitNs);
     if (capture) LOG("[dk] capture frame %llu: recorded in %.2f ms, submitted and presented in %.2f ms", (unsigned long long)frame,
                      double(t3 - t2) / 1e6, double(t4 - t3) / 1e6);
     // the frame's pictures to PNG files (both sticks, WWHD_DUMP_*): waits for the GPU, copies its images back
@@ -1618,7 +1655,7 @@ void present() {
     g_times.submitNs += t4 - t3;
     frame_stats();
     dynamicRes.frame(now_ns(), gpuBehind, gpuPasses.lastIdleMs, gpuPasses.lastBusyMs, gpuPasses.collected);
-    bench::present(now_ns(), gpuBehind, gpuPasses.lastBusyMs, gpuPasses.collected, res_scale(), R.drawCount);  // (this fork)
+    bench::present(t4, gpuBehind, gpuPasses.lastBusyMs, gpuPasses.collected, res_scale(), R.drawCount);  // (this fork)
     latch_res_scale();  // a new internal resolution from the next frame on
 }
 
@@ -1674,11 +1711,14 @@ void check_hitch(uint64_t now) {
 
 void swap() {
     const uint64_t start = now_ns();
+    g_paceWaitNs = 0;
     check_hitch(start);
     if (R.frame == 120) thread_sampler::start_flagged();  // (this fork) logs/hitch_profile.flag: the hitch mode
     present();
-    R.perf.presentNs += now_ns() - start;
-    g_times.presentNs += now_ns() - start;
+    const uint64_t end = now_ns();
+    const uint64_t wait = g_paceWaitNs;
+    R.perf.presentNs += end - start - wait;
+    g_times.presentNs += end - start - wait;
     g_hitchBase = R.perf;
     R.completed = std::atomic_ref<uint64_t>(R.frame).fetch_add(1) + 1;
     if (g_captureRequested.exchange(false)) {

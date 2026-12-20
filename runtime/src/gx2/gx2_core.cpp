@@ -120,17 +120,53 @@ static uint32* g_shadow = nullptr;  // register copy of the active GX2ContextSta
 // (2026-12-08) the shadow's copy is deferred to the context switch: every register write also wrote it (a second
 // copy of the same words, ~1 ms a frame), but it is read only at GX2SetContextState / GX2SetupContextState. The
 // range written since the last flush is copied then, from g_regs (the active context's complete truth).
+// (2026-12-20) once the shadow and g_regs agree everywhere else, copy only the 256-word blocks written since
+// the last flush (the written range spanned ~200 KiB of mostly untouched registers every frame), while a freshly
+// set-up all-zero context still copies its exact written range.
+constexpr uint32 kShadowBlockWords = 256;
+constexpr uint32 kShadowBlocks = (kNumRegs + kShadowBlockWords - 1) / kShadowBlockWords;
+static uint64_t g_shadowDirty[kShadowBlocks / 64] = {};
+static bool g_shadowExact = true;  // outside the dirty marks, g_shadow == g_regs
 static uint32 g_shadowLo = ~0u, g_shadowHi = 0;
-static inline void shadow_mark(uint32 first, uint32 n) {
-    if (!g_shadow) return;
-    g_shadowLo = std::min(g_shadowLo, first);
-    g_shadowHi = std::max(g_shadowHi, first + n);
-}
-static void shadow_flush() {
-    if (!g_shadow || g_shadowLo >= g_shadowHi) return;
-    memcpy(g_shadow + g_shadowLo, g_regs + g_shadowLo, size_t(g_shadowHi - g_shadowLo) * sizeof(uint32));
+static inline void shadow_clear_dirty() {
+    for (uint64_t& w : g_shadowDirty) w = 0;
     g_shadowLo = ~0u;
     g_shadowHi = 0;
+}
+static inline void shadow_mark(uint32 first, uint32 n) {
+    if (!g_shadow || !n || first >= kNumRegs) return;
+    n = std::min(n, kNumRegs - first);
+    g_shadowLo = std::min(g_shadowLo, first);
+    g_shadowHi = std::max(g_shadowHi, first + n);
+    const uint32 b0 = first / kShadowBlockWords, b1 = (first + n - 1) / kShadowBlockWords;
+    for (uint32 b = b0; b <= b1; b++) g_shadowDirty[b >> 6] |= 1ull << (b & 63);
+}
+static void shadow_flush() {
+    if (!g_shadow) { shadow_clear_dirty(); return; }
+    if (g_shadowLo >= g_shadowHi) return;
+    if (g_shadowExact) {
+        // draw writes the primitive type straight into the live file; the old range copy only carried it
+        // inside the written range, so preserve that exact behaviour while copying whole blocks
+        constexpr uint32 kPrim = uint32(REGADDR::VGT_PRIMITIVE_TYPE);
+        const uint32 oldPrim = g_shadow[kPrim];
+        for (uint32 w = 0; w < kShadowBlocks / 64; w++) {
+            uint64_t m = g_shadowDirty[w];
+            g_shadowDirty[w] = 0;
+            while (m) {
+                const uint32 b = w * 64 + uint32(__builtin_ctzll(m));
+                m &= m - 1;
+                const uint32 first = b * kShadowBlockWords;
+                const uint32 count = std::min<uint32>(kShadowBlockWords, kNumRegs - first);
+                memcpy(g_shadow + first, g_regs + first, size_t(count) * sizeof(uint32));
+            }
+        }
+        g_shadow[kPrim] = g_shadowLo <= kPrim && kPrim < g_shadowHi ? g_regs[kPrim] : oldPrim;
+        g_shadowLo = ~0u;
+        g_shadowHi = 0;
+        return;
+    }
+    memcpy(g_shadow + g_shadowLo, g_regs + g_shadowLo, size_t(g_shadowHi - g_shadowLo) * sizeof(uint32));
+    shadow_clear_dirty();
 }
 static std::unordered_map<uint32, std::vector<uint32>> g_contexts;
 static std::recursive_mutex g_exec_mutex;
@@ -1439,7 +1475,15 @@ static void publish_staged(Staging& s) {
 }
 
 bool reg_cache_allowed() {
-    return recording_display_list() || (staging_on() && threads::current_core() == 1);
+    // the thread's staging slot remembers core eligibility (staging is core 1 only): avoids the
+    // recording-list lookup and current_core TLS access on every register setter
+    if (staging_on()) {
+        if (Staging* s = get_staging()) {
+            if (s->eligible < 0) s->eligible = threads::current_core() == 1;
+            if (s->eligible) return true;
+        }
+    }
+    return recording_display_list();
 }
 
 void publish_staged() {
@@ -1914,11 +1958,13 @@ static void set_context(uint32 ctx) {
     shadow_flush();  // the outgoing context's shadow gets what was written to the registers
     if (!ctx) {
         g_shadow = nullptr;
+        g_shadowExact = true;
         return;
     }
     auto it = g_contexts.find(ctx);
     if (it == g_contexts.end()) {
         g_shadow = nullptr;
+        g_shadowExact = true;
         return;
     }
     g_shadow = it->second.data();
@@ -1934,6 +1980,8 @@ static void set_context(uint32 ctx) {
     if (g_register_blocks.restore(g_regs, g_shadow, [](uint32 reg, uint32 old, uint32 value) {
         return !(g_reg_class[reg] & kRcShaderIrrelevant) && g_key_bits.changed(reg, old, value);
     })) { ++g_shader_state_gen; ++g_shader_regs_gen; }
+    shadow_clear_dirty();
+    g_shadowExact = true;  // restore made g_regs equal this context's shadow
     note_full_state_change();
     bump_all_categories();  // (this fork) gx2.h RegCategory
     ++g_alu_bank_seq[0];
@@ -2374,6 +2422,8 @@ static void execute_op(Op op, const uint32* p, uint32 n) {
         shadow_flush();
         g_contexts[p[0]].assign(kNumRegs, 0);
         g_shadow = g_contexts[p[0]].data();
+        shadow_clear_dirty();
+        g_shadowExact = false;  // the new shadow is all zero while g_regs keeps the live state
         break;
     case OP_FENCE: {
         std::lock_guard<std::mutex> lk(g_q_mutex);
@@ -3440,6 +3490,7 @@ void gx2_ss_drain() {
 
 void gx2_ss_save(ss::Writer& w) {
     std::lock_guard<std::recursive_mutex> lk(g_exec_mutex);
+    shadow_flush();  // the saved active context must hold the live register file
     w.u32(kNumRegs);
     w.bytes(g_regs, sizeof g_regs);
     uint32 active = 0;
@@ -3493,6 +3544,8 @@ void gx2_ss_load(ss::Reader& r) {
     uint32 active = r.u32();
     auto it = g_contexts.find(active);
     g_shadow = active && it != g_contexts.end() ? it->second.data() : nullptr;
+    shadow_clear_dirty();
+    g_shadowExact = true;  // the saved active shadow matched its register file
     bump_all_categories();
     g_shader_state_gen++;
     note_full_state_change();

@@ -2068,11 +2068,14 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
         mark(offset, bytes);
     };
     auto put16 = [&](uint32_t offset, const void* src) {  // (the common case, compared as two words)
-        uint64_t v[2], old[2];
-        memcpy(v, src, 16);
-        memcpy(old, data + offset, 16);
-        if (v[0] == old[0] && v[1] == old[1]) return;
-        memcpy(data + offset, v, 16);
+        uint64_t v0, v1, o0, o1;
+        memcpy(&v0, src, 8);
+        memcpy(&v1, static_cast<const uint8_t*>(src) + 8, 8);
+        memcpy(&o0, data + offset, 8);
+        memcpy(&o1, data + offset + 8, 8);
+        if (v0 == o0 && v1 == o1) return;
+        memcpy(data + offset, &v0, 8);
+        memcpy(data + offset + 8, &v1, 8);
         mark(offset, 16);
     };
     const uint64_t submission = gx2::submitted_uniforms_id();
@@ -2126,6 +2129,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
     if (skipScan) {
         g_ufStats.incrementalHits++;
     } else {
+    uint32_t opsThisPack = 0;
     const bool regsSkip = sameState || (bankSame && aoSame);
     static const uint8_t zeros[16] = {};
     {
@@ -2196,56 +2200,44 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
                 if (!blockAddr[slot]) return zeros;
                 return static_cast<const uint8_t*>(ppc_ptr(blockAddr[slot] + op.src));
             };
-            auto copy_op = [&](const UniformCache::Op& op) {
-                g_ufStats.ops++;
-                const uint8_t* src = source(op);
-                if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
+            auto ao_copy = [&](uint32_t dst, const uint8_t* src) {
+                if (aoNoise && int32_t(dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
                     uint8_t v[16];
                     memcpy(v, src, 16);
                     float w;
                     memcpy(&w, v + 12, 4);
                     w *= 1.5f;
                     memcpy(v + 12, &w, 4);
-                    put16(op.dst, v);
+                    put16(dst, v);
                 } else
-                    put16(op.dst, src);
+                    put16(dst, src);
             };
             if (c.grouped) {
-                // the register ops (as a last "slot", skipped when only block addresses moved), then each redone
-                // slot's, contiguous and in source order: no per-op filter, and a slot's entries share their lines
-                for (uint32_t slot = 0; slot <= c.blockCount; slot++) {
-                    const bool isRegs = slot == c.blockCount;
-                    if (isRegs ? regsSkip : !(redoSlots & (1u << slot))) continue;
-                    for (const UniformCache::Op& op : isRegs ? c.ops : c.slotOps[slot]) {
-                        g_ufStats.ops++;
-                        const uint8_t* src = source(op);
-                        if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
-                            uint8_t v[16];
-                            memcpy(v, src, 16);
-                            float w;
-                            memcpy(&w, v + 12, 4);
-                            w *= 1.5f;
-                            memcpy(v + 12, &w, 4);
-                            put16(op.dst, v);
-                        } else
-                            put16(op.dst, src);
+                // the register ops, then each redone slot's contiguous in source order: no per-op filter
+                if (!regsSkip) {
+                    for (const UniformCache::Op& op : c.ops) {
+                        opsThisPack++;
+                        ao_copy(op.dst, reinterpret_cast<const uint8_t*>(regs + op.src));
+                    }
+                }
+                for (uint32_t slot = 0; slot < c.blockCount; slot++) {
+                    if (!(redoSlots & (1u << slot))) continue;
+                    const uint8_t* const base = blockSrc[slot];
+                    const uint32_t bsize = blockSize[slot], baddr = blockAddr[slot];
+                    for (const UniformCache::Op& op : c.slotOps[slot]) {
+                        opsThisPack++;
+                        const uint8_t* src;
+                        if (base && op.src + 16 <= bsize) src = base + op.src;
+                        else if (!baddr) src = zeros;
+                        else src = static_cast<const uint8_t*>(ppc_ptr(baddr + op.src));
+                        ao_copy(op.dst, src);
                     }
                 }
             } else {
                 for (const UniformCache::Op& op : c.ops) {
                     if (op.block != ~0u ? !(redoSlots & (1u << op.blockSlot)) : regsSkip) continue;  // (source unchanged)
-                    g_ufStats.ops++;
-                    const uint8_t* src = source(op);
-                    if (aoNoise && int32_t(op.dst) == c.aoDst) {  // AO mode 2: .w x1.5 (pack_uniforms)
-                        uint8_t v[16];
-                        memcpy(v, src, 16);
-                        float w;
-                        memcpy(&w, v + 12, 4);
-                        w *= 1.5f;
-                        memcpy(v + 12, &w, 4);
-                        put16(op.dst, v);
-                    } else
-                        put16(op.dst, src);
+                    opsThisPack++;
+                    ao_copy(op.dst, source(op));
                 }
             }
             c.submission = submission;
@@ -2258,6 +2250,7 @@ StreamSlice pack_uniforms_cached(int mode, bool vertex, Shader& sh, const uint32
             }
         }
     }
+    g_ufStats.ops += opsThisPack;
     // (sameState: the registers did not change since the last pack, so these entries hold what that pack put there;
     // loose: only a loose value moved, e.g. the alpha-test reference - the register range is already right)
     // (R2: regsSkip also skips the register range on a full scan when the stage bank did not change.)

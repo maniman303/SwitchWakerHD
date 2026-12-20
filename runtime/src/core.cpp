@@ -409,6 +409,10 @@ PpcFunc lookup(uint32_t addr) {
     auto it = g_other.find(addr);
     return it == g_other.end() ? nullptr : it->second;
 }
+inline PpcFunc lookup_text(uint32_t addr) {
+    if (addr - kTextBase < kTextSize) return g_text_table[(addr - kTextBase) >> 2];
+    return lookup(addr);
+}
 
 std::vector<std::pair<uint32_t, std::string>> host_functions() {
     std::shared_lock lk(g_other_mutex);
@@ -438,7 +442,7 @@ extern "C" void ppc_keep_failed(Cpu* c, int reg, uint32_t fn) {
 
 extern "C" void ppc_dispatch(Cpu* c) {
     if (mainprof::on(c)) mainprof::bump(mainprof::g_dispatches);
-    PpcFunc f = dispatch::lookup(c->pc);
+    PpcFunc f = dispatch::lookup_text(c->pc);
     if (!f) {
         // a call through a vtable or function pointer: r3 is usually the object; its first words and, when one
         // of them points into guest memory, the words there (the vtable) say which object and slot was null
@@ -481,7 +485,7 @@ static void ppc_return_now(Cpu*) {}
 // PPC_IJUMP's slow path: look the target up and remember it in the jump site's entry
 extern "C" PpcFunc ppc_ijump_resolve(Cpu* c, uint64_t* slot) {
     const uint32_t pc = c->pc;
-    PpcFunc f = dispatch::lookup(pc);
+    PpcFunc f = dispatch::lookup_text(pc);
     if (!f) fatal("indirect branch to unknown address %08X (lr=%08X ctr=%08X)", pc, c->lr, c->ctr);
     if (host_target(pc)) {  // a tail jump: the call, then straight back to the jump site's caller
         ppc_host_call(c, f);
@@ -498,7 +502,7 @@ extern "C" PpcFunc ppc_ijump_resolve(Cpu* c, uint64_t* slot) {
 // PPC_ICALL's slow path: look the target up, remember it in the call site's entry, call it
 extern "C" void ppc_icall_miss(Cpu* c, uint64_t* slot) {
     const uint32_t pc = c->pc;
-    PpcFunc f = dispatch::lookup(pc);
+    PpcFunc f = dispatch::lookup_text(pc);
     if (!f) fatal("indirect branch to unknown address %08X (lr=%08X ctr=%08X)", pc, c->lr, c->ctr);
     if (host_target(pc)) {
         ppc_host_call(c, f);

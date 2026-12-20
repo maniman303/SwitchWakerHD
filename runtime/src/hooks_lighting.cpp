@@ -13,18 +13,20 @@ extern "C" void f_02555E5C_orig(Cpu* c);
 
 namespace {
 constexpr uint32_t kEnv = 0;            // environment passed as `this`
-constexpr uint32_t kTevInit = 0x0255FFF4;   // dKy_tevstr_init
-constexpr uint32_t kSettingTev = 0x025626A4; // dScnKy_env_light_c::settingTevStruct
-constexpr uint32_t kEnvLight = 0x02555D0C;  // dKy_getEnvlight
-constexpr uint32_t kPlay = 0x025200D4;      // dComIfGp_get
-constexpr uint32_t kToonCheck = 0x02555D64; // toon_proc_check (always FALSE, has a room getter side effect)
-constexpr uint32_t kPsmtxMultVec = 0x028E8F64;
-constexpr uint32_t kStayRoomNo = 0x1047E6C8;
-constexpr uint32_t kOne = 0x1004F0A4;
-constexpr uint32_t kColorScale = 0x1004F104;
-constexpr uint32_t kJ3d = 0x104B45C0;
-constexpr uint32_t kEnvLightInit = 0x104773B4;
-constexpr uint32_t kEnvLightData = 0x10475A68;
+// Translated once: GC/GD scan the build's address map, and these functions run per model/material.
+const uint32_t kTevInit = GC(0x0255FFF4);   // dKy_tevstr_init
+const uint32_t kSettingTev = GC(0x025626A4); // dScnKy_env_light_c::settingTevStruct
+const uint32_t kEnvLight = GC(0x02555D0C);  // dKy_getEnvlight
+const uint32_t kPlay = GC(0x025200D4);      // dComIfGp_get
+const uint32_t kToonCheck = GC(0x02555D64); // toon_proc_check (always FALSE, has a room getter side effect)
+const uint32_t kPsmtxMultVec = GC(0x028E8F64);
+const uint32_t kStayRoomNo = GD(0x1047E6C8);
+const uint32_t kOne = GD(0x1004F0A4);
+const uint32_t kColorScale = GD(0x1004F104);
+const uint32_t kJ3d = GD(0x104B45C0);
+const uint32_t kEnvLightInit = GD(0x104773B4);
+const uint32_t kEnvLightData = GD(0x10475A68);
+const uint32_t kViewOffset = GI(0x5FA4);
 
 inline uint32_t vcall(Cpu* c, uint32_t obj, uint32_t vt_off, uint32_t slot, uint32_t a0, uint32_t a1 = 0,
                       uint32_t a2 = 0) {
@@ -69,23 +71,23 @@ void set_light_tev_color_type(Cpu* c) {
     const uint32_t t = c->r[3], model = c->r[4], tev = c->r[5];
     if (ld8(tev + 0xBC) != 124) {
         if (ld8(tev + 0xBC) != 123)
-            guest_call(c, GC(kTevInit), {tev, (uint32_t)(int32_t)(int8_t)ld8(GD(kStayRoomNo)), 0xFF});
-        guest_call(c, GC(kSettingTev), {t, 99, 0, tev});
+            guest_call(c, kTevInit, {tev, (uint32_t)(int32_t)(int8_t)ld8(kStayRoomNo), 0xFF});
+        guest_call(c, kSettingTev, {t, 99, 0, tev});
     }
     const uint32_t md = ld32(model + 0xAC);
     const uint32_t materialCount = ld32(md + 0x0C);
     const uint32_t materialBase = ld32(md + 0x10);
     const uint32_t n = ld16(ld32(md) + 0x24);
     if (!n) return;
-    const uint32_t env = guest_call(c, GC(kEnvLight), {});
-    const uint32_t play = guest_call(c, GC(kPlay), {});
+    const uint32_t env = guest_call(c, kEnvLight, {});
+    const uint32_t play = guest_call(c, kPlay, {});
     // The room getter is loop-invariant and the value is always FALSE; keep its one side effect.
-    if (guest_call(c, GC(kToonCheck), {}) != 0) {
+    if (guest_call(c, kToonCheck, {}) != 0) {
         c->r[3] = t; c->r[4] = model; c->r[5] = tev;
         f_02562F5C_orig(c);
         return;
     }
-    const double one = ldf32(GD(kOne)), k255 = ldf32(GD(kColorScale));
+    const double one = ldf32(kOne), k255 = ldf32(kColorScale);
     const double fade = ldf32(env + 0x1030);
     const uint32_t ambientBits = ld32(env + 0x10D0);
     uint8_t bg[3];
@@ -93,7 +95,7 @@ void set_light_tev_color_type(Cpu* c) {
     const bool lightMode = ld8(tev + 0xBB) != 0;
     const uint32_t szb = ld32(tev + 0xA8), ezb = ld32(tev + 0xAC);
     const uint32_t fogStart = u32_as_f32(szb) > u32_as_f32(ezb) ? ezb : szb;
-    const uint32_t view = play ? ld32(play + GI(0x5FA4)) : 0;
+    const uint32_t view = play ? ld32(play + kViewOffset) : 0;
     const uint32_t fogNear = view ? ld32(view + 0xCC) : 0;
     const uint32_t fogFar = view ? ld32(view + 0xD0) : 0;
     const uint8_t fogR = (uint8_t)ld16(tev + 0xA0), fogG = (uint8_t)ld16(tev + 0xA2);
@@ -102,7 +104,7 @@ void set_light_tev_color_type(Cpu* c) {
     const uint32_t c0Intensity = ld32(tev + 0x28);
     const uint32_t lightPos = ld32(tev + 0x18);
     double lp[3];
-    transform_point(GD(kJ3d) + 0x38, tev + 0x84, lp);
+    transform_point(kJ3d + 0x38, tev + 0x84, lp);
     const float lpx = (float)lp[0], lpy = (float)lp[1], lpz = (float)lp[2];
     int32_t idx = (int32_t)n - 1;
     for (uint32_t cnt = n; cnt != 0; cnt--, idx--) {
@@ -191,7 +193,7 @@ int16_t s16_data_ratio(int32_t a, int32_t b, double roundedRatio) {
 }
 
 extern "C" void hook_02555E5C(Cpu* c) {
-    if (ld32(GD(kEnvLightInit)) == 0) {
+    if (ld32(kEnvLightInit) == 0) {
         f_02555E5C_orig(c);
         return;
     }
@@ -200,7 +202,7 @@ extern "C" void hook_02555E5C(Cpu* c) {
     const int16_t c1 = s16_data_ratio((int32_t)c->r[5], (int32_t)c->r[6], r1);
     const int16_t cc = s16_data_ratio(c0, c1, r2);
     const int16_t v = (int16_t)(uint16_t)((uint32_t)(int32_t)cc + c->r[7]);
-    const double ratio = to_single(ldf32(GD(kEnvLightData) + 0xFE4) * round25(c->f[3].ps0));
+    const double ratio = to_single(ldf32(kEnvLightData + 0xFE4) * round25(c->f[3].ps0));
     const double value = to_single(to_single((double)v) * ratio);
     const int32_t r = (int16_t)(uint16_t)(uint32_t)ppc_fctiwz(value);
     const int32_t out = r < 0 ? 0 : (r > 255 ? 255 : r);

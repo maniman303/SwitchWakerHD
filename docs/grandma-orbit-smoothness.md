@@ -1,6 +1,14 @@
-# Grandma-house camera orbit: smoothness findings and fix
+﻿# Grandma-house camera orbit: smoothness findings and fix
 
-Date: 2026-12-19. Spot: Outside grandma house (save), non-PGO EU build, stock clocks
+Date: 2026-12-19 (updated 2026-12-20).
+
+> **Update 2026-12-20:** the orbit bench, present pacing, runtime optimisations and
+> current verified limits are in [grandma-orbit-hitches.md](grandma-orbit-hitches.md).
+> The 2026-12-19 notes below are the baseline history; the latest build still has
+> dense-heading frames above 33.33 ms, and the 2026-12-20 `emitregs` experiment crashed
+> the console and is reverted (see the hitch doc for current console/build state).
+
+Spot: Outside grandma house (save), non-PGO EU build, stock clocks
 (CPU 1020 MHz / GPU 384 MHz / memory 1331 MHz), Default shadows / filtering 0,
 no settings or quality changes.
 
@@ -93,7 +101,11 @@ camera movement:
 2. start profiling for 30 s with a single end flush;
 3. hold right stick `(0.5, 0)` for 30 s while sampling the `[dk]` reports;
 4. release, wait for the final flush, download the samples to
-   `build/bench3_orbit.samples`.
+   `build/bench3_orbit.samples`. By default it now loads the proper outside-grandma-house spot from
+   `tools/switch/perf_states/grandma.wwstate` (portable state); `--recipe` keeps the old file-select
+   recipe behaviour. Later updates (2026-12-20): default orbit is 20 s at full right-stick tilt `1.0`,
+   probes no log during movement, and flushes after release (see
+   [grandma-orbit-hitches.md](grandma-orbit-hitches.md)).
 
 Options: `--seconds`, `--flush-seconds`, `--no-reload`, `--settle`, `--stick-x`,
 `--stick-y`, `--samples`.
