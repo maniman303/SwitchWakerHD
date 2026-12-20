@@ -103,6 +103,8 @@ struct Backend {
     // original draw. Source target recognition and texture lifetime are backend-owned.
     // Markers execute in command order, including cached display-list replay.
     void (*gamepad_backdrop_scope)(const uint32_t* regs, bool begin) = nullptr;
+    // optional, render thread: (this fork R4) a native JPA particle batch command (OP_JPA_BATCH): header + records
+    void (*jpa_batch)(const uint32_t* payload, uint32_t n) = nullptr;
 };
 enum Feature : int { kFeatureAO, kFeatureAOHires, kFeatureAniso, kFeatureFXAA, kFeatureScaleFilter, kFeatureCapture,
                      kFeatureShaderHeadStart, kFeatureShadowBlur };
@@ -142,6 +144,11 @@ bool can_restart();
 inline void draw(const uint32_t* regs, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                  uint32_t baseVertex, uint32_t instances) {
     g_backend->draw(regs, prim, count, indexType, indexAddr, baseVertex, instances);
+}
+// (R4) native JPA particle batch (drawn by the deko3d backend; a no-op when the backend has none, which is
+// unreachable because the command is only recorded when the deko3d batch path is on)
+inline void jpa_batch(const uint32_t* payload, uint32_t n) {
+    if (g_backend->jpa_batch) g_backend->jpa_batch(payload, n);
 }
 inline void clear_color(const uint32_t* regs, uint32_t cb, const float rgba[4]) { g_backend->clear_color(regs, cb, rgba); }
 inline void clear_depth_stencil(const uint32_t* regs, uint32_t db, float d, uint32_t s, uint32_t f) {

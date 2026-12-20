@@ -25,4 +25,22 @@ void fast_set_geometry_uniform_block(uint32_t location, uint32_t size, uint32_t 
 // forget the recorded register groups: after any other state change (context load, called list, ...)
 void invalidate_reg_cache();
 
+// (R4) native JPA particle batch (native particle draw stream): hook_02825284 opens a particle, the apply hook
+// records its uniform-block binds into it, then commit adds the particle to the current run (flushed when draw args
+// change, before any other command, at display-list end / staging publish / thread exit).
+bool jpa_batch_supported();
+bool jpa_batch_active();
+void jpa_batch_begin();
+void jpa_batch_add_uniform_block(int stage, uint32_t location, uint32_t size, uint32_t data);
+void jpa_batch_set_attrib(uint32_t index, uint32_t data, uint32_t size, uint32_t stride);
+void jpa_batch_clear_attrib();
+void jpa_batch_set_fetch(uint32_t w0, uint32_t w1);
+void jpa_batch_clear_fetch();
+// the fetch shader's two program registers: cached like a normal fast_set_fetch_shader; returns true when they
+// changed against the setter cache (update it and record the words), false when already the cached value.
+bool fast_set_fetch_shader_batch(uint32_t fs, uint32_t& w0, uint32_t& w1);
+void jpa_batch_commit(uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr, uint32_t baseVertex,
+                      uint32_t instances);
+void jpa_batch_end();
+
 }  // namespace gx2

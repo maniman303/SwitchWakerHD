@@ -1261,8 +1261,13 @@ void log_resource_stats(uint64_t executed, uint64_t frames) {
         perFrame(u.pushes), perFrame(u.granules), perFrame(u.pushBytes) / 1024.0,
         u.blocks ? double(u.ops) / double(u.blocks) : 0.0, us(p.stateBindNs), us(p.stateFixedNs),
         100.0 * perDraw(p.fixedSkips), us(p.stateVertexNs));
-    LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame, incremental %.1f skips/frame",
-        perFrame(u.inputMemoHits), perFrame(u.incrementalHits));
+    {
+        uint64_t jb, jr;
+        gx2::jpa_batch_stats_take(jb, jr);
+        LOG("[dk] resource caches: ufBlock inputs %.1f hits/frame, incremental %.1f skips/frame; JPA batches %.1f/frame, "
+            "records %.1f/frame",
+            perFrame(u.inputMemoHits), perFrame(u.incrementalHits), perFrame(jb), perFrame(jr));
+    }
     LOG("[dk] round 40 per frame: depth-only draws without their pixel shader %.0f (%s), with it %.0f (alpha test "
         "%.0f, other discard %.0f, depth output or memory writes %.0f); texture lookups at shared addresses %.1f (%s), "
         "cached hits %.0f; vertex layouts built %.1f (%s); submit every %u draws; render targets from the last "
@@ -3396,6 +3401,22 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     }
 }
 }  // namespace
+// (R4) One OP_JPA_BATCH command: a run of JPA particle draws that share prim/count/index args and all bound
+// pipeline/target/texture state, each record carrying only its changed uniform blocks and vertex buffer. Apply
+// the record's register writes with the same bookkeeping the generic commands had, then issue the draw through
+// the normal draw path (the first resolves the pipeline; the following ones continue through alu_continue).
+void jpa_batch(const uint32_t* p, uint32_t n) {
+    constexpr uint32_t kRecordWords = 16;
+    if (n < 7) return;
+    const uint32_t records = p[0];
+    if (!records || n != 7 + records * kRecordWords) return;
+    const uint32_t prim = p[1], count = p[2], indexType = p[3], indexAddr = p[4], baseVertex = p[5], instances = p[6];
+    const uint32_t* r = p + 7;
+    for (uint32_t i = 0; i < records; i++, r += kRecordWords) {
+        gx2::apply_jpa_particle_record(r);
+        draw(gx2::regs(), prim, count, indexType, indexAddr, baseVertex, instances);
+    }
+}
 
 // ---- the trace of a frame's passes (WWHD_DK_TRACE_FRAMES / capture, backend.cpp), as gfx/gl's
 namespace {

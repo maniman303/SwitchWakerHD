@@ -30,9 +30,11 @@
 namespace gfxdk {
 struct Surface;
 
-// GX2 draw (render::Backend::draw; the table calls begin_commands first, as for every recording entry)
+// GPU pass (render::Backend::draw; the table calls begin_commands first, as for every recording entry)
 void draw(const uint32_t* regs, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
           uint32_t baseVertex, uint32_t instances);
+// (R4) render thread: one OP_JPA_BATCH command (gx2_core.cpp jpa_batch: header + records of the particle draws)
+void jpa_batch(const uint32_t* payload, uint32_t n);
 // draw() skips state it set before; any other code that binds render targets, shaders, viewports, scissors,
 // vertex state or 3D state (clears, the present pass, the overlay) calls this so the next draw sets
 // everything again (R.stateEpoch++, as gfx/gl forget_gl_state)

@@ -67,6 +67,9 @@ enum Op : uint32_t {
     // (this fork, issue #58) a layout's root pane is drawn (aspect.cpp Pane::Draw) while edge smoothing is on: the
     // game begins its HUD / 2D layer in the target bound now (backend hud_mark); no payload. OP_LAYOUT_ROOT counts too
     OP_HUD_MARK,
+    // (R4) a run of JPA particle draws: header (record count, prim, count, indexType, indexAddr, baseVertex, instances)
+    // + fixed 16-word records (uniform-block binds / attrib buffer / fetch shader); gx2_core.cpp jpa_batch, draw.cpp jpa_batch
+    OP_JPA_BATCH,
     OP_COUNT,
     // native draw packets (native_draw.h): emitted and executed only by WWHD_NATIVE_DRAW=ON builds (decomp build, fast
     // mode); declared in every build, after OP_COUNT, so that no other value or OP_COUNT changes. Recorded like any command:
@@ -126,6 +129,10 @@ extern uint64_t g_alu_bank_seq[2];
 
 // the live register file used for execution
 uint32_t* regs();
+// (R4) render thread: apply one OP_JPA_BATCH particle record's register writes (uniform blocks, attrib buffer)
+void apply_jpa_particle_record(const uint32_t* record);
+// (R4) [dk] resource caches log: batches/records since the last report
+void jpa_batch_stats_take(uint64_t& batches, uint64_t& records);
 // (decomp fast mode, cheapib b1: a replayed call's net ALU-constant writes, applied as its execution would)
 void apply_alu_regs(uint32_t first, const uint32_t* values, uint32_t count);
 

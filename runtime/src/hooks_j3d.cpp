@@ -71,6 +71,14 @@ inline void bind_previous_uniform_block(uint32_t uniforms, uint32_t locations, u
     if (vertex == -1 && pixel == -1 && geometry == -1) return;
     const uint32_t data = ld32(buffer + 4u);
     const uint32_t size = ld32(buffer + 0x0Cu);
+    if (gx2::jpa_batch_active()) {  // (R4) the particle draw records the stage bind into its batch record
+        switchcache::flush_deferred();
+        gx2::note_uniform_block(data, size);  // one range note: pixel and vertex bind the same block
+        if (pixel != -1) gx2::jpa_batch_add_uniform_block(0, uint32_t(int32_t(pixel)), size, data);
+        if (vertex != -1) gx2::jpa_batch_add_uniform_block(1, uint32_t(int32_t(vertex)), size, data);
+        if (geometry != -1) gx2::jpa_batch_add_uniform_block(2, uint32_t(int32_t(geometry)), size, data);
+        return;
+    }
     if (pixel != -1) gx2::fast_set_pixel_uniform_block((uint32_t)(int32_t)pixel, size, data);
     if (vertex != -1) gx2::fast_set_vertex_uniform_block((uint32_t)(int32_t)vertex, size, data);
     if (geometry != -1) gx2::fast_set_geometry_uniform_block((uint32_t)(int32_t)geometry, size, data);

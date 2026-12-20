@@ -12,19 +12,21 @@
 #include "guest_addr.h"
 #include "runtime.h"
 #include "gx2/gx2_fast.h"
+#include "mods/mod_actor_shadow_proof.h"
 #include "platform/switch_cache.h"
 #include "write_watch.h"
 
 extern "C" void f_02832B34_orig(Cpu* c);
 extern "C" void f_02825158(Cpu* c);
-extern "C" void f_027FC500(Cpu* c);
-extern "C" void f_027FB678(Cpu* c);
 extern "C" void f_028255F8(Cpu* c);
 extern "C" void f_0282D248(Cpu* c);
 extern "C" void f_0282D3A0(Cpu* c);
 extern "C" void f_0282B280(Cpu* c);
 extern "C" void hook_027BFE5C(Cpu* c);
 extern "C" void hook_027FE5B8(Cpu* c);
+extern "C" void hook_027FF9C0(Cpu* c);
+extern "C" void hook_027FB678(Cpu* c);
+extern "C" void f_027FF9C0(Cpu* c);
 extern "C" void imp_gx2_GX2DrawIndexedEx(Cpu* c);
 extern "C" void imp_gx2_GX2SetPointSize(Cpu* c);
 extern "C" void f_028E8F64(Cpu* c);
@@ -465,12 +467,78 @@ extern "C" void hook_02825284(Cpu* c) {
     const uint32_t self = c->r[3], kind = c->r[4], primitive = c->r[5], count = c->r[6];
     const uint32_t state_parent = kParentDrawState, state_child = kChildDrawState;
     const uint32_t shader = ld32(self + 0xEC), context = ld32(self + 0xDC);
+    const uint32_t poolEarly = kind == 0 ? ld32(self + 0xE0) : kind == 1 ? ld32(self + 0xE4) : 0;
+    // (R4) native particle batch: a run of draws with the same pipeline but per-particle uniform block and vertex
+    // buffer is recorded as one OP_JPA_BATCH command (gx2_core.cpp) instead of per-particle GX2 commands. Checked
+    // before the prefetch prologue, which only the fallback path needs.
+    static const bool batchSupported = gx2::jpa_batch_supported();
+    if (batchSupported && (kind == 0 || (kind == 1 && primitive)) && count && poolEarly) {
+        const uint32_t applyFn = ld32(ld32(shader + 0x0C) + 0x2Cu);
+        const uint32_t pool = poolEarly;
+        // The vtable slot must resolve to hook_027FF9C0's generated wrapper (RenderUniformBindEntries::bindMaterial).
+        static uint32_t knownApply = 0;
+        if (!knownApply && applyFn && dispatch::lookup(applyFn) == &f_027FF9C0) knownApply = applyFn;
+        bool ok = applyFn && applyFn == knownApply;
+        uint32_t active = 0;
+        bool shapeEnabled = false;
+        if (ok) {
+            active = ld32(pool + 0x950) == 0 ? 1u : 0u;
+            shapeEnabled = ld32(pool + 0x960) != 0;
+            if (shapeEnabled) {
+                for (uint32_t i = 0; i < count && ok; i++) {
+                    const uint32_t vset = pool + (active + 2u * i) * 0x254u + 0x158u;
+                    const int32_t n = (int32_t)ld32(vset + 0xC0u);
+                    if (n < 0 || n > 1 || (n == 1 && !ld32(vset + 0xC4u))) ok = false;
+                }
+            }
+        }
+        if (ok) {
+            gx2::jpa_batch_begin();
+            c->r[3] = shader;
+            c->r[4] = context;
+            hook_027FF9C0(c);  // the apply hook records its uniform-block binds in the pending record
+            c->r[3] = ld32(self + 0xF0);
+            c->r[4] = context;
+            hook_027FE5B8(c);
+            const uint32_t state = kind == 0 ? kParentDrawState : kChildDrawState;
+            const uint32_t drawPrim = ld32(state + 4), indexType = ld32(state), indexAddr = ld32(state + 8);
+            const uint32_t drawCount = kind == 0 ? 4u : primitive;
+            for (uint32_t i = 0; i < count; i++) {
+                if (shapeEnabled) {
+                    const uint32_t vset = pool + (active + 2u * i) * 0x254u + 0x158u;
+                    if (i + 1 < count) {
+                        const uint32_t nv = pool + (active + 2u * (i + 1)) * 0x254u + 0x158u;
+                        __builtin_prefetch(mem::ptr(nv + 0xC0u), 0, 2);
+                        __builtin_prefetch(mem::ptr(nv + 0xCCu), 0, 2);
+                        const uint32_t nb = ld32(nv + 0xC4u);
+                        if (nb) __builtin_prefetch(mem::ptr(nb + 0x140u), 0, 2);
+                    }
+                    uint32_t fw0 = 0, fw1 = 0;
+                    gx2::jpa_batch_clear_fetch();
+                    if (gx2::fast_set_fetch_shader_batch(vset + 0xCCu, fw0, fw1))
+                        gx2::jpa_batch_set_fetch(fw0, fw1);
+                    if ((int32_t)ld32(vset + 0xC0u) == 1) {
+                        const uint32_t b = ld32(ld32(vset + 0xC4u));
+                        if (b)
+                            gx2::jpa_batch_set_attrib(0, ld32(b + 0x140u), ld32(b + 0x14Cu), ld32(b + 0x144u));
+                        else
+                            gx2::jpa_batch_clear_attrib();
+                    } else
+                        gx2::jpa_batch_clear_attrib();
+                } else
+                    gx2::jpa_batch_clear_attrib();
+                mod_actor_shadow_proof::draw_submitted(drawCount);
+                gx2::jpa_batch_commit(drawPrim, drawCount, indexType, indexAddr, 0, 1);
+            }
+            gx2::jpa_batch_end();
+            return;
+        }
+    }
     __builtin_prefetch(mem::ptr(shader), 0, 3);
     __builtin_prefetch(mem::ptr(shader + 0x0C), 0, 3);  // the vtable load below stalls without this
     // The texture bindings, location record and owned texture/sampler objects are read after
     // shader->apply; a shader->apply call takes long enough to hide their prefetch.
     const uint32_t texBindings = ld32(self + 0xF0), texLocs = ld32(self + 0xDC);
-    const uint32_t poolEarly = kind == 0 ? ld32(self + 0xE0) : kind == 1 ? ld32(self + 0xE4) : 0;
     __builtin_prefetch(mem::ptr(texBindings), 0, 2);
     __builtin_prefetch(mem::ptr(texBindings + 0x3C), 0, 3);
     __builtin_prefetch(mem::ptr(texLocs + 0x10), 0, 3);
@@ -649,13 +717,14 @@ extern "C" void hook_02825430(Cpu* c) {
             color[2] = f32_as_u32((float)s(lfs(color[2]) * factor));
         }
     }
-    thread_local uint32_t scratch = 0;
-    if (!scratch) scratch = mem::host_alloc(0x10, 16);
-    for (uint32_t i = 0; i < 4; i++) st32(scratch + 4 * i, color[i]);
-    c->r[3] = ld32(self + 0xEC);
-    c->r[4] = scratch;
+    // JPAParticleSetColor (027FC500) with index 0: the four color words into the shader state and pending bit 4
+    // (one 4-word material field; the guest call otherwise only saves/restores its frame).
+    const uint32_t shader = ld32(self + 0xEC);
+    for (uint32_t i = 0; i < 4; i++) st32(shader + 0xB4u + 4 * i, color[i]);
+    st32(shader + 0x36Cu, ld32(shader + 0x36Cu) | 0x10u);
+    c->r[3] = shader;
+    c->r[4] = 0;
     c->r[5] = 0;
-    f_027FC500(c);
 }
 
 // Native JPABaseParticle::finishGpuBuffers (02825158): same optional gpu-state reset and pool
@@ -668,7 +737,7 @@ extern "C" void hook_02825158(Cpu* c) {
     if (ld8(self + 0x122)) tone = skip_anm_tone(c, self, ld32(self + 0xD4));
     if (!tone) {
         c->r[3] = ld32(self + 0xEC);
-        f_027FB678(c);
+        hook_027FB678(c);
     }
     uint32_t pool;
     if (!child) {

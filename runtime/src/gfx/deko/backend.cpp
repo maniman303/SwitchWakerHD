@@ -2189,6 +2189,9 @@ const Backend& deko3d_backend() {
                     uint32_t baseVertex, uint32_t instances) {
             guarded("draw", [&] { gfxdk::draw(regs, prim, count, indexType, indexAddr, baseVertex, instances); });
         };
+        b.jpa_batch = [](const uint32_t* payload, uint32_t n) {
+            guarded("jpa batch", [&] { gfxdk::jpa_batch(payload, n); });
+        };
         b.clear_color = [](const uint32_t* regs, uint32_t cb, const float rgba[4]) {
             guarded("color clear", [&] { gfxdk::clear_color(regs, cb, rgba); });
         };

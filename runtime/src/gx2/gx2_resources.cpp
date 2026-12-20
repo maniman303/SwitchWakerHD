@@ -350,6 +350,19 @@ void fast_set_fetch_shader(uint32_t fs) {
     uint32 w[2] = {ld32(fs + 0x0C) >> 8, ld32(fs + 0x08) >> 3};
     set_regs_cached(mmSQ_PGM_START_FS, w, 2);
 }
+bool fast_set_fetch_shader_batch(uint32_t fs, uint32_t& w0, uint32_t& w1) {
+    w0 = ld32(fs + 0x0C) >> 8;
+    w1 = ld32(fs + 0x08) >> 3;
+    RegCacheEntry& e = g_reg_cache[((mmSQ_PGM_START_FS * 2654435761u) >> 21) & (kRegCacheSlots - 1)];
+    if (e.stamp == g_reg_cache_stamp && e.first == mmSQ_PGM_START_FS && e.n == 2 && e.w[0] == w0 && e.w[1] == w1)
+        return false;
+    e.stamp = g_reg_cache_stamp;
+    e.first = mmSQ_PGM_START_FS;
+    e.n = 2;
+    e.w[0] = w0;
+    e.w[1] = w1;
+    return true;
+}
 void fast_set_attrib_buffer(uint32_t index, uint32_t size, uint32_t stride, uint32_t data) {
     uint32 w[7] = {data, size - 1, (stride & 0xFFFF) << 11, 0, 0, 0, 0xC0000000};
     set_regs(mmSQ_VTX_ATTRIBUTE_BLOCK_START + index * 7, w, 7);

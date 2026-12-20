@@ -368,6 +368,7 @@ static inline bool keeps_sequence(Op op) {
     case OP_SET_REG_PAIRS:
     case OP_DRAW:
     case OP_DRAW_INDEXED:
+    case OP_JPA_BATCH:
         return true;
     default:
         return false;
@@ -1208,6 +1209,209 @@ bool staging_on() {
 }
 }  // namespace
 
+// (R4) native JPA particle batch: a run of particle draws recorded as one compact command (gx2_fast.h API,
+// hooks_jpa.cpp emits it, draw.cpp renders it). A thread's committed records stay in `words` until the next other
+// command (emit/emit_host), the end of the display list, a staging hand-over, or the thread leaving its core; the
+// pending particle record is filled by the apply hook (bind_previous_uniform_block) between begin and end.
+namespace {
+constexpr uint32_t kJpaRecordWords = 16;
+constexpr uint32_t kJpaMaxRecords = 8;
+#if defined(__SWITCH__) && defined(WWHD_HAS_DEKO3D) && !defined(WWHD_HAS_VULKAN) && !defined(WWHD_DECOMP_FAST) && !defined(WWHD_NATIVE_DRAW)
+#define WWHD_JPA_BATCH_ON 1
+#else
+#define WWHD_JPA_BATCH_ON 0
+#endif
+#if WWHD_JPA_BATCH_ON
+struct JpaBatchState {
+    bool active = false, pending = false, flushing = false;
+    uint32_t rec[kJpaRecordWords] = {};
+    uint32_t args[6] = {};
+    uint32_t words[7 + kJpaMaxRecords * kJpaRecordWords] = {};
+    uint32_t n = 0, records = 0;
+};
+static thread_local JpaBatchState t_jpa;
+std::atomic<uint64_t> g_jpaBatches{0}, g_jpaRecords{0};
+// non-zero while any thread has committed records waiting in its `words`; emit checks this without a TLS access
+std::atomic<uint32_t> g_jpaPending{0};
+#endif
+
+static void flush_jpa_batch_impl() {
+#if WWHD_JPA_BATCH_ON
+    JpaBatchState& b = t_jpa;
+    if (b.flushing || !b.n) return;
+    b.flushing = true;
+    emit(OP_JPA_BATCH, b.words, b.n);
+    b.flushing = false;
+    b.n = b.records = 0;
+    g_jpaPending.fetch_sub(1, std::memory_order_relaxed);
+#endif
+}
+}  // namespace
+bool jpa_batch_supported() {
+#if WWHD_JPA_BATCH_ON
+    static const bool on = [] {
+        const char* e = getenv("WWHD_DK_JPA_BATCH");
+        return !(e && *e == '0');
+    }();
+    return on && !forward::g_check && !run_census::on();
+#else
+    return false;
+#endif
+}
+bool jpa_batch_active() {
+#if WWHD_JPA_BATCH_ON
+    return t_jpa.active;
+#else
+    return false;
+#endif
+}
+void jpa_batch_begin() {
+#if WWHD_JPA_BATCH_ON
+    JpaBatchState& b = t_jpa;
+    if (!jpa_batch_supported()) return;
+    b.rec[0] = 0;
+    b.active = b.pending = true;
+#endif
+}
+void jpa_batch_add_uniform_block(int stage, uint32_t location, uint32_t size, uint32_t data) {
+#if WWHD_JPA_BATCH_ON
+    JpaBatchState& b = t_jpa;
+    if (!b.pending) return;
+    uint32_t* r = b.rec;
+    if (stage == 0) {  // pixel
+        r[0] |= 1u;
+        r[1] = location; r[2] = size; r[3] = data;
+    } else if (stage == 1) {  // vertex
+        r[0] |= 2u;
+        r[4] = location; r[5] = size; r[6] = data;
+    } else if (stage == 2) {  // geometry
+        r[0] |= 4u;
+        r[7] = location; r[8] = size; r[9] = data;
+    }
+#endif
+}
+void jpa_batch_set_attrib(uint32_t index, uint32_t data, uint32_t size, uint32_t stride) {
+#if WWHD_JPA_BATCH_ON
+    JpaBatchState& b = t_jpa;
+    if (!b.pending) return;
+    b.rec[0] |= 8u;
+    b.rec[10] = index; b.rec[11] = data; b.rec[12] = size; b.rec[13] = stride;
+#endif
+}
+void jpa_batch_clear_attrib() {
+#if WWHD_JPA_BATCH_ON
+    if (t_jpa.pending) t_jpa.rec[0] &= ~8u;
+#endif
+}
+void jpa_batch_set_fetch(uint32_t w0, uint32_t w1) {
+#if WWHD_JPA_BATCH_ON
+    if (!t_jpa.pending) return;
+    t_jpa.rec[0] |= 16u;
+    t_jpa.rec[14] = w0; t_jpa.rec[15] = w1;
+#endif
+}
+void jpa_batch_clear_fetch() {
+#if WWHD_JPA_BATCH_ON
+    if (t_jpa.pending) t_jpa.rec[0] &= ~16u;
+#endif
+}
+void jpa_batch_commit(uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr, uint32_t baseVertex,
+                      uint32_t instances) {
+#if WWHD_JPA_BATCH_ON
+    JpaBatchState& b = t_jpa;
+    if (!b.pending) return;
+    const uint32_t args[6] = {prim, count, indexType, indexAddr, baseVertex, instances};
+    if (b.n) {
+        bool same = true;
+        for (int i = 0; i < 6; i++) if (b.args[i] != args[i]) { same = false; break; }
+        if (!same || b.records >= kJpaMaxRecords) flush_jpa_batch_impl();
+    }
+    if (!b.n) {
+        g_jpaPending.fetch_add(1, std::memory_order_relaxed);
+        for (int i = 0; i < 6; i++) { b.args[i] = args[i]; b.words[1 + i] = args[i]; }
+        b.n = 7;
+        b.records = 0;
+        g_jpaBatches.fetch_add(1, std::memory_order_relaxed);
+    }
+    std::memcpy(&b.words[b.n], b.rec, sizeof b.rec);
+    b.n += kJpaRecordWords;
+    b.records++;
+    b.words[0] = b.records;
+    g_jpaRecords.fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+void jpa_batch_end() {
+#if WWHD_JPA_BATCH_ON
+    t_jpa.pending = false;
+    t_jpa.active = false;
+#endif
+}
+void jpa_batch_stats_take(uint64_t& batches, uint64_t& records) {
+#if WWHD_JPA_BATCH_ON
+    batches = g_jpaBatches.exchange(0, std::memory_order_relaxed);
+    records = g_jpaRecords.exchange(0, std::memory_order_relaxed);
+#else
+    batches = records = 0;
+#endif
+}
+
+// (R4) render thread: apply one OP_JPA_BATCH record's writes. Uniform blocks use apply_regs_now's 7-word
+// PS/VS/GS paths; a vertex attribute buffer has the same bookkeeping the general path gives its words (the
+// continuation rebinds the moved streams).
+static void apply_jpa_attrib(uint32_t index, uint32_t data, uint32_t size, uint32_t stride) {
+    if (index >= 16) return;
+    const uint32_t first = mmSQ_VTX_ATTRIBUTE_BLOCK_START + index * 7;
+    const uint32_t w[7] = {data, size - 1u, (stride & 0xFFFFu) << 11, 0, 0, 0, 0xC0000000u};
+    ensure_reg_tables();
+    g_register_blocks.touch(first, 7);
+    uint32_t* const d = &g_regs[first];
+    bool changed = false;
+    for (uint32_t i = 0; i < 7; i++) if (d[i] != w[i]) { changed = true; break; }
+    if (!changed) { shadow_mark(first, 7); return; }
+    // What apply_regs_now's deko3d branch does for a moved vertex buffer: state broken, stream marked for rebind.
+    draw_batch::state_broken() = true;
+    draw_batch::vs_buffers_changed() |= 1u << index;
+    for (uint32_t i = 0; i < 7; i++) d[i] = w[i];
+    shadow_mark(first, 7);
+}
+static void apply_jpa_fetch(uint32_t w0, uint32_t w1) {
+    const uint32_t first = mmSQ_PGM_START_FS;
+    ensure_reg_tables();
+    g_register_blocks.touch(first, 2);
+    const uint32_t old0 = g_regs[first], old1 = g_regs[first + 1];
+    if (old0 == w0 && old1 == w1) { shadow_mark(first, 2); return; }
+    draw_batch::state_broken() = true;
+    // Each JPA particle pool carries its own identical fetch-shader program at a different address; the register
+    // address changes, the program bytes the renderer decodes do not. Only a content change ends the continuation.
+    bool sameBytes = false;
+    if (old0 && w0) {
+        const uint64_t oldAddr = uint64_t(old0) << 8, newAddr = uint64_t(w0) << 8;
+        const uint64_t oldSize = uint64_t(old1) << 3, newSize = uint64_t(w1) << 3;
+        if (oldSize == newSize && oldSize && oldSize <= 0x1000 && oldAddr >= 0x10000000ull && newAddr >= 0x10000000ull &&
+            oldAddr + oldSize <= 0x50000000ull && newAddr + newSize <= 0x50000000ull)
+            sameBytes = std::memcmp(mem::ptr(uint32_t(oldAddr)), mem::ptr(uint32_t(newAddr)), size_t(oldSize)) == 0;
+    }
+    if (!sameBytes) draw_batch::fs_changed() = true;
+    g_regs[first] = w0;
+    g_regs[first + 1] = w1;
+    shadow_mark(first, 2);
+}
+void apply_jpa_particle_record(const uint32_t* r) {
+    const uint32_t flags = r[0];
+    uint32_t w[7];
+    auto block = [&](uint32_t base, uint32_t loc, uint32_t size, uint32_t data) {
+        if (loc >= 16) return;
+        const uint32_t v[7] = {data, size - 1u, 0, 1, 0, 0, 0xC0000000u};
+        std::memcpy(w, v, sizeof w);
+        apply_regs_now(base + loc * 7, w, 7);
+    };
+    if (flags & 1u) block(mmSQ_PS_UNIFORM_BLOCK_START, r[1], r[2], r[3]);
+    if (flags & 2u) block(mmSQ_VTX_UNIFORM_BLOCK_START, r[4], r[5], r[6]);
+    if (flags & 4u) block(mmSQ_GS_UNIFORM_BLOCK_START, r[7], r[8], r[9]);
+    if (flags & 8u) apply_jpa_attrib(r[10], r[11], r[12], r[13]);
+    if (flags & 16u) apply_jpa_fetch(r[14], r[15]);
+}
+
 static void publish_staged(Staging& s) {
     if (s.words.empty()) return;
     {
@@ -1234,10 +1438,12 @@ static void publish_staged(Staging& s) {
 }
 
 void publish_staged() {
+    flush_jpa_batch_impl();
     if (Staging* s = find_staging()) publish_staged(*s);
 }
 
 void thread_exit_cleanup() {
+    publish_staged();
 #ifdef __SWITCH__
     release_staging();
     const uintptr_t id = self_id();
@@ -1375,6 +1581,7 @@ static void sync_stat(int site, std::chrono::steady_clock::duration waited) {
 }
 static void render_sync(int site = kSyncShutdown) {
     if (!g_render_thread) return;
+    if (g_jpaPending.load(std::memory_order_relaxed)) flush_jpa_batch_impl();
     struct Timed {
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~Timed() {
@@ -1488,6 +1695,7 @@ void emit(Op op, const uint32* payload, uint32 n) {
     // range: null+0 is undefined and can fault in libc/libstdc++ builds.
     static const uint32 no_payload = 0;
     if (n == 0) payload = &no_payload;
+    if (op != OP_JPA_BATCH && g_jpaPending.load(std::memory_order_relaxed)) flush_jpa_batch_impl();
 #ifdef WWHD_NATIVE_DRAW
     // a J3D description being defined (native_j3d_desc.h): the bind callees' commands are captured, never emitted
     if (native_draw::j3ddesc::t_capturing && native_draw::j3ddesc::capture(op, payload, n)) return;
@@ -1551,6 +1759,7 @@ void emit(Op op, const uint32* payload, uint32 n) {
 
 // host-only commands never go into display lists
 static void emit_host(Op op, std::initializer_list<uint32> payload) {
+    if (g_jpaPending.load(std::memory_order_relaxed)) flush_jpa_batch_impl();
     if (g_render_thread) {
         enqueue(op, payload.begin(), (uint32)payload.size());
         return;
@@ -1571,6 +1780,7 @@ void cheapib_vtx_emit(void* writes) {
 // 60 fps (generated, framegen.h): the camera of the frame being drawn, host-only (also while a display
 // list is being recorded: the camera belongs to the frame, not to the list). Never called while off.
 void framegen_camera(const uint32* words, uint32 n) {
+    if (g_jpaPending.load(std::memory_order_relaxed)) flush_jpa_batch_impl();
     if (g_render_thread) {
         enqueue(OP_FRAMEGEN_CAMERA, words, n);
         return;
@@ -1684,6 +1894,8 @@ void execute(const uint32* words, uint32 count) {
         } else if (op == OP_SET_REG_PAIRS && !rprof::enabled()) {
             if (draw_runs::intercept_regs()) draw_runs::before_op(op, &words[i + 1], n);
             for (uint32 k = 0; k + 1 < n; k += 2) apply_regs(words[i + 1 + k], &words[i + 2 + k], 1);
+        } else if (op == OP_JPA_BATCH && !rprof::enabled()) {
+            render::jpa_batch(&words[i + 1], n);
         } else execute_one(op, &words[i + 1], n);
         i += 1 + n;
         executed++;
@@ -1824,7 +2036,7 @@ static void execute_one(Op op, const uint32* p, uint32 n) {
 #endif
     case OP_CALL: execute_op(op, p, n); return;
     case OP_SET_REGS: case OP_SET_PROJ_REGS: case OP_SET_REG_PAIRS: kind = rprof::kOpRegs; break;
-    case OP_DRAW: case OP_DRAW_INDEXED: kind = rprof::kOpDraw; rprof::classify_draw(); break;
+    case OP_DRAW: case OP_DRAW_INDEXED: case OP_JPA_BATCH: kind = rprof::kOpDraw; rprof::classify_draw(); break;
 #ifdef WWHD_NATIVE_DRAW
     case OP_PACKET_DRAW: kind = rprof::kOpDraw; rprof::classify_draw(); break;
 #endif
@@ -1921,6 +2133,9 @@ static void execute_op(Op op, const uint32* p, uint32 n) {
 #ifdef WWHD_NATIVE_DRAW
         native_draw::g_j3dKey = 0;  // (taken by the Vulkan draw; any other renderer leaves it)
 #endif
+        break;
+    case OP_JPA_BATCH:
+        render::jpa_batch(p, n);
         break;
     case OP_CLEAR_COLOR: {
         const uint32* q = p + kColorBufferWords;
@@ -2651,6 +2866,7 @@ uint64_t native_draw::list_serial() { return g_native_list_serial.load(std::memo
 #define NATIVE_LIST_SERIAL()
 #endif
 HLE(gx2, GX2BeginDisplayListEx) {
+    flush_jpa_batch_impl();
     NATIVE_LIST_SERIAL();
     gx2::invalidate_reg_cache();  // a list's first writes must not be elided against earlier state
 #ifdef WWHD_DECOMP_FAST
@@ -2666,6 +2882,7 @@ HLE(gx2, GX2BeginDisplayListEx) {
     }
 }
 HLE(gx2, GX2EndDisplayList) {
+    flush_jpa_batch_impl();
     NATIVE_LIST_SERIAL();
     gx2::invalidate_reg_cache();
 #ifdef WWHD_DECOMP_FAST
