@@ -197,9 +197,17 @@ console debug server stopped answering. See "Second pass" below for details.
 
 - `runtime/src/gx2/gx2_core.cpp`: sparse dirty-block shadow flush (256-word blocks,
   exact-shadow fast path, `gx2_ss_save` flush) preserving the old range-flush
-  semantics for the draw-mutated `VGT_PRIMITIVE_TYPE`; cached staging eligibility in
-  `reg_cache_allowed()`; `lookup_text()` used by `ppc_dispatch`/ijump/icall slow
-  paths (`runtime/src/core.cpp`).
+  semantics for the draw-mutated `VGT_PRIMITIVE_TYPE`; `lookup_text()` used by
+  `ppc_dispatch`/ijump/icall slow paths (`runtime/src/core.cpp`). Saved states now
+  start with `g_shadowExact = false` (`gx2_ss_load`), because older saves can have an
+  active context shadow that does not match the live register file.
+- **Register-write cache removed entirely (2026-12-20).** The `set_regs_cached` /
+  `t_reg_cache` / `invalidate_reg_cache` / `reg_cache_allowed` cache in
+  `runtime/src/gx2/gx2_resources.cpp`, `gx2_fast.h` and `gx2_core.cpp` was dropped:
+  it introduced too many issues — random hangs, pop-ins and broken textures (the
+  same class of problem as the earlier inventory-menu glitch). Texture, sampler,
+  border and fetch-shader setters now always call `set_regs`; no duplicate-write
+  elision remains.
 - `runtime/src/gfx/deko/shaders_dk.cpp`: 64-bit `put16` compare/store, grouped
   uniform pack removes the per-op `copy_op` filter, per-pack `g_ufStats.ops` batching.
 - `runtime/src/hooks_lighting.cpp`, `runtime/src/gfx/gamepad_ui_state.cpp`: lighting
@@ -232,19 +240,18 @@ register writes and crashed the console during the orbit; it is reverted.
 
 ### Current console state and next steps
 
-- The console (`192.168.100.18:6543`) timed out after the `emitregs` crash. Stop console
-  operations until it is restarted. The current tree was rebuilt locally:
-  `build/switch-dk/wwhd.nro` (non-PGO EU, `build_switch.py` exit 0, last line
-  `built build\switch-dk\wwhd.nro`), but it has not been deployed or verified on hardware.
-- To continue: restart the game from the HOME-menu forwarder (debug server enabled),
-  deploy `build/switch-dk/wwhd.nro` (FTP `.new`/rename or `wwhd_debug.py deploy`), verify
-  `[dk] clocks` and the fog/lighting after the `kViewOffset` fix, then run
-  `python tools/switch/scene_bench3.py --no-reload --csv build\bench3_curr.csv --samples build\bench3_curr.samples`.
+- **2026-12-20 later:** the register-write cache was removed entirely (see above) and
+  the EU non-PGO build (`build/switch-dk/wwhd.nro`) was rebuilt and deployed. The
+  Forest Haven sea dialogue (`warp 5`) and the paused inventory menu (short MINUS)
+  were exercised on hardware; the inventory menu was left open for inspection. PGO
+  training was stopped after the cache problems and is not deployed (partial EU/USA
+  training-build artifacts remain under `build/`; console `settings.ini` unchanged).
 - Remaining gap: dense headings need ~0.5-1 ms less work on the critical path
   (main active ~31.0-31.5 ms, render ~25.5 ms; dense frame >33.33 ms). Preferred next
   work: main-thread `emit`/`call_display_list`/snapshot-build and collision census
   (Phase 3 of `grandma-30fps-plan.md`), or render `pack_uniforms_cached`/`apply_regs_now`
-  only with strict ABBA gates. Do not retry same-thread flush batching, TLS pending
-  flag, per-group `GroundCrossGrpRp` hook, worker scheduling tweaks, snapshot copy
-  offload, DrawDone deferral, PGO/LTO/CR-locals, clock/GPU-profile/quality changes, or
-  the reverted ALU/fastkind/emitregs experiments.
+  only with strict ABBA gates. Do not retry the register-write cache (random hangs,
+  pop-ins, broken textures), same-thread flush batching, TLS pending flag, per-group
+  `GroundCrossGrpRp` hook, worker scheduling tweaks, snapshot copy offload, DrawDone
+  deferral, PGO/LTO/CR-locals, clock/GPU-profile/quality changes, or the reverted
+  ALU/fastkind/emitregs experiments.

@@ -190,8 +190,9 @@ Concrete next steps, in order:
   matrix cache, prefetch, `call_guest` cache, uniform-pair advance.
 - `runtime/src/hooks_bind.cpp` — native vertex/texture binding hooks.
 - `runtime/src/hooks_j3d.cpp` — native J3D uniform uploads and block binds.
-- `runtime/src/gx2/gx2_fast.h`, `gx2_resources.cpp` — fast setters, register cache,
-  fast uniform-block setters.
+- `runtime/src/gx2/gx2_fast.h`, `gx2_resources.cpp` — fast setters, fast uniform-block
+  setters (the old register-write cache `set_regs_cached` was removed on 2026-12-20:
+  it introduced random hangs, pop-ins and broken textures).
 - `runtime/src/platform/switch_cache.h/.cpp` — D2' deferred cache clean batching.
 - `runtime/src/interp_fx.cpp` — `hook_027FB678` -> `jpa_uniform_pair_advance`.
 - `tools/recomp/hooks_perf.txt` — hook list (new J3D/JPA entries).

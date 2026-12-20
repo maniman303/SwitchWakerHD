@@ -1450,7 +1450,6 @@ void apply_jpa_particle_record(const uint32_t* r) {
 
 static void publish_staged(Staging& s) {
     if (s.words.empty()) return;
-    gx2::invalidate_reg_cache();  // the next staging chunk starts after whatever the other threads queued meanwhile
     {
         std::lock_guard<std::mutex> lk(g_q_mutex);
         // (2026-12-09, docs/submission-pipeline-design.md D1) the block itself goes to the queue: no copy of its
@@ -1472,18 +1471,6 @@ static void publish_staged(Staging& s) {
     if (s.words.capacity() < kStageReserve) s.words.reserve(kStageReserve);
     s.last = SIZE_MAX;
     s.staged = s.merged = 0;
-}
-
-bool reg_cache_allowed() {
-    // the thread's staging slot remembers core eligibility (staging is core 1 only): avoids the
-    // recording-list lookup and current_core TLS access on every register setter
-    if (staging_on()) {
-        if (Staging* s = get_staging()) {
-            if (s->eligible < 0) s->eligible = threads::current_core() == 1;
-            if (s->eligible) return true;
-        }
-    }
-    return recording_display_list();
 }
 
 void publish_staged() {
@@ -2888,7 +2875,6 @@ HLE(gx2, GX2Init) {
         else std::thread(watchdog_thread).detach();
 #endif
     });
-    gx2::invalidate_reg_cache();
     set_default_state();
     LOG("[gx2] initialized (native GX2 -> %s)", render::api_name(render::active()));
     if(uncapped_benchmark())
@@ -2897,7 +2883,6 @@ HLE(gx2, GX2Init) {
 
 HLE(gx2, GX2SetupContextStateEx) {
     uint32 ctx = arg(c, 0);
-    gx2::invalidate_reg_cache();
     emit_host(OP_SETUP_CONTEXT, {ctx});
     set_default_state();
     // the context's "restore" display list lives inside the (0xA100 byte) context structure
@@ -2906,7 +2891,7 @@ HLE(gx2, GX2SetupContextStateEx) {
     w[0] = OP_SET_CONTEXT | (1u << 8);
     w[1] = ctx;
 }
-HLE(gx2, GX2SetContextState) { gx2::invalidate_reg_cache(); emit(OP_SET_CONTEXT, {arg(c, 0)}); }
+HLE(gx2, GX2SetContextState) { emit(OP_SET_CONTEXT, {arg(c, 0)}); }
 HLE(gx2, GX2GetContextStateDisplayList) {
     if (arg(c, 1)) st32(arg(c, 1), arg(c, 0) + 0x9800);
     if (arg(c, 2)) st32(arg(c, 2), 8);
@@ -2923,7 +2908,6 @@ uint64_t native_draw::list_serial() { return g_native_list_serial.load(std::memo
 HLE(gx2, GX2BeginDisplayListEx) {
     flush_jpa_batch_impl();
     NATIVE_LIST_SERIAL();
-    gx2::invalidate_reg_cache();  // a list's first writes must not be elided against earlier state
 #ifdef WWHD_DECOMP_FAST
     if (drawoff::g_trace) drawoff::note_begin_list(c->lr);
     if (drawoff::lists_on()) drawoff::list_begin(arg(c, 0));  // (its vertex copies: drawoff/drawoff.h)
@@ -2939,7 +2923,6 @@ HLE(gx2, GX2BeginDisplayListEx) {
 HLE(gx2, GX2EndDisplayList) {
     flush_jpa_batch_impl();
     NATIVE_LIST_SERIAL();
-    gx2::invalidate_reg_cache();
 #ifdef WWHD_DECOMP_FAST
     if (drawoff::lists_on()) {  // (its vertex ranges / copies: drawoff/drawoff.h)
         const Recording* r = recording();
@@ -2976,7 +2959,6 @@ HLE(gx2, GX2GetCurrentDisplayList) {
 // A list called while another is recorded runs with that one (its blocks are noted for it); a call
 // from the command stream takes the blocks of the list as they are now with it (submitted_uniforms.h).
 static void call_display_list(uint32 list, uint32 size) {
-    gx2::invalidate_reg_cache();  // the called list may write any cached state
     if (!submitted_uniforms_on()) {  // (this fork) the Switch's default: the call as before (no recording slot look-up)
         emit(OP_CALL, {list, size});
         return;
@@ -3545,7 +3527,9 @@ void gx2_ss_load(ss::Reader& r) {
     auto it = g_contexts.find(active);
     g_shadow = active && it != g_contexts.end() ? it->second.data() : nullptr;
     shadow_clear_dirty();
-    g_shadowExact = true;  // the saved active shadow matched its register file
+    // saved active contexts (especially states made before the sparse shadow) may not have a shadow
+    // equal to the live register file: use the range flush until the next context restore
+    g_shadowExact = false;
     bump_all_categories();
     g_shader_state_gen++;
     note_full_state_change();
@@ -3562,5 +3546,4 @@ void gx2_ss_load(ss::Reader& r) {
     render::ss_reset();  // the renderer forgets surface contents and shader memos (Vulkan)
     g_dl_index.clear();  // lists recorded before the load say nothing about the loaded ones
     set_active_snapshot(nullptr);
-    gx2::invalidate_reg_cache();
 }

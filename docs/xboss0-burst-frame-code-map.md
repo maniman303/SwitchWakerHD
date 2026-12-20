@@ -149,7 +149,8 @@ From `docs/xboss0-core-analysis.md` and `[cpu] cores busy` / `[sched]` lines:
     `fast_set_attrib_buffer` per buffer) and `imp_gx2_GX2DrawIndexedEx` (`OP_DRAW_INDEXED`).
     `hook_027BE53C` (`bindTextureSampler`) and `bind_texture_sampler` issue texture/sampler
     setters (`fast_set_*_texture`, `fast_set_*_sampler`, border if custom) through
-    `set_regs_cached`/`set_regs`;
+    `set_regs` (the old `set_regs_cached` register-write cache was removed on
+    2026-12-20: it caused random hangs, pop-ins and broken textures);
   - `hook_02825430` (`setPrmColor`) scales the color and calls `f_027FC500`
     (`setUniformColor`) to write ALU uniform registers for the particle color;
   - the native wrappers and the guest `shader->apply` / visitor / calc code are called once per
@@ -649,7 +650,9 @@ from the measured ledger, risk, and the gate to keep it.
 ### R6. Main-side command emission / wrapper cost
 - **Where:** `runtime/src/gx2/gx2_core.cpp` (`emit`, `set_regs`, `set_reg`,
   `stage_regs`, `Recording`), `runtime/src/gx2/gx2_resources.cpp` (`uniform_regs`,
-  `fast_set_*`, `set_regs_cached`), `runtime/src/gx2/gx2_core.cpp` (`call_display_list`).
+  `fast_set_*`; the old `set_regs_cached` cache was removed on 2026-12-20 because
+  it caused random hangs, pop-ins and broken textures), `runtime/src/gx2/gx2_core.cpp`
+  (`call_display_list`).
 - **Why:** `emit` 2.1% (~0.7 ms) plus `call_display_list` 2.5%; `set_regs` builds a stack
   buffer and `emit` copies it again; `uniform_regs` copies values into a 0x400-word stack array
   then `emit` copies again; per-command `recording()` thread-slot lookup and coalescing checks

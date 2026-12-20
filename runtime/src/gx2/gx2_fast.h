@@ -22,12 +22,6 @@ void fast_set_geometry_sampler_border(uint32_t index, uint32_t r, uint32_t g, ui
 void fast_set_vertex_uniform_block(uint32_t location, uint32_t size, uint32_t addr);
 void fast_set_pixel_uniform_block(uint32_t location, uint32_t size, uint32_t addr);
 void fast_set_geometry_uniform_block(uint32_t location, uint32_t size, uint32_t addr);
-// forget the recorded register groups: after any other state change (context load, called list, ...)
-void invalidate_reg_cache();
-// true while the current thread's commands form an indivisible recorded/staged run whose cache cannot be
-// interleaved with another thread's writes (a display list being recorded, or the core-1 staging chunk)
-bool reg_cache_allowed();
-
 // (R4) native JPA particle batch (native particle draw stream): hook_02825284 opens a particle, the apply hook
 // records its uniform-block binds into it, then commit adds the particle to the current run (flushed when draw args
 // change, before any other command, at display-list end / staging publish / thread exit).

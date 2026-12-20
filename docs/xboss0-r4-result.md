@@ -12,9 +12,10 @@ built non-PGO EU (`build/wl/xboss_r4_reviewed2.nro`), deployed and tested at
 - Main side (`hook_02825284` in `hooks_jpa.cpp`, `bind_previous_uniform_block` in
   `hooks_j3d.cpp`): compatible particle draws (`kind == 0`, or `kind == 1` with a
   primitive, non-zero count) skip per-particle GX2 command emission. The apply hook
-  records uniform-block binds; each particle records its fetch shader through the
-  existing register cache (`fast_set_fetch_shader_batch`) and its attribute buffer,
-  then commits to the batch. The batch fast path runs before the fallback prefetch
+  records uniform-block binds; each particle records its fetch shader through
+  `fast_set_fetch_shader_batch` (now always carrying both words; the old
+  register-write cache was removed on 2026-12-20 because it caused random hangs,
+  pop-ins and broken textures) and its attribute buffer, then commits to the batch. The batch fast path runs before the fallback prefetch
   prologue. The vtable apply target is verified through `dispatch::lookup` against
   the generated `f_027FF9C0` wrapper (`RenderUniformBindEntries::bindMaterial`).
 - Render side (`draw.cpp` `jpa_batch`, `apply_jpa_particle_record`): applies each

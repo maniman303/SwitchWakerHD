@@ -24,7 +24,9 @@ From `hooks_jpa.cpp`, `hooks_j3d.cpp`, `hooks_bind.cpp`:
    geometry). Each call also does `switchcache::flush_deferred()` and
    `note_uniform_block(addr, size)` (snapshot range).
 2. `RenderTextureBindings::bindOwned` (`hook_027FE5B8`) binds owned textures;
-   the per-register `set_regs_cached` makes unchanged binds no-ops.
+   the per-register `set_regs_cached` made unchanged binds no-ops. **Update
+   2026-12-20:** that register-write cache was removed entirely (it caused random
+   hangs, pop-ins and broken textures); binds now always call `set_regs`.
 3. `VertexInputSet::bind` (`hook_027BFE5C`) calls `fast_set_fetch_shader`
    (cached) and one `fast_set_attrib_buffer` 7-word `set_regs` (not cached).
 4. `GX2DrawIndexedEx` emits `OP_DRAW_INDEXED` (prim, count, index type/address,
