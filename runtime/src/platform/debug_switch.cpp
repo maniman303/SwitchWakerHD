@@ -19,7 +19,6 @@
 #include "../build_info.h"
 #include "../frame_profile.h"
 #include "../gfx/shadow_distance.h"
-#include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
 #include "../shadow_trace.h"
 #include "../gfx/deko/frame_pacing.h"
@@ -462,25 +461,6 @@ debugsrv::Reply shadowdistance(const debugsrv::Args& a) {
     }
     return debugsrv::ok(std::string("shadowdistance ") + render::shadow_distance_name(gfxsw::shadow_distance()));
 }
-// "shadowfilter [0-5]": the Picture tab's Shadow filtering (live; a new level compiles its mask once)
-debugsrv::Reply shadowfilter(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_filtering(atoi(a[0].c_str()));
-    return debugsrv::ok(std::string("shadowfilter ") + std::to_string(gfxsw::shadow_filtering()));
-}
-// "shadowfit [off|quantize|tight]": the middle/actor shadow crop's side (live, not saved; docs/shadow-middle-pass-plan.md).
-// off is the game's per-frame side, quantize the game's own side held, tight the slice's footprint held (the
-// denser). It only runs while Shadow filtering is on (any level but 0), and says so.
-debugsrv::Reply shadowfit(const debugsrv::Args& a) {
-    if (!a.empty()) {
-        const int mode = render::shadow_fit_from_name(a[0].c_str());
-        if (mode >= 0) gfxsw::set_shadow_fit(mode);
-    }
-    const bool active = gfxsw::shadow_fit_active();
-    return debugsrv::ok(std::string("shadowfit ") + render::shadow_fit_name(gfxsw::shadow_fit()) +
-                        (active ? " (active)" : gfxsw::shadow_fit() == render::kShadowFitOff
-                                                    ? " (off)"
-                                                    : " (inactive: Shadow filtering is off)"));
-}
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
@@ -635,8 +615,6 @@ void start() {
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
     debugsrv::add_command("shadowdistance", "shadowdistance [default|continuous|continuousplus|detailed]   (test) the shadow cascades' details", shadowdistance);
-    debugsrv::add_command("shadowfilter", "shadowfilter [0-5]     the Picture tab's Shadow filtering", shadowfilter);
-    debugsrv::add_command("shadowfit", "shadowfit [off|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT]  (diagnostic) sun-shadow trace to the log", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

@@ -21,43 +21,26 @@
 // crop has to contain (shadow_fit_tight_side). That is about a third more texels a unit of area for the
 // middle and actor cascades at no GPU cost, and finer texels also mean less shimmer.
 //
-// It is the companion of the Picture tab's Shadow filtering: the hook runs it only while that setting is on
-// (any level but 0, which is its default). With the game's own lookup the game's own crop stays, so a fresh
-// install's picture is exactly the game's.
+// The Continuous modes' merged world cascade (cascade 1) uses the tight side: the hook holds the crop at
+// that side across frames. The other cascades and modes keep the game's own per-frame side.
 //
 // Cascade 0 (the near pass) uses mode 1: no square crop, no per-frame size (the port's measurement has its
 // origin and scale at 0.0 ppm while walking). The hook only acts on mode 2 with the crop enabled, so the
 // near pass is never touched.
 //
-// The hook is in interp_fx.cpp (hook_027C8270); the levers are render::shadow_fit() and
-// render::shadow_fit_active() below.
+// The hook is in interp_fx.cpp (hook_027C8270).
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 
 namespace render {
 
 enum ShadowFit : int {
-    kShadowFitOff = 0,       // the game's own crop side, every frame (the A/B)
+    kShadowFitOff = 0,       // the game's own crop side, every frame
     kShadowFitQuantize = 1,  // hold the windowed peak of the game's own side on a ladder
     kShadowFitTight = 2,     // hold the windowed peak of the tight side (the slice's footprint, not its diagonal)
     kShadowFitCount = 3,
 };
-
-inline const char* shadow_fit_name(int mode) {
-    return mode == kShadowFitTight ? "tight" : mode == kShadowFitQuantize ? "quantize" : "off";
-}
-
-// "off"/"quantize"/"tight" (also 0/1/2); -1 when the text is not a shadow fit value.
-inline int shadow_fit_from_name(const char* value) {
-    if (!value) return -1;
-    if (!std::strcmp(value, "tight") || !std::strcmp(value, "2")) return kShadowFitTight;
-    if (!std::strcmp(value, "quantize") || !std::strcmp(value, "quantise") || !std::strcmp(value, "1"))
-        return kShadowFitQuantize;
-    if (!std::strcmp(value, "off") || !std::strcmp(value, "0")) return kShadowFitOff;
-    return -1;
-}
 
 struct ShadowFitParams {
     float stepsPerOctave = 16.0f;  // the ladder: 16 steps a doubling, at most +4.4 % each
@@ -114,12 +97,6 @@ inline float shadow_fit_tight_side(const float corners[8][3], const float transf
     // a square of this side, whatever its centre is inside the footprint, covers the footprint (the game
     // centres its square on the *clipped* slice's bounds, i.e. anywhere within it): side/2 = 0.53 extents
     return extent * margin;
-}
-
-// Whether the hold really runs: the mode is not off and the Picture tab's Shadow filtering is not off (any
-// level but 0; the setting defaults to 0, so a fresh install keeps the game's own crop).
-inline bool shadow_fit_enabled(int mode, int shadowFiltering) {
-    return mode > kShadowFitOff && mode < kShadowFitCount && shadowFiltering > 0;
 }
 
 // The smallest ladder value at or above `value` (a ladder with `stepsPerOctave` steps a doubling). Values

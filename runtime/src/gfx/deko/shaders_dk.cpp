@@ -44,7 +44,6 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "gfx/area_sample.h"
-#include "gfx/renderer.h"  // render::shadow_filtering, render::shadow_map_pixels (the sun shadow mask)
 #include "gx2/gx2.h"
 #include "gx2/gx2_cmd.h"
 #include "platform/host.h"
@@ -104,19 +103,8 @@ constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // record layout change: a file of another version is started again
 constexpr uint32_t kTransVersion = 12;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
-                                        // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
-                                        //      undersampler far - both failed, gfx/area_sample.h)
-                                        // 6: the same lookup as a fixed 6x6 texel box (gfx/area_sample.h)
-                                        // 7: that box per Shadow filtering level (2x2 .. 5x5 taps)
-                                        // 8: the levels' spacing (2, 4, 6, 8 taps = 4, 8, 12, 16 texels); a key
-                                        //    changed meaning again, so the old records must not answer for it
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
-                                        // 10: the levels' spacing again (2, 3, 4, 5, 6 taps = 4, 6, 8, 10, 12
-                                        //     texels; Extreme added), so the old records must not answer for it
-                                        // 11: footprint-aware anisotropic line lookup (area_sample.h; the base
-                                        //     UV is passed to wwhdShadowWide; max taps per level 12..32)
-                                        // 12: overlapping-tap v2 filter (<=1-texel spacing, continuous footprint
-                                        //     support x level strength, eigenbasis minor rows; area_sample.h)
+                                        // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1366,16 +1354,9 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     const uint32_t unfetched = vertex ? LatteDecompiler_UnfetchedVertexInputs(regs, fetch) : 0;
     (void)coreHash;  // (this fork, #37) the draw path's broad hash: variant_core keys the variant
     auto keyFor = [&](uint32_t units, uint32_t exports) {
-        // the sun shadow mask's source depends on its Shadow filtering level (gfx/area_sample.h): one
-        // variant per level, and per map width since the filter's texel is baked into it, so the Picture
-        // tab's setting switches between compiled masks while the game runs
-        const uint64_t shadowFilter = !vertex && size == 2112 && render::shadow_filtering() > 0
-            ? 0x51ED270B4A1C8F35ull ^ uint64_t(render::shadow_map_pixels()) ^ (uint64_t(render::shadow_filtering()) << 40)
-            : 0;
         return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
                 (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
-                uint64_t(unfetched) * 0x9E3779B97F4A7C15ull) ^
-               shadowFilter;
+                uint64_t(unfetched) * 0x9E3779B97F4A7C15ull);
     };
     auto known = textureUnits.find(base);
     auto knownExports = vertex ? exportMasks.find(base) : exportMasks.end();
@@ -1457,20 +1438,6 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // not per session).
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
-        // the sun shadow mask: its lookup filtered over the receiver pixel's footprint (area_sample.h,
-        // overlapping footprint-aware taps); its own identity, Fix::GatherRays, is unique to it
-        const int filtering = render::shadow_filtering();
-        if (areaFix.fix == gfx::area_sample::Fix::GatherRays) {
-            const gfx::area_sample::ShadowFilterConfig filter = gfx::area_sample::shadow_filter_config(filtering);
-            const size_t before = glsl.size();
-            const int shadowRewrites =
-                filtering > 0 ? gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), filter) : 0;
-            if (filtering > 0)
-                LOG("[shadow-filter] sun mask: level %d %d taps x %d minor rows, %.2fx footprint, %d calls rewritten, "
-                    "%zu -> %zu bytes, GLSL %016llx",
-                    filtering, filter.taps, filter.minorTaps, double(filter.strength), shadowRewrites, before, glsl.size(),
-                    (unsigned long long)hash_bytes(glsl.data(), glsl.size(), 0x2222));
-        }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);
@@ -1543,14 +1510,6 @@ void reset_shader_memoization() {
     programHashes.clear();
     for (auto& set : programHashCache)
         for (ProgramHashSlot& s : set) s = {};
-    g_lastVs = g_lastPs = nullptr;
-    R.shaderEpoch++;
-}
-
-// A setting a shader's source depends on changed (dk_shaders.h): drop the draw path's memos so the next draws
-// re-key. The program hashes stay (no guest memory changed): translate() then finds or builds the variant for
-// the new key. One frame of lookups, no recompiling of what is already cached.
-void invalidate_shader_variants() {
     g_lastVs = g_lastPs = nullptr;
     R.shaderEpoch++;
 }

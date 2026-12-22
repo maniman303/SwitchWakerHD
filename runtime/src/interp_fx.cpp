@@ -3540,10 +3540,8 @@ bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 // and GamePad, three cascades each); the cull job (027C93A8) drives the same contexts, so it shares the held
 // side instead of culling to another crop.
 //
-// The hold is a companion of the Picture tab's Shadow filtering and only runs while that is on (any level
-// but 0, which is the setting's default): with the game's own lookup the game's own crop stays, so a fresh
-// install's picture is exactly the game's. Off resets the state, so switching the filtering back on starts
-// from the frame's own side.
+// The Continuous modes' merged world cascade takes the tight footprint side (low_middle below). Every other
+// cascade and distance keeps the game's own per-frame crop side.
 //
 // The same call's mode-2 crop origin is snapped by geometry::quantizeDown (027C81E8) to `dimensions->mWidth /
 // 2` steps in clip space. The game passes its 1024-texel resolution, while the deko renderer draws the map at
@@ -3603,7 +3601,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     // not the port's actual scaled shadow map: give it the actual host size so the snap is a whole host texel
     // in every Shadow maps / Shadow details layout (docs/shadow-middle-pass-plan.md section 8). At the game's own
     // 1024 map this is a no-op, so the default picture is unchanged; it is a map-scale correctness fix, not
-    // a look option, so it does not depend on Shadow filtering.
+    // a look option.
     const int mapPixels = render::shadow_map_pixels();
     bool dimFixed = false;
     if (mapPixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
@@ -3625,16 +3623,15 @@ extern "C" void hook_027C8270(Cpu* c) {
     };
     // The effective mode: the merged cascade (cascade 1) of Continuous and Continuous+ is the slice's
     // footprint, unconditionally (the player chose one of them; this is the crop that spends the maps
-    // on the slice, not on the far-plane square). The actor cascade and the other distances keep the
-    // existing rule: the hold only with Shadow filtering.
+    // on the slice, not on the far-plane square). Every other cascade and distance keeps the game's own
+    // per-frame crop side.
     bool low_middle = false;
     const int dist = g_in_shadow_pass ? g_shadow_distance : render::shadow_distance();
     if (render::shadow_distance_merged(dist)) {
         std::lock_guard<std::mutex> lock(g_low_lock);
         low_middle = g_low_middle_views.find(ctx) != g_low_middle_views.end();
     }
-    const int fit = low_middle ? int(render::kShadowFitTight)
-                               : render::shadow_fit_active() ? render::shadow_fit() : int(render::kShadowFitOff);
+    const int fit = low_middle ? int(render::kShadowFitTight) : int(render::kShadowFitOff);
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);  // the game's square side this frame
     const float need = fit == render::kShadowFitTight ? tight_side(ctx, game) : game;
     float use = need;
@@ -3710,14 +3707,14 @@ extern "C" void hook_02736C10(Cpu* c) {
     const uint32_t layer = c->r[3];
     const uint32_t info = c->r[4];
     const uint32_t pass = (info >= 0x10000000 && info < 0x50000000 - 4) ? ld32(info) : ~0u;
-    // A build/gen translated before this hook was listed has no 027C8270 original: the fit hold cannot run.
-    // Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt; make_sd.py
-    // translates with it).
-    if (!f_027C8270_orig && render::shadow_fit_active()) {
+    // A build/gen translated before this hook was listed has no 027C8270 original: the crop hold and the
+    // map texel snap cannot run. Say so once rather than look like a fix that does nothing
+    // (tools/recomp/hooks.txt; make_sd.py translates with it).
+    if (!f_027C8270_orig && (render::shadow_distance_merged(render::shadow_distance()) || render::shadow_map_pixels() != 1024)) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
             LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "
-                "the middle/actor crop side is not held; rebuild with make_sd.py");
+                "the shadow crop is not adjusted; rebuild with make_sd.py");
     }
     const bool saved_in = g_in_shadow_pass;
     const int saved_distance = g_shadow_distance;

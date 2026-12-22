@@ -11,7 +11,6 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 
 namespace {
 using namespace render;
@@ -218,20 +217,6 @@ int main() {
         assert(shadow_fit_tight_side(corners, unit, no_depth, 1.06f) == 0.0f);
     }
 
-    // ---- the gate: only with Shadow filtering on (any level but 0), and never with the mode off
-    {
-        assert(shadow_fit_enabled(kShadowFitQuantize, 1));
-        assert(shadow_fit_enabled(kShadowFitQuantize, 4));
-        assert(shadow_fit_enabled(kShadowFitTight, 2));
-        assert(!shadow_fit_enabled(kShadowFitQuantize, 0));  // the setting's default: the game's own crop
-        assert(!shadow_fit_enabled(kShadowFitTight, 0));
-        assert(!shadow_fit_enabled(kShadowFitOff, 3));
-        assert(!shadow_fit_enabled(-1, 3) && !shadow_fit_enabled(kShadowFitCount, 3));
-    }
-
-    // ---- the raw windowed-peak shape is tested through the modes above; the near cascade's crop is not
-    // held any more (docs/shadow-middle-pass-plan.md, 4 B), so no crop-row helper remains.
-
     // ---- tight uses the same hold as quantize (the hook hands it the tighter need)
     {
         ShadowFitState s;
@@ -271,22 +256,6 @@ int main() {
         for (int i = 0; i < 2 * 45; i++) shrunk = shadow_fit_apply(s, 5500.0f, step + uint64_t(i), kShadowFitTight, p);
         assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
     }
-
-    // ---- names
-    assert(shadow_fit_from_name("tight") == kShadowFitTight);
-    assert(shadow_fit_from_name("2") == kShadowFitTight);
-    assert(shadow_fit_from_name("quantize") == kShadowFitQuantize);
-    assert(shadow_fit_from_name("quantise") == kShadowFitQuantize);
-    assert(shadow_fit_from_name("1") == kShadowFitQuantize);
-    assert(shadow_fit_from_name("off") == kShadowFitOff);
-    assert(shadow_fit_from_name("0") == kShadowFitOff);
-    assert(shadow_fit_from_name("hold") == -1);
-    assert(shadow_fit_from_name("wide") == -1);
-    assert(shadow_fit_from_name("") == -1);
-    assert(shadow_fit_from_name(nullptr) == -1);
-    assert(!std::strcmp(shadow_fit_name(kShadowFitOff), "off"));
-    assert(!std::strcmp(shadow_fit_name(kShadowFitQuantize), "quantize"));
-    assert(!std::strcmp(shadow_fit_name(kShadowFitTight), "tight"));
 
     std::puts("shadow_fit: ok");
     return 0;

@@ -2,7 +2,6 @@
 // registry (renderer_ext.h).
 #include "renderer.h"
 #include "renderer_ext.h"
-#include "shadow_fit.h"
 #include "../screenshot.h"
 #include "../audio_out.h"
 #include "../mods/save_folder_writes.h"
@@ -77,19 +76,6 @@ std::atomic<int> g_shadowDistance{[] {
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
-// shadow filtering (see renderer.h): off unless the Picture tab's setting says otherwise
-static std::atomic<int> g_shadowFiltering{0};
-int shadow_filtering() { return g_shadowFiltering.load(std::memory_order_relaxed); }
-void set_shadow_filtering(int level) {
-    const int v = std::clamp(level, 0, kShadowFilteringMax);
-    if (g_shadowFiltering.exchange(v) != v)
-        LOG("[render] shadow filtering %d (%s; the mask's next translation)", v,
-            v == 0 ? "off, the game's own lookup" : v == 1 ? "footprint-aware, 8 taps x 2 rows, 1.00x, up to 9 texels"
-            : v == 2 ? "footprint-aware, 12 taps x 2 rows, 1.25x, up to 13 texels"
-            : v == 3 ? "footprint-aware, 16 taps x 2 rows, 1.50x, up to 17 texels"
-            : v == 4 ? "footprint-aware, 20 taps x 3 rows, 1.75x, up to 21 texels"
-                     : "footprint-aware, 24 taps x 3 rows, 2.00x, up to 25 texels");
-}
 // the shadow map array's width (set by the deko backend when it sizes the array; see renderer.h)
 static std::atomic<int> g_shadowMapPixels{1024};
 int shadow_map_pixels() { return g_shadowMapPixels.load(std::memory_order_relaxed); }
@@ -99,24 +85,6 @@ void set_shadow_distance(int mode) {
     const int m = std::clamp(mode, int(kShadowDistanceDefault), int(kShadowDistanceCount) - 1);
     if (g_shadowDistance.exchange(m) != m)
         LOG("[render] shadow details %s (from the next shadow pass)", shadow_distance_name(m));
-}
-std::atomic<int> g_shadowFit{[] {
-    const char* e = std::getenv("WWHD_SHADOW_FIT");
-    const int m = shadow_fit_from_name(e);
-    return m >= 0 ? m : int(kShadowFitQuantize);
-}()};
-int shadow_fit() { return g_shadowFit.load(std::memory_order_relaxed); }
-void set_shadow_fit(int mode) {
-    const int m = std::clamp(mode, int(kShadowFitOff), int(kShadowFitTight));
-    if (g_shadowFit.exchange(m) != m)
-        LOG("[render] shadow fit %s (%s; from the next shadow pass; only with Shadow filtering on)", shadow_fit_name(m),
-            m == kShadowFitTight      ? "the slice's footprint held on a ladder (the middle/actor maps denser)"
-             : m == kShadowFitQuantize ? "the game's own crop side held on a ladder"
-                                       : "the game's per-frame side");
-}
-bool shadow_fit_active() {
-    return shadow_fit_enabled(g_shadowFit.load(std::memory_order_relaxed),
-                              g_shadowFiltering.load(std::memory_order_relaxed));
 }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");

@@ -206,44 +206,10 @@ void set_grass_distance(int distance);
 // pass, so a change applies from the next one. (The function and setting keep their "distance" names.)
 int shadow_distance();
 void set_shadow_distance(int mode);
-// The middle/actor cascades' (mode 2) cropped projection side: the game sizes their square crop from the
-// camera frustum slice's far-plane diagonal every shadow pass, so the map is re-rasterised on a new grid
-// every frame the camera moves - the middle pass's boil in motion (docs/shadow-middle-pass-plan.md).
-// tight holds the *slice's footprint* side instead of its diagonal (about a third more texels for the
-// middle/actor maps), quantize holds the game's own diagonal side; both a windowed peak on a coarse
-// ladder, never below what the slice needs. off is the game's own per-frame value for an A/B. The near
-// pass (cascade 0, mode 1) is never touched.
-// It only runs while the Picture tab's Shadow filtering is on (any level but 0, the setting's default): the
-// hold is the companion of the widened lookup, and with the game's own lookup the game's own crop stays, so
-// a fresh install's picture is exactly the game's.
-// gfx/shadow_fit.h; live; WWHD_SHADOW_FIT=off|quantize|tight at start; the Dev tab's row.
-int shadow_fit();
-void set_shadow_fit(int mode);
-// Whether the hold is really running: the mode above is not off and Shadow filtering is not off.
-bool shadow_fit_active();
 // The sun shadow map array's width in texels (1024 times the Shadow maps and distance factors): the
-// cascade projection's texel grid, and what Shadow filtering turns into a texel step (gfx/area_sample.h).
+// cascade projection's texel grid.
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);
-// Shadow filtering (the Picture tab; docs/shadow-sampling-breakdown.md 5 B0 / 8): a footprint-aware lookup
-// around each sun-shadow receiver sample. Close/magnified pixels (footprint <= 2 host texels) use the
-// game's single 2x2 compare; grazing/edge-on pixels overlap PCF taps spaced at most 1 host texel along the
-// footprint's major axis. Support width W = 2 + strength*(footprint - 2) texels (continuous at 2), with a
-// fixed tap count per level; when the minor footprint exceeds 2 texels, fixed rows along the perpendicular
-// eigenvector repeat the line. Per level (taps along major, rows along minor, footprint strength, max
-// support):
-//   0  off      the game's own two point compares (fastest; the default)
-//   1   8 taps, 2 rows, 1.00x  max 9 texels  (Low)
-//   2  12 taps, 2 rows, 1.25x  max 13 texels (Medium)
-//   3  16 taps, 2 rows, 1.50x  max 17 texels (High)
-//   4  20 taps, 3 rows, 1.75x  max 21 texels (Very high)
-//   5  24 taps, 3 rows, 2.00x  max 25 texels (Extreme, the softest and the most GPU time)
-// The spacing caps at 1 texel and the support at (taps + 1) texels; larger footprints are the documented
-// residual for a LOD/prefilter fallback. The mask is a shader variant per level, so a change re-translates
-// it once; one other variant stays cached, so flipping back is instant. Saved as switchShadowFiltering.
-constexpr int kShadowFilteringMax = 5;
-int shadow_filtering();
-void set_shadow_filtering(int level);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();
