@@ -500,3 +500,248 @@ possible.
   (`updateShadowView`, mode selection), `agl/ShadowCameraOverride.cpp` (mode 1 vs mode 2 light
   axes), `agl/gx2/GeometryProjection.cpp` (`initializeGeometryFrustum`, `mDiameter`, workspace
   projection), `build/mask_gl/239a8daca05e5fd9_ps.glsl` (mask dither/compare/receiver math).
+
+---
+
+## 9. Recommended implementation plan (staged)
+
+This plan keeps the existing near/middle work (crossfade, bias scaling) intact and builds the
+middle-pass stability fix around it. **The working tree currently has uncommitted near/middle
+changes (`shadow_bias.h`, crossfade, tight crop): coordinate with that work and do not overwrite
+it.** Implement the stages in order; each stage has an explicit fallback if the Outset check does
+not show the expected result.
+
+### Stage 0 — Measure before changing the picture (short, offline + Outset)
+
+Purpose: settle the two open numbers and make the first A/B decisive.
+
+1. **Instrument the crop diagnostic** (debug-only fields in `shadow_trace` `B` row / one-time
+   log; no player-facing option):
+   - full-slice projected bounds/centre/extents/depth from `mWorkspace.mCorners` (8 corners,
+     `mTransform`, `mProjection`);
+   - clipped-workspace bounds/centre used by `configureProjection`;
+   - offset `|center_clipped - center_full| / side` and whether the full slice fits inside the
+     current crop;
+   - `need`, `used`, `game`, band `far`, `cp[10]` depth span, and resize count per second.
+2. **Measure `mNoiseWidth` / `uf_remappedPS[19].x`** once (temporary log at uniform pack or mask
+   probe; remove before shipping). Record the value in the doc.
+3. **Decisive freeze-scale A/B on Outset village/beach** (debug build, not a ship candidate):
+   pin the middle crop side to its first value for the test and walk/turn through Outset with
+   `shadowtrace mark`. Expected: if middle waving/boil drops sharply, M1 (scale churn) is the
+   dominant remaining cause; residual waves indicate M3/M4/M5 and size the next stage.
+4. **Check the coverage gap**: capture a view in Outset where the visible casters are one-sided
+   (town on one side, sky/ocean on the other) and compare the full-slice projected bounds with
+   the current crop. If the slice is clipped, S2 is a correctness fix as well as stability.
+5. **Host tests**: keep `area_sample_test` and `shadow_crop_test` green; add tests for the new
+   pure helpers before touching the hook.
+
+Exit criteria: numbers recorded; freeze-scale result known; no visual conclusion drawn from
+sea/title saves.
+
+### Stage 1 — Stable crop side and full-slice crop geometry (S1 + S2, zero GPU cost)
+
+This is the primary fix. Do S2's geometry first inside the hook, then switch the side policy
+(S1) in the same or immediately following change.
+
+1. **Pure helpers in `runtime/src/gfx/shadow_crop.h`**:
+   - `shadow_crop_slice_bounds(corners, transform, projection, ...)`: project all 8 unclipped
+     corners, return projected `min/max x/y/z`, centre, extents and depth span (homogeneous
+     divide, finite checks; returns false on degenerate input).
+   - `shadow_crop_stable_side(bounds, corners, transform, projection, margin)`:
+     - first implementation: use the game's rotation-invariant `mWorkspace.mDiameter` (or the
+       max corner-pair distance computed from `mCorners`) as the side basis; optionally add a
+       rotation-invariant enclosing bound around the full-slice centre if tighter;
+     - do not use the live light-axis AABB max extent for the shipped side (it is the source of
+       the yaw ratchet);
+     - return `side * margin` with the coverage margin applied around the **full-slice centre**.
+   - Update `ShadowCropParams`/`shadow_crop_apply`:
+     - coarse ladder (start with `stepsPerOctave = 4..8`, not 16);
+     - growth headroom (`held = ladder(need * headroom)`, start `headroom = 1.10..1.15`);
+     - keep the 45-step window and shrink deadband (tune `shrinkSteps` to the coarser ladder,
+       e.g. 3-4 steps);
+     - keep the hard guard `if (held < need) held = need` so coverage can never shrink below
+       this frame's full-slice need.
+   - Tests in `runtime/tools/shadow_crop_test.cpp`: rotation of the frustum slice does not change
+     the side; a steady band increase of 10-20 % causes zero resizes with headroom; a real band
+     jump grows immediately; coverage invariant holds for arbitrary slice centre; degenerate
+     inputs fall back to the game value.
+2. **`runtime/src/interp_fx.cpp` `hook_027C8270`**:
+   - compute full-slice bounds from `mCorners` (the same data already read by
+     `crop_tight_side`);
+   - choose the held side with the new stable policy; write `ctx->mDiameter = use` for the
+     original call and restore the game value afterwards as today;
+   - after `f_027C8270_orig(c)` returns, patch `ctx + 0x284` (`mCroppedProjection`) rows 0/1/2
+     from the full-slice centre/side/depth (keep the game's host-texel `quantizeDown` rule for
+     the crop origin; use `scaleZ = 2/depthSpan` and the full-slice z translation);
+   - update `mCropOriginX/Y`/`mCropSpanX/Y` (`ctx+0x5A4..0x5B0`) to match the patched crop so
+     any reader stays consistent;
+   - keep the host-dimension substitution and the `mDiameter` restore; do not change cascade 0
+     (mode 1 early return).
+   - **Ordering check before shipping:** `collectProjectedBounds` composes `mSecondProjection`
+     from `mCroppedProjection` immediately after `configureProjection` returns
+     (`ShadowBoundsCollection.cpp:88-90`), so the patch in the hook must happen before that
+     composition (it does, since the hook wraps the call). Verify the cull job's
+     `027C93A8` path sees the same matrix/policy for both TV and GamePad contexts.
+3. **Diagnostics/AB**:
+   - keep a temporary dev-only env (e.g. `WWHD_SHADOW_CROP_STABLE=0`) to compare old tight side
+     vs new stable side on Outset; default the fix on for the test build; remove the env or leave
+     it as a documented test-only switch (not a player setting) before release;
+   - log `[shadow-crop]` only when `held` actually changes; expected in normal Outset walk/turn:
+     none after entering the stage, only on stage/camera cuts.
+4. **Fallback:** if the rotation-invariant side loses too much middle detail and worsens the
+   near/middle seam, implement the yaw-invariant support bound from §4 S1 (max over yaw of the
+   slice width along each light axis, computed from the 8 corners) instead of falling back to
+   the live tight side. Do not re-enable immediate growth on a fine ladder.
+
+Exit criteria: zero `[shadow-crop]` resizes during a normal Outset walk/turn; no clipped
+casters/receivers at map edges; middle shadow stability improved in the freeze-scale A/B;
+near/middle crossfade still works (shader untouched in this stage).
+
+### Stage 2 — World-space caster bias and stable depth range (S3, zero GPU cost)
+
+Do this after Stage 1 is verified and after coordinating with the in-progress
+`shadow_bias.h` change.
+
+1. **Hold/quantise the light-space depth range** for mode 2 using the full-slice z bounds from
+   Stage 1 (same coarse ladder/headroom policy as the side). Patch row 2 of `mCroppedProjection`
+   in `hook_027C8270` as part of the Stage 1 matrix patch if it is simple; otherwise add it
+   here. Expected effect: `cp[10]`/`cp[11]` no longer move with camera yaw/caster bounds.
+2. **Make the polygon-offset scale reference fixed**, not the near cascade's instantaneous
+   metrics:
+   - in `shadow_bias.h`/`update_shadow_bias_scales`, replace
+     `units = near.span/middle.span`, `slope = near.texel/middle.texel` with
+     `units = span(slice)/referenceSpan`, `slope = texel(slice)/referenceTexel`, where the
+     reference is a fixed constant or the held values from Stage 1;
+   - keep scaling only for shadow-map draws in `deko/draw.cpp`; keep the log line once.
+3. **Calibrate on Outset village/beach**: compare shadow edge offset/contact shadows on rocks,
+   bushes and sloped ground at near/middle; adjust the reference world bias only if acne or
+   peter-panning appears. Do not guess the coefficient; use the existing near/middle seam and a
+   known caster at a fixed camera pose.
+4. **AB**: `WWHD_SHADOW_STABLE`/existing levers unchanged; temporary dev-only bias-scale disable
+   for comparing against the old normalized `3/80` if needed.
+
+Exit criteria: no visible edge breathing while orbiting in place; no acne/peter-panning
+regression; both TV and GamePad contexts behave the same.
+
+### Stage 3 — Middle/far sampling stability (S4, then S5 if measured nonzero)
+
+Only start this after Stage 1/2 so the map grid/scale are stable first.
+
+1. **S4 per-layer minimum filter footprint** (`runtime/src/gfx/area_sample.h`,
+   `shaders_dk.cpp`):
+   - in `wwhdShadowKernel`, inspect layer `p.z`; keep layer 0's `smax <= 2` single-compare
+     bypass;
+   - for layer 1 (middle; optionally layer 2) use a small minimum support (start 3 host texels,
+     e.g. 4 overlapping taps) when `smax <= 2`; keep the existing continuous `W = 2 + strength*(smax-2)`
+     above 2;
+   - do not alter the game's dither offsets, layer, compare depth or 0.8/0.2 weights;
+   - update `area_sample_test` generated-source assertions; bump `kTransVersion`; verify
+     offline DKSH/UAM compile for 1024 and 2048.
+   - A/B on Outset rocks/bushes/sloped ground/far trees: check middle edge smoothing and
+     near sharpness; measure mask cost and run `perf_test.py` at stock clocks if kept.
+2. **S5 dither world-width normalisation** only if Stage 0 measured `mNoiseWidth != 0`:
+   - derive per-cascade world-per-UV from the selected shadow matrix rows (or add a verified
+     unused uniform slot) and scale the UV dither so the world-space penumbra radius matches
+     the near cascade;
+   - apply the same offsets to both cascades in the crossfade; keep the hash and two-compare
+     structure;
+   - bump `kTransVersion`; host tests; Outset A/B; perf check.
+3. **S7 cull/split alignment** (can be done independently, ideally before shipping 60/40 fps
+   modes): when `split_blend_on()` draws interpolated splits, give the worker cull job the same
+   interpolated values for that pass (copy into `mem::kFixShadowCam` slot or cull the union of
+   before/after bands). Verify with `WWHD_INTERP_SHADOW_SPLIT=0` on Outset at 60/40 fps.
+
+### Stage 4 — Receiver-side follow-up (S6, only if residual edge artifacts remain)
+
+Do not start unless Stage 3 leaves visible silhouette/halo instability on Outset. Start with the
+mask's farthest-of-4 depth choice and edge-aware normal; avoid changing the game's normal offset
+exponent until a dedicated A/B shows grazing-rock/bush artifacts. Keep this separate from the
+middle-pass map fixes so it can be reverted independently.
+
+### Verification checklist (Outset village/beach reference)
+
+- **No sea/title saves** for visual shadow evidence; use Outset village/beach and, for a
+  controlled camera test, the same standing/rotation spot from `shadowtrace-session.log` if it is
+  reachable from the reference save.
+- **Both surfaces**: TV and GamePad shadow contexts (per-context crop/centre/depth/bias state).
+- **Camera/player motions**: walk, run, turn in place, look down/up, change terrain height,
+  cross near/middle and middle/far seams, stand still while casters sway.
+- **Scenes**: rocks, bushes/foliage, grass/tree shadows, sloped ground, one-sided caster views
+  (town vs sky/ocean), actors near the seam, 60/40 fps blended passes.
+- **Logs**: `[shadow-filter]` line present; `[shadow-crop]` only on layout changes; no
+  `[shadow-fit]`/removed-mode lines; `shadowtrace` `B`/`M` show stable middle scale/centre/depth
+  except genuine cuts.
+- **Performance**: S1-S3/S7 should be CPU-only and show no measurable change; S4/S5 require
+  `perf_test.py` with stock clocks (CPU 1020 MHz, GPU 384 MHz profile) and the `[dk] clocks`
+  line checked. Do not keep a shader change that costs frame time.
+- **Rules**: no edits to `decomp/` or submodules; no screenshots; fresh-install player defaults
+  unchanged; temporary diagnostic/A-B switches are test-only and off by default/removed before
+  shipping.
+
+### Recommended landing order (smallest reviewable changes)
+
+1. **PR/change 1 — Stage 0 diagnostics + tests** (trace fields, `mNoiseWidth` measurement, host
+   tests for the new pure crop helpers; no picture change).
+2. **PR/change 2 — Stage 1 S2 geometry + S1 stable side/ladder/headroom** (one coherent change:
+   crop side/centre/depth from the full slice; new hold policy; test on Outset).
+3. **PR/change 3 — Stage 2 world-space bias + held depth range** (coordinate with the current
+   `shadow_bias.h` work; zero GPU cost).
+4. **PR/change 4 — Stage 3 S4 per-layer filter floor** (shader; perf-gated) and **S5** only if
+   `mNoiseWidth` is nonzero.
+5. **PR/change 5 — S7 split/cull alignment** (independent, low risk).
+6. **PR/change 6 — S6 receiver follow-up** only if residual artifacts justify it.
+
+This order tests the highest-impact, zero-GPU-cost causes (map scale/centre/depth/bias) before
+adding any shader work, and keeps each change revertible and measurable on the agreed Outset
+reference scene.
+
+---
+
+## 10. Implementation record
+
+### Stage 0/1 (started 2026-12-22)
+
+Implemented in the working tree (host tests and native NRO build passed; console/Outset
+verification pending):
+
+- `runtime/src/gfx/shadow_crop.h`:
+  - `ShadowCropBounds` and `shadow_crop_slice_bounds()`: project the 8 unclipped frustum-slice
+    corners (`mCorners`) through the light affine/projection, returning full-slice centre,
+    near-plane centre, extents and depth.
+  - `shadow_crop_stable_side()`: rotation-invariant maximum-over-yaw projected width along clip
+    x/y (exact corner-pair formula), times the 1.06 coverage margin; falls back to the 3D slice
+    diameter for non-orthographic projections; validates finite inputs.
+  - `shadow_crop_update_anchor()` / `shadow_crop_snap_center()`: keep a world-fixed texel grid
+    anchored at the slice's near-plane centre while the side is constant; on a side change keep
+    the old grid boundary nearest the new near-plane centre (so the grid at the near/middle seam
+    does not jump).
+  - `shadow_crop_patch_projection()`: patch the cropped projection (`correction * mProjection`)
+    to the full-slice centre, held side and depth.
+  - `ShadowCropParams`: 8-step-per-octave ladder, growth headroom 1.25 (first use/shrink use the
+    tight ladder), 6-step (~41%) shrink deadband, 45-step window. The old
+    `shadow_crop_tight_side()` remains for diagnostics/tests.
+- `runtime/src/interp_fx.cpp` (`hook_027C8270`):
+  - reads the full-slice bounds/stable side; uses the new side/hold policy for mode-2 cropped
+    cascades while **Consistent shadow detail** is on;
+  - after `f_027C8270_orig` returns, patches `mCroppedProjection` rows 0/1/2 and
+    `mCropOrigin*`/`mCropSpan*` to the full-slice crop before `collectProjectedBounds` composes
+    `mSecondProjection`; restores `mDiameter` and guest dimensions as before;
+  - records a `shadow_trace` `C` row with full-slice vs clipped-workspace centre/extents/depth
+    and the raw coverage ratio; the `B` row now logs the patched crop matrix.
+- `runtime/src/shadow_trace.{h,cpp}`: added `note_crop_bounds()` / `C` row.
+- `runtime/tools/shadow_crop_test.cpp`: updated for the new ladder/headroom and added tests for
+  slice bounds, rotation invariance, coverage (`stable >= tight`), projection patching, grid
+  anchor/snap and non-orthographic fallback.
+
+Checks run:
+
+- `shadow_crop_test`: `shadow_crop: ok` (pinned zig C++20).
+- `area_sample_test`: `area_sample: ok` (pinned zig C++20).
+- Native pinned-toolchain NRO build: `built build\switch-dk\wwhd.nro` (exit 0).
+- Console verification on Outset village (bench state `outset_village`, `shadowtrace on`):
+  camera turn and walk at constant band gave zero `[shadow-crop]` lines and a constant held
+  side; a 5 s run uphill changed band far from 1395 to ~3425 and caused 3 growth resizes
+  (`4466.7 -> 5792.6 -> 7512.1 -> 9742.0`) instead of the earlier 9, with coverage ratio max
+  0.85, no shader failures, 30 fps reported; `shadowtrace` turned off afterwards.
+  Remaining: `mNoiseWidth` measurement, freeze-scale A/B, Stage 2+ (world-space bias / held
+  depth range, per-layer filter floor, dither normalisation).

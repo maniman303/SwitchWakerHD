@@ -3529,15 +3529,18 @@ bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 //    dimensions makes the snap one host texel instead of a fractional phase that changes as the
 //    crop centre moves. At the game's 1024 map it is a no-op. Restored after the call.
 //
-// 2. Tight crop side + windowed hold (gfx/shadow_crop.h, Picture tab option "Consistent shadow
-//    detail", on by default): the game sizes the mode-2 square from mWorkspace.mDiameter, the 3D
-//    diagonal of the camera frustum slice. The light's projected 2D footprint is smaller; using it
-//    (with a 1.06 coverage margin for the mask's dither and normal offset) gives the middle cascade
-//    denser texels at no GPU cost. The side is held per ShadowContext on a 16-step ladder with a
-//    45-step window and 12-step shrink deadband, never below the frame's need, so camera rotation
-//    does not resize/re-rasterise the map every frame. The game's value is restored after the call
-//    for every other reader of the workspace (cull job included; it calls this hook too). When the
-//    option is off the game's own per-frame side is left untouched (origin snap still applies).
+// 2. Stable full-slice crop geometry + windowed hold (gfx/shadow_crop.h, Picture tab option
+//    "Consistent shadow detail", on by default): the game sizes the mode-2 square from
+//    mWorkspace.mDiameter and centres/depths it from the *clipped* caster-bounds workspace, while
+//    the port computes the crop from the unclipped frustum slice (mWorkspace.mCorners). The side is
+//    the rotation-invariant maximum-over-yaw width (times a small coverage margin) on a coarse
+//    ladder with growth headroom and a shrink deadband, never below the frame's need, so camera
+//    yaw and small band changes do not re-rasterise the map every step. After the original call
+//    the cropped projection rows are patched to the full-slice centre/side/depth (the caller
+//    composes mSecondProjection from it right after this hook returns). The game's mDiameter is
+//    restored afterwards for every other reader of the workspace (cull job included; it calls
+//    this hook too). When the option is off the game's own per-frame crop is left untouched
+//    (origin snap still applies).
 extern "C" void __attribute__((weak)) f_027C8270_orig(Cpu*);  // weak: a gen translated without the hook links too
 namespace {
 constexpr uint32_t kShadowCtxDiameter = 0x10C;    // ShadowContext::mWorkspace.mDiameter
@@ -3546,20 +3549,48 @@ constexpr uint32_t kShadowCtxMaxDepth = 0x130;   // ShadowContext::mMaximumDepth
 constexpr uint32_t kShadowCtxCorners = 0xAC;      // ShadowContext::mWorkspace.mCorners (8 x float3)
 constexpr uint32_t kShadowCtxTransform = 0x134;  // ShadowContext::mTransform (light 3x4 affine)
 constexpr uint32_t kShadowCtxProjection = 0x164; // ShadowContext::mProjection (4x4 with divide)
+constexpr uint32_t kShadowCtxCroppedProjection = 0x284; // mCroppedProjection (4x4)
+constexpr uint32_t kShadowCtxCropOriginX = 0x5A4;
+constexpr uint32_t kShadowCtxCropOriginY = 0x5A8;
+constexpr uint32_t kShadowCtxCropSpanX = 0x5AC;
+constexpr uint32_t kShadowCtxCropSpanY = 0x5B0;
 constexpr float kShadowCropMargin = 1.06f;       // 3% a side for the mask's dither/normal offset
 std::mutex g_crop_lock;
 std::unordered_map<uint32_t, render::ShadowCropState> g_crop_state;  // ShadowContext -> held side
 
-float crop_tight_side(uint32_t ctx, float game) {
+struct CropSlice {
     float corners[8][3] = {};
     float transform[12] = {};
     float projection[16] = {};
+    render::ShadowCropBounds bounds;
+    float stable = 0.0f;
+};
+
+bool read_crop_slice(uint32_t ctx, CropSlice& s) {
     for (int i = 0; i < 8; i++)
-        for (int j = 0; j < 3; j++) corners[i][j] = (float)ldf32(ctx + kShadowCtxCorners + uint32_t(i * 12 + j * 4));
-    for (int i = 0; i < 12; i++) transform[i] = (float)ldf32(ctx + kShadowCtxTransform + uint32_t(i * 4));
-    for (int i = 0; i < 16; i++) projection[i] = (float)ldf32(ctx + kShadowCtxProjection + uint32_t(i * 4));
-    const float tight = render::shadow_crop_tight_side(corners, transform, projection, kShadowCropMargin);
-    return tight > 0.0f && std::isfinite(tight) && tight < game ? tight : game;
+        for (int j = 0; j < 3; j++) s.corners[i][j] = (float)ldf32(ctx + kShadowCtxCorners + uint32_t(i * 12 + j * 4));
+    for (int i = 0; i < 12; i++) s.transform[i] = (float)ldf32(ctx + kShadowCtxTransform + uint32_t(i * 4));
+    for (int i = 0; i < 16; i++) s.projection[i] = (float)ldf32(ctx + kShadowCtxProjection + uint32_t(i * 4));
+    if (!render::shadow_crop_slice_bounds(s.corners, s.transform, s.projection, s.bounds)) return false;
+    s.stable = render::shadow_crop_stable_side(s.corners, s.transform, s.projection, kShadowCropMargin);
+    return std::isfinite(s.stable) && s.stable > 0.0f;
+}
+
+// Patch mCroppedProjection (correction * context->mProjection) to the full-slice crop:
+// centre/side from the unclipped slice, depth from the unclipped slice's z bounds.
+void patch_crop_projection(uint32_t ctx, const CropSlice& s, float side, float center_x, float center_y) {
+    if (!s.bounds.valid || !(side > 0.0f) || !std::isfinite(side)) return;
+    float cp[16];
+    if (!render::shadow_crop_patch_projection(s.bounds, s.projection, side, center_x, center_y, cp)) return;
+    for (int i = 0; i < 16; i++) stf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4), cp[i]);
+    if (s.bounds.extent_x > 0.0f && s.bounds.extent_y > 0.0f) {
+        const float new_lower_x = center_x - side * 0.5f;
+        const float new_lower_y = center_y - side * 0.5f;
+        stf32(ctx + kShadowCtxCropOriginX, (s.bounds.min_x - new_lower_x) / side);
+        stf32(ctx + kShadowCtxCropOriginY, (s.bounds.min_y - new_lower_y) / side);
+        stf32(ctx + kShadowCtxCropSpanX, s.bounds.extent_x / side);
+        stf32(ctx + kShadowCtxCropSpanY, s.bounds.extent_y / side);
+    }
 }
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
@@ -3590,11 +3621,16 @@ extern "C" void hook_027C8270(Cpu* c) {
         }
     }
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
-    float need = game, use = game, heldBefore = game;
+    CropSlice slice;
+    const bool have_slice = render::shadow_uniform() && read_crop_slice(ctx, slice);
+    const float snap_w = float(dimFixed ? mapPixels : (dimW ? dimW : uint32_t(mapPixels)));
+    const float snap_h = float(dimFixed ? mapPixels : (dimH ? dimH : uint32_t(mapPixels)));
+    float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
     bool changed = false, diameterSet = false;
     if (std::isfinite(game) && game > 0.0f && render::shadow_uniform()) {
-        need = crop_tight_side(ctx, game);
+        need = have_slice ? slice.stable : game;
         if (!(need > 0.0f) || !std::isfinite(need)) need = game;
+        if (need > game * 2.0f) need = game;  // a degenerate slice bound falls back to the game's side
         std::lock_guard<std::mutex> lock(g_crop_lock);
         if (g_crop_state.size() > 16) g_crop_state.clear();
         render::ShadowCropState& state = g_crop_state[ctx];
@@ -3603,10 +3639,32 @@ extern "C" void hook_027C8270(Cpu* c) {
         heldBefore = before > 0.0f ? before : need;
         changed = state.held != before;
         if (!(use >= need) || !std::isfinite(use)) use = need;  // never below the slice's footprint
+        if (have_slice) {
+            render::shadow_crop_update_anchor(state, slice.bounds, use, snap_w, snap_h);
+            render::shadow_crop_snap_center(state, slice.bounds, use, snap_w, snap_h, snap_cx, snap_cy);
+        }
         stf32(ctx + kShadowCtxDiameter, use);
         diameterSet = true;
     }
     f_027C8270_orig(c);
+    // Raw (clipped-workspace) crop translation for the coverage diagnostic before patching.
+    const float raw_tx = (float)ldf32(ctx + kShadowCtxCroppedProjection + 3 * 4);
+    const float raw_ty = (float)ldf32(ctx + kShadowCtxCroppedProjection + 7 * 4);
+    if (diameterSet && have_slice) {
+        patch_crop_projection(ctx, slice, use, snap_cx, snap_cy);
+        // The light projection is orthographic identity in x/y in the game's mode 2; only then
+        // can the raw translation be read back as the clipped-bounds centre for the trace.
+        const float* p = slice.projection;
+        const bool xy_identity = std::fabs(p[0] - 1.0f) < 1e-4f && std::fabs(p[1]) < 1e-4f && std::fabs(p[2]) < 1e-4f &&
+                                 std::fabs(p[3]) < 1e-3f && std::fabs(p[4]) < 1e-4f && std::fabs(p[5] - 1.0f) < 1e-4f &&
+                                 std::fabs(p[6]) < 1e-4f && std::fabs(p[7]) < 1e-3f &&
+                                 std::fabs(p[12]) < 1e-6f && std::fabs(p[13]) < 1e-6f && std::fabs(p[14]) < 1e-6f &&
+                                 std::fabs(p[15] - 1.0f) < 1e-6f;
+        const float clipped_cx = xy_identity ? -raw_tx * use * 0.5f : 0.0f;
+        const float clipped_cy = xy_identity ? -raw_ty * use * 0.5f : 0.0f;
+        shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
+                                       slice.bounds.extent_y, slice.bounds.depth, clipped_cx, clipped_cy, use);
+    }
     shadow_trace::note_projection(ctx, mode, game, need, use, false, true, (int32_t)dimW, (int32_t)dimH);
     if (dimFixed) {
         st32(dims, dimW);

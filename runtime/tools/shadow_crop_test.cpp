@@ -1,20 +1,40 @@
-// Tests for gfx/shadow_crop.h: the always-on tight shadow crop side and its windowed hold.
+// Tests for gfx/shadow_crop.h: full-slice crop bounds, the rotation-invariant side and the
+// windowed ladder/headroom hold.
 #include "gfx/shadow_crop.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 namespace {
 using namespace render;
 
-constexpr float kSteps = 16.0f;
-constexpr float kStep = 1.0442738f;  // 2^(1/16)
+constexpr float kSteps = 8.0f;
+constexpr float kStep = 1.0905077f;  // 2^(1/8)
 
 bool close(float a, float b, float eps = 1e-4f) {
     return std::fabs(a - b) <= eps * std::fmax(1e-6f, std::fmax(std::fabs(a), std::fabs(b)));
 }
 bool on_ladder(float v) { return close(shadow_crop_ladder(v, kSteps), v, 1e-5f); }
+
+void make_corners(float corners[8][3]) {
+    for (int i = 0; i < 8; i++) {
+        const bool far = i >= 4;
+        corners[i][0] = (i == 1 || i == 2 || i == 5 || i == 6) ? (far ? 3.0f : 0.5f) : (far ? -3.0f : -0.5f);
+        corners[i][1] = (i == 2 || i == 3 || i == 6 || i == 7) ? (far ? 1.5f : 0.5f) : (far ? -1.5f : -0.5f);
+        corners[i][2] = far ? 8.0f : 2.0f;
+    }
+}
+
+void rotate_y(float corners[8][3], float angle) {
+    const float c = std::cos(angle), s = std::sin(angle);
+    for (int i = 0; i < 8; i++) {
+        const float x = corners[i][0], z = corners[i][2];
+        corners[i][0] = c * x + s * z;
+        corners[i][2] = -s * x + c * z;
+    }
+}
 }  // namespace
 
 int main() {
@@ -39,23 +59,26 @@ int main() {
         assert(shadow_crop_ladder(-3.0f, kSteps) == -3.0f);
     }
 
-    // ---- first frame: on the ladder, never below the need
+    // ---- first frame: on the ladder without headroom, never below the need
     {
         ShadowCropState s;
-        const float a = shadow_crop_apply(s, 1000.0f, 100);
-        assert(a >= 1000.0f && on_ladder(a));
-        for (int i = 1; i < 40; i++) assert(shadow_crop_apply(s, 1000.0f, 100 + i) == a);
+        ShadowCropParams p;
+        const float a = shadow_crop_apply(s, 1000.0f, 100, p);
+        assert(a >= 1000.0f && a <= 1000.0f * kStep + 1e-3f);
+        assert(on_ladder(a));
+        for (int i = 1; i < 40; i++) assert(shadow_crop_apply(s, 1000.0f, 100 + i, p) == a);
     }
 
     // ---- a wobbling band inside one ladder step stops resizing after at most one step up
     {
         ShadowCropState s;
+        ShadowCropParams p;
         const float base = 3000.0f;
-        float held = shadow_crop_apply(s, base, 100);
+        float held = shadow_crop_apply(s, base, 100, p);
         int changes = 0;
         for (int i = 0; i < 200; i++) {
             const float need = base * (1.0f + 0.01f * std::sin(float(i)));
-            const float out = shadow_crop_apply(s, need, 100 + i);
+            const float out = shadow_crop_apply(s, need, 100 + i, p);
             assert(out >= need);
             if (out != held) {
                 changes++;
@@ -66,17 +89,38 @@ int main() {
         assert(on_ladder(held));
     }
 
-    // ---- growth is immediate when need exceeds the held side
+    // ---- growth headroom absorbs a boom change; exceeding the held side grows at once
     {
         ShadowCropState s;
-        const float held = shadow_crop_apply(s, 1000.0f, 100);
-        assert(shadow_crop_apply(s, 1010.0f, 101) == held);
-        const float grown = shadow_crop_apply(s, 1200.0f, 102);
-        assert(grown > 1200.0f && grown > held && on_ladder(grown));
-        assert(shadow_crop_apply(s, 1200.0f, 103) == grown);
+        ShadowCropParams p;
+        const float held = shadow_crop_apply(s, 1000.0f, 100, p);
+        assert(held >= 1000.0f && held <= 1000.0f * kStep + 1e-3f);
+        assert(shadow_crop_apply(s, 1010.0f, 101, p) == held);
+        assert(shadow_crop_apply(s, held - 1.0f, 102, p) == held);
+        const float need = held + 10.0f;
+        const float grown = shadow_crop_apply(s, need, 103, p);
+        assert(grown > held && grown >= need * p.headroom && on_ladder(grown));
+        assert(shadow_crop_apply(s, need, 104, p) == grown);
     }
 
-    // ---- the peak decays; shrink only after the window and past the 12-step deadband
+    // ---- after a growth with headroom, a steady band holds the headroom side (no churn)
+    {
+        ShadowCropState s;
+        ShadowCropParams p;
+        const float held0 = shadow_crop_apply(s, 1000.0f, 100, p);
+        const float need = 1200.0f;
+        const float grown = shadow_crop_apply(s, need, 101, p);
+        assert(grown > held0 && grown >= need * p.headroom);
+        for (uint64_t step = 102; step < 102 + 2 * p.windowSteps; step++)
+            assert(shadow_crop_apply(s, need, step, p) == grown);
+        // a drop past the deadband shrinks after the window to the tight ladder
+        float shrunk = grown;
+        for (uint64_t step = 102 + 2 * p.windowSteps; step < 102 + 4 * p.windowSteps; step++)
+            shrunk = shadow_crop_apply(s, 500.0f, step, p);
+        assert(shrunk < grown && shrunk >= 500.0f && shrunk == shadow_crop_ladder(500.0f, kSteps));
+    }
+
+    // ---- the peak settles after the window once need has stayed below the held side
     {
         ShadowCropState s;
         ShadowCropParams p;
@@ -84,9 +128,9 @@ int main() {
         const float held = shadow_crop_apply(s, 2000.0f, 100, p);
         assert(shadow_crop_apply(s, 800.0f, 110, p) == held);
         assert(shadow_crop_apply(s, 800.0f, 140, p) == held);
-        assert(shadow_crop_apply(s, 1800.0f, 150, p) == held);
-        const float shrunk = shadow_crop_apply(s, 800.0f, 200, p);
+        const float shrunk = shadow_crop_apply(s, 800.0f, 145, p);
         assert(shrunk < held && shrunk >= 800.0f && on_ladder(shrunk));
+        assert(shrunk == shadow_crop_ladder(800.0f, kSteps));
     }
 
     // ---- never below the need over a random walk of a moving band
@@ -109,12 +153,13 @@ int main() {
     // ---- a big change is taken at once
     {
         ShadowCropState s;
-        const float small = shadow_crop_apply(s, 1000.0f, 100);
-        const float big = shadow_crop_apply(s, 3000.0f, 101);
+        ShadowCropParams p;
+        const float small = shadow_crop_apply(s, 1000.0f, 100, p);
+        const float big = shadow_crop_apply(s, 3000.0f, 101, p);
         assert(big >= 3000.0f && big > small);
     }
 
-    // ---- windowSteps 0: quantise each need with no window peak
+    // ---- windowSteps 0: quantise each need with no window, hold or headroom
     {
         ShadowCropState s;
         ShadowCropParams p;
@@ -128,28 +173,53 @@ int main() {
     // ---- a step going backwards (loaded state) starts a new window
     {
         ShadowCropState s;
-        const float held = shadow_crop_apply(s, 1000.0f, 100);
-        const float after = shadow_crop_apply(s, 3000.0f, 5);
+        ShadowCropParams p;
+        const float held = shadow_crop_apply(s, 1000.0f, 100, p);
+        const float after = shadow_crop_apply(s, 3000.0f, 5, p);
         assert(after >= 3000.0f && after > held);
     }
 
     // ---- degenerate inputs are returned unchanged
     {
         ShadowCropState s;
-        assert(std::isnan(shadow_crop_apply(s, std::nanf(""), 1)));
-        assert(shadow_crop_apply(s, 0.0f, 2) == 0.0f);
-        assert(shadow_crop_apply(s, -10.0f, 3) == -10.0f);
+        ShadowCropParams p;
+        assert(std::isnan(shadow_crop_apply(s, std::nanf(""), 1, p)));
+        assert(shadow_crop_apply(s, 0.0f, 2, p) == 0.0f);
+        assert(shadow_crop_apply(s, -10.0f, 3, p) == -10.0f);
     }
 
-    // ---- the tight side: the projected footprint, not the 3D diagonal
+    // ---- slice bounds: projected min/max, centre, extents and depth
     {
         float corners[8][3];
-        for (int i = 0; i < 8; i++) {
-            const bool far = i >= 4;
-            corners[i][0] = (i == 1 || i == 2 || i == 5 || i == 6) ? (far ? 3.0f : 0.5f) : (far ? -3.0f : -0.5f);
-            corners[i][1] = (i == 2 || i == 3 || i == 6 || i == 7) ? (far ? 1.5f : 0.5f) : (far ? -1.5f : -0.5f);
-            corners[i][2] = far ? 8.0f : 2.0f;
-        }
+        make_corners(corners);
+        float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        ShadowCropBounds b;
+        assert(shadow_crop_slice_bounds(corners, unit, identity, b));
+        assert(b.valid);
+        assert(close(b.min_x, -3.0f) && close(b.max_x, 3.0f));
+        assert(close(b.min_y, -1.5f) && close(b.max_y, 1.5f));
+        assert(close(b.min_z, 2.0f) && close(b.max_z, 8.0f));
+        assert(close(b.center_x, 0.0f) && close(b.center_y, 0.0f));
+        assert(close(b.extent_x, 6.0f) && close(b.extent_y, 3.0f) && close(b.depth, 6.0f));
+
+        float moved[12] = {1, 0, 0, 100, 0, 1, 0, -50, 0, 0, 1, 7};
+        ShadowCropBounds bm;
+        assert(shadow_crop_slice_bounds(corners, moved, identity, bm));
+        assert(close(bm.center_x, 100.0f) && close(bm.center_y, -50.0f));
+        assert(close(bm.min_z, 9.0f) && close(bm.max_z, 15.0f));
+        assert(close(bm.extent_x, b.extent_x) && close(bm.depth, b.depth));
+
+        float scaled[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1};
+        ShadowCropBounds bs;
+        assert(shadow_crop_slice_bounds(corners, unit, scaled, bs));
+        assert(close(bs.extent_x, 12.0f) && close(bs.extent_y, 6.0f) && close(bs.depth, 12.0f));
+    }
+
+    // ---- the tight side: the current light-axis footprint, not the 3D diagonal
+    {
+        float corners[8][3];
+        make_corners(corners);
         float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         const float side = shadow_crop_tight_side(corners, unit, identity, 1.0f);
@@ -162,13 +232,7 @@ int main() {
         assert(close(shadow_crop_tight_side(corners, unit, scaled, 1.0f), 12.0f));
         float turned[16] = {0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         assert(close(shadow_crop_tight_side(corners, unit, turned, 1.0f), 6.0f));
-        float diagonal = 0.0f;
-        for (int a = 0; a < 8; a++)
-            for (int b = a + 1; b < 8; b++) {
-                const float dx = corners[a][0] - corners[b][0], dy = corners[a][1] - corners[b][1],
-                            dz = corners[a][2] - corners[b][2];
-                diagonal = std::max(diagonal, std::sqrt(dx * dx + dy * dy + dz * dz));
-            }
+        float diagonal = shadow_crop_diameter(corners);
         assert(diagonal > side);
         corners[3][0] = std::nanf("");
         assert(shadow_crop_tight_side(corners, unit, identity, 1.06f) == 0.0f);
@@ -178,29 +242,144 @@ int main() {
         assert(shadow_crop_tight_side(corners, unit, no_depth, 1.06f) == 0.0f);
     }
 
-    // ---- the tight footprint swings ~25% while yawing; the 12-step deadband holds it
+    // ---- stable side: rotation-invariant under camera yaw, and >= the current footprint
+    {
+        float corners[8][3];
+        make_corners(corners);
+        float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        const float stable = shadow_crop_stable_side(corners, unit, identity, 1.0f);
+        // max over yaw of the x/z footprint width: the largest horizontal corner pair distance
+        float expected = 0.0f;
+        for (int a = 0; a < 8; a++)
+            for (int b = a + 1; b < 8; b++) {
+                const float dx = corners[a][0] - corners[b][0], dz = corners[a][2] - corners[b][2];
+                expected = std::max(expected, std::sqrt(dx * dx + dz * dz));
+            }
+        assert(close(stable, expected, 1e-4f));
+        assert(stable >= shadow_crop_tight_side(corners, unit, identity, 1.0f));
+        assert(close(shadow_crop_stable_side(corners, unit, identity, 1.06f), stable * 1.06f));
+
+        float moved[12] = {1, 0, 0, 100, 0, 1, 0, -50, 0, 0, 1, 7};
+        assert(close(shadow_crop_stable_side(corners, moved, identity, 1.0f), stable));
+
+        for (float angle : {0.3f, 1.5707963f, 2.1f, 4.2f}) {
+            float rotated[8][3];
+            std::memcpy(rotated, corners, sizeof rotated);
+            rotate_y(rotated, angle);
+            assert(close(shadow_crop_stable_side(rotated, unit, identity, 1.0f), stable, 1e-3f));
+            assert(shadow_crop_stable_side(rotated, unit, identity, 1.0f) >=
+                   shadow_crop_tight_side(rotated, unit, identity, 1.0f) - 1e-3f);
+        }
+
+        // non-orthographic projection falls back to the rotation-invariant 3D diameter
+        float perspective[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
+        assert(close(shadow_crop_stable_side(corners, unit, perspective, 1.0f),
+                     shadow_crop_diameter(corners)));
+
+        corners[3][0] = std::nanf("");
+        assert(shadow_crop_stable_side(corners, unit, identity, 1.06f) == 0.0f);
+        corners[3][0] = 0.0f;
+        assert(shadow_crop_stable_side(corners, unit, identity, 0.0f) == 0.0f);
+    }
+
+    // ---- cropped projection patch: full-slice centre/side/depth and host-texel grid anchor
+    {
+        float corners[8][3];
+        make_corners(corners);
+        float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        ShadowCropBounds b;
+        assert(shadow_crop_slice_bounds(corners, unit, identity, b));
+        assert(close(b.near_center_x, 0.0f) && close(b.near_center_y, 0.0f));
+        ShadowCropState st;
+        shadow_crop_update_anchor(st, b, 8.0f, 1024.0f, 1024.0f);
+        float cx, cy;
+        shadow_crop_snap_center(st, b, 8.0f, 1024.0f, 1024.0f, cx, cy);
+        assert(close(cx, b.center_x) && close(cy, b.center_y));
+        float cp[16];
+        assert(shadow_crop_patch_projection(b, identity, 8.0f, cx, cy, cp));
+        assert(close(cp[0], 0.25f) && close(cp[5], 0.25f) && close(cp[10], 2.0f / 6.0f));
+        assert(close(cp[3], 0.0f) && close(cp[7], 0.0f) && close(cp[11], -(8.0f + 2.0f) / 6.0f));
+        assert(close(cp[15], 1.0f));
+
+        // moved slice: centre 100,-50; translation is -2*centre/side
+        float moved[12] = {1, 0, 0, 100, 0, 1, 0, -50, 0, 0, 1, 7};
+        ShadowCropBounds bm;
+        assert(shadow_crop_slice_bounds(corners, moved, identity, bm));
+        assert(shadow_crop_patch_projection(bm, identity, 8.0f, bm.center_x, bm.center_y, cp));
+        assert(close(cp[3], -2.0f * 100.0f / 8.0f) && close(cp[7], -2.0f * -50.0f / 8.0f));
+        assert(close(cp[11], -(15.0f + 9.0f) / 6.0f));
+
+        // composes with a scaled light projection (correction * projection)
+        float scaled[16] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1};
+        ShadowCropBounds bs;
+        assert(shadow_crop_slice_bounds(corners, unit, scaled, bs));
+        assert(shadow_crop_patch_projection(bs, scaled, 12.0f, bs.center_x, bs.center_y, cp));
+        assert(close(cp[0], 2.0f / 12.0f * 2.0f) && close(cp[5], 2.0f / 12.0f * 2.0f));
+        assert(close(cp[10], 2.0f / 12.0f * 2.0f));
+
+        assert(!shadow_crop_patch_projection(b, identity, 0.0f, 0.0f, 0.0f, cp));
+        float bad[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        bad[4] = std::nanf("");
+        assert(!shadow_crop_patch_projection(b, bad, 8.0f, 0.0f, 0.0f, cp));
+    }
+
+    // ---- texel-grid anchor: fixed while side is constant, boundary preserved on a resize
+    {
+        float corners[8][3];
+        make_corners(corners);
+        float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        ShadowCropBounds b;
+        assert(shadow_crop_slice_bounds(corners, unit, identity, b));
+        ShadowCropState st;
+        const float side1 = 8.0f, snap = 1024.0f;
+        shadow_crop_update_anchor(st, b, side1, snap, snap);
+        assert(st.anchor_valid && close(st.anchor_x, b.near_center_x));
+        // move the centre by 3.3 texels: snapped back to the same grid (anchor + 3 spacings)
+        ShadowCropBounds moved = b;
+        const float sp1 = side1 / snap;
+        moved.center_x = b.center_x + 3.3f * sp1;
+        float cx, cy;
+        shadow_crop_snap_center(st, moved, side1, snap, snap, cx, cy);
+        assert(close(cx - b.center_x, 3.0f * sp1, 1e-4f));
+        // same side again: anchor unchanged
+        const float ax = st.anchor_x, ay = st.anchor_y;
+        shadow_crop_update_anchor(st, b, side1, snap, snap);
+        assert(st.anchor_x == ax && st.anchor_y == ay);
+
+        // side change: the old grid boundary nearest the new near centre is preserved
+        ShadowCropBounds next = b;
+        next.near_center_x = st.anchor_x + 1.2f * sp1;  // nearest old boundary is anchor + 1*sp1
+        const float side2 = 10.0f;
+        shadow_crop_update_anchor(st, next, side2, snap, snap);
+        assert(close(st.anchor_x, ax + 1.0f * sp1, 1e-4f));
+        assert(close(st.anchor_y, ay, 1e-4f));
+        const float sp2 = side2 / snap;
+        shadow_crop_snap_center(st, next, side2, snap, snap, cx, cy);
+        const float steps = (cx - st.anchor_x) / sp2;
+        assert(close(steps, std::round(steps), 1e-3f));
+    }
+
+    // ---- a stable band holds the side; a real drop settles to the tight ladder
     {
         ShadowCropState s;
         ShadowCropParams p;
         const float held = shadow_crop_apply(s, 10265.0f, 1000, p);
-        assert(held >= 10265.0f && on_ladder(held));
+        assert(held >= 10265.0f && held <= 10265.0f * kStep + 1e-3f && on_ladder(held));
         int changes = 0;
         for (uint64_t step = 1001; step < 1001 + 45 * 8; step++) {
-            const float phase = 6.2831853f * float((step - 1000) % 60) / 60.0f;
-            const float need = 7804.0f + 0.5f * (10265.0f - 7804.0f) * (1.0f + std::sin(phase));
-            const float out = shadow_crop_apply(s, need, step, p);
-            assert(out >= need);
+            const float out = shadow_crop_apply(s, 10265.0f, step, p);
+            assert(out >= 10265.0f);
             if (out != held) changes++;
         }
         assert(changes == 0);
-        for (uint64_t step = 1001 + 45 * 8; step < 1001 + 45 * 12; step++) {
-            const float still = shadow_crop_apply(s, 7500.0f, step, p);
-            assert(still == held);
-        }
         float shrunk = held;
-        const uint64_t step = 1001 + 45 * 12;
+        const uint64_t step = 1001 + 45 * 8;
         for (int i = 0; i < 2 * 45; i++) shrunk = shadow_crop_apply(s, 5500.0f, step + uint64_t(i), p);
         assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
+        assert(shrunk == shadow_crop_ladder(5500.0f, kSteps));
     }
 
     std::puts("shadow_crop: ok");

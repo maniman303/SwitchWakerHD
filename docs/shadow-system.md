@@ -55,7 +55,7 @@ shadow detail option:
 - **Consistent shadow detail** (default on):
   - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
     smoothstep over ±10% of the first split; see section 4);
-  - the tight mode-2 crop side + windowed hold (`gfx/shadow_crop.h`, `hook_027C8270`; see
+  - the stable mode-2 crop geometry and side hold (`gfx/shadow_crop.h`, `hook_027C8270`; see
     section 3.2);
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
 - the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
@@ -204,18 +204,30 @@ texel grid change phase every time the crop centre crosses a step while walking 
 - at 1024 it is a no-op (no stores, no log), so a fresh Default install's math is unchanged;
 - records a `shadow_trace` `B` row when tracing is on.
 
-The tight crop side and hold are applied to the same mode-2 cascades (middle and actor) through
-`gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on (default). The game's
-`mWorkspace.mDiameter` square (the 3D diagonal of the camera frustum slice) is replaced for the
-call by the smaller 2D light-space footprint side (`shadow_crop_tight_side`, 8 workspace corners
-through the light affine/projection, times 1.06 margin for the mask's dither/normal offset).
-The side is held per `ShadowContext` on a 16-step-per-octave ladder with a 1.5 s (45 logic
-step) peak window and 12-step shrink deadband; it grows immediately when the frame needs more
-and is never below the current need. The game's `mDiameter` is restored after the call, the
-origin snap above still runs, and the worker cull job calls the same hook/state. A resize logs
-`[shadow-crop] XXXXXXXX crop side A -> B (game G, tight T, band far F)`; `shadow_trace` `B` rows
-record the real game/need/used values. If the running `build/gen` was translated without the
-`027C8270` hook, the loop logs once:
+The stable crop geometry and side hold are applied to the same mode-2 cascades (middle and
+actor) through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on
+(default). The crop is computed from the unclipped frustum slice (`mWorkspace.mCorners`), not
+from the clipped caster-bounds workspace:
+
+- the side (`shadow_crop_stable_side`) is the rotation-invariant maximum, over camera yaw about
+  world up, of the projected slice width along the light's two axes, times the 1.06 coverage
+  margin; camera yaw no longer changes it (non-orthographic light projections fall back to the
+  slice's 3D diameter);
+- the side is held per `ShadowContext` on an 8-step-per-octave ladder with a 1.5 s (45 logic
+  step) peak window: first use and shrink use the tight ladder, growth past the held side uses
+  the 1.25 headroom ladder, and shrink waits for the ~41% (6-step) deadband; the held side is
+  never below the current need;
+- after the original call the hook patches `mCroppedProjection` rows 0/1/2 to the full-slice
+  centre, held side and full-slice depth bounds, before the caller composes `mSecondProjection`;
+  the crop centre is snapped to a world-fixed texel grid anchored at the slice's near-plane
+  centre (the grid boundary nearest the near/middle seam is preserved across a side change), and
+  `mCropOrigin*`/`mCropSpan*` are updated; the game's `mDiameter` is restored after the call, and
+  the worker cull job calls the same hook/state.
+
+A resize logs `[shadow-crop] XXXXXXXX crop side A -> B (game G, tight T, band far F)`; `shadow_trace`
+`B` rows record the real game/need/used values and `C` rows record the full-slice vs
+clipped-workspace crop centre/extents and raw coverage ratio. If the running `build/gen` was
+translated without the `027C8270` hook, the loop logs once:
 `[shadow-fit] build/gen has no 027C8270 hook ... rebuild with make_sd.py`.
 
 `render::shadow_map_pixels()` is a simple atomic in `renderer.cpp` (default 1024), set by
@@ -419,7 +431,7 @@ Known limits of the filter (do not treat as fixed):
 | Control | Effect |
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
-| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates tight held mode-2 crop + near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
+| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates stable held full-slice mode-2 crop + near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
 | `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
@@ -438,6 +450,8 @@ off, no picture change):
 - `B`: each `configureProjection` call with real dimensions (1x1 reset calls skipped): context,
   mode, width/height, crop flag, game/need/used diameter, host map pixels, crop origin/span,
   cropped matrix;
+- `C`: the full-slice vs clipped-workspace crop centre/extents, depth and raw coverage ratio
+  (stable-crop coverage diagnostic);
 - `M`: per active pass, each cascade's view mode and uploaded 4x4 environment matrix;
 - `MARK`, `START`, `STOP` boundaries and wall time/logic step/pass.
 

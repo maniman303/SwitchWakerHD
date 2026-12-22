@@ -1,6 +1,7 @@
 // Sun-shadow diagnostic trace (see shadow_trace.h and docs/shadow-far-edge-waves.md).
 #include "shadow_trace.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -176,6 +177,23 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
         double(t), ctx, realMode, (int)width, (int)height, crop ? 1 : 0, lowMiddle ? 1 : 0, double(gameDiam),
         double(needDiam), double(used), double(diam), mapPx, double(minD), double(maxD), double(cropOx),
         double(cropOy), double(cropSx), double(cropSy), cpm);
+}
+
+void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, float fullEy, float fullDepth,
+                      float clippedCx, float clippedCy, float side) {
+    if (!active()) return;
+    const uint64_t seq = seq_next();
+    const uint64_t ms = now_ms();
+    const uint64_t step = interp::logic_steps();
+    const uint64_t pass = interp::pass_count();
+    const float half = side > 0.0f ? side * 0.5f : 0.0f;
+    const float dx = std::fabs(clippedCx - fullCx), dy = std::fabs(clippedCy - fullCy);
+    const float cover = half > 0.0f ? std::max((dx + fullEx * 0.5f) / half, (dy + fullEy * 0.5f) / half) : 0.0f;
+    LOG("[shadow-trace] C seq=%llu ms=%llu step=%llu pass=%llu ctx=%08X fullC=%.3f,%.3f fullE=%.3f,%.3f depth=%.3f "
+        "clipC=%.3f,%.3f offset=%.3f,%.3f side=%.3f cover=%.3f",
+        (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, ctx,
+        double(fullCx), double(fullCy), double(fullEx), double(fullEy), double(fullDepth), double(clippedCx),
+        double(clippedCy), double(dx), double(dy), double(side), double(cover));
 }
 
 void note_pass(uint32_t layer) {

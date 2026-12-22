@@ -17,6 +17,9 @@ void mark(const char* text);
 // hook_027C8270 after configureProjection returns: the context has the written projection/crop fields.
 void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam, float usedDiam, bool lowMiddle,
                      bool cropEnabled, int32_t width, int32_t height);
+// hook_027C8270: full-slice vs clipped-workspace crop centre/extents and the raw coverage check.
+void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, float fullEy, float fullDepth,
+                      float clippedCx, float clippedCy, float side);
 // hook_02736C10 (drawShadowPass) returned for `layer`
 void note_pass(uint32_t layer);
 }  // namespace shadow_trace
