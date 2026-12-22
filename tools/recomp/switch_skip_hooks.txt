@@ -50,9 +50,8 @@
 # 02732D3C is kept on the Switch too: `hook_02732D3C`'s `__SWITCH__` branch is the "Radial screen blur"
 # built-in mod's trigger (it posts the game's frame-blur rate to deko3d); without the hook that mod never
 # fires (its shaders load, nothing requests them). Its interp blend is off on the Switch anyway.
-# 02736C10, 027987BC and 027FB678 are kept on the Switch: they also apply the Picture tab's Shadow
-# distance (Default/High/Very high, docs/shadow-distance-plan.md), not only the 60 fps interpolation
-# blend.
+# 02736C10, 027987BC and 027FB678 are kept on the Switch: they also apply the shadow-cascade
+# stability/interpolation hooks (docs/shadow-system.md), not only the 60 fps interpolation blend.
 027C93A8  # interp.cpp: shadow cascade setup (worker): the step's exact camera on passes before a logic pass (inte
 027F093C  # j3d_draw_guard.cpp: J3DDrawBuffer::frameInit
 027F0C14  # j3d_draw_guard.cpp: J3DDrawBuffer::entryZSort: a packet in a bucket already is not entered again

@@ -1,5 +1,12 @@
 # Shadow details (formerly Shadow distance): the Picture tab setting and how the HD cascades work
 
+> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
+> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
+> current system is Default-only plus the Picture tab's Shadow maps option. See
+> [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
+> `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+
+
 Status: **implemented** (2026-12-02); renamed to **Shadow details** and revised 2026-12-03: the choices are
 now **Default / Continuous / Continuous+ / Detailed**, the old **High** option is **removed** (a saved "high"
 reads as Default), and **Low** became **Continuous** (the near pass removed, cascade 1 covers the game's near

@@ -15,8 +15,6 @@
 #include <cstdint>
 #include <string>
 
-#include "shadow_distance.h"
-
 namespace render {
 
 enum class Api : int { Metal = 0, Vulkan = 1, Platform = 2 };
@@ -201,12 +199,7 @@ void set_bloom_strength(float strength);
 // Tall grass draw distance (Vulkan): patches farther than this from the camera are not drawn; 0 draws all, as the original.
 int grass_distance();
 void set_grass_distance(int distance);
-// Shadow details (the Picture tab; docs/shadow-distance-plan.md): the cascade split distances and fade
-// ranges the HD shadow pass uses. Default/Continuous/Continuous+/Detailed; the value is read at each shadow
-// pass, so a change applies from the next one. (The function and setting keep their "distance" names.)
-int shadow_distance();
-void set_shadow_distance(int mode);
-// The sun shadow map array's width in texels (1024 times the Shadow maps and distance factors): the
+// The sun shadow map array's width in texels (1024 times the Shadow maps scale): the
 // cascade projection's texel grid.
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);

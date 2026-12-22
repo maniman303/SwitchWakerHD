@@ -385,6 +385,64 @@ void test_shadow_edges() {
     assert(two.find("passPixelColor0 = vec4(R0f.x, R0f.y, R0f.z, R0f.w);") != std::string::npos);
 }
 
+// Built-in always-on footprint-aware sun-shadow lookup: pure config/plan math and the generated
+// helper rewrite. Both dithered calls must be found and rewritten; anything else is untouched.
+void test_shadow_filter_rewrite() {
+    const ShadowFilterConfig low = shadow_filter_config(1024);
+    const ShadowFilterConfig high = shadow_filter_config(2048);
+    assert(low.taps == 8 && low.minorTaps == 2 && std::fabs(low.strength - 1.0f) < 1e-6f);
+    assert(high.taps == 12 && high.minorTaps == 2 && std::fabs(high.strength - 1.25f) < 1e-6f);
+    assert(shadow_filter_config(512).taps == 8 && shadow_filter_config(4096).taps == 12);
+
+    ShadowFootprintPlan near = shadow_footprint_plan(1.0f, 0.0f, 0.0f, 1.0f, low);
+    assert(std::fabs(near.major - 1.0f) < 1e-5f && near.lineTaps == 1 && !near.grid);
+    ShadowFootprintPlan an = shadow_footprint_plan(4.21f, 0.0f, 0.0f, 1.02f, low);
+    assert(!an.grid && an.lineTaps == 8 && std::fabs(an.supportMajor - 4.21f) < 1e-3f &&
+           std::fabs(an.spacingMajor - (2.21f / 7.0f)) < 1e-4f);
+    ShadowFootprintPlan capped = shadow_footprint_plan(40.0f, 0.0f, 0.0f, 1.0f, low);
+    assert(capped.spacingMajor == 1.0f && std::fabs(capped.supportMajor - 9.0f) < 1e-5f);
+    ShadowFootprintPlan both = shadow_footprint_plan(4.0f, 0.0f, 0.0f, 4.0f, low);
+    assert(both.grid && both.gridMinorTaps == 2 && std::fabs(both.supportMajor - 4.0f) < 1e-4f);
+    ShadowFootprintPlan just2 = shadow_footprint_plan(2.0f, 0.0f, 0.0f, 2.0f, low);
+    ShadowFootprintPlan justOver = shadow_footprint_plan(2.05f, 0.0f, 0.0f, 2.05f, low);
+    assert(!just2.grid && justOver.grid && justOver.spacingMinor < 0.1f);
+
+    const std::string mask =
+        "uniform sampler2DArrayShadow textureUnitPS1;\n"
+        "void main() {\n"
+        "ivec4 R0i = ivec4(0); ivec4 R1i = ivec4(0); ivec4 R2i = ivec4(0); ivec4 R3i = ivec4(0); ivec4 R127i = ivec4(0);\n"
+        "R0i.x = floatBitsToInt(intBitsToFloat(R127i.z) + intBitsToFloat(R127i.w));\n"
+        "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));\n"
+        "R3i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))));\n"
+        "R0i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))));\n"
+        "}\n";
+    std::string src = mask;
+    assert(rewrite_shadow_area(src, 1.0f / 1024.0f, low) == 2);
+    assert(src.find("float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv)") < src.find("void main("));
+    assert(src.find("const float texels = 1024;") != std::string::npos);
+    assert(src.find("const int taps = 8;") != std::string::npos);
+    assert(src.find("const int minorTaps = 2;") != std::string::npos);
+    assert(src.find("const float strength = 1.00;") != std::string::npos);
+    assert(src.find("dFdx(baseUv) * texels") != std::string::npos && src.find("dFdy(baseUv) * texels") != std::string::npos);
+    assert(src.find("wwhdShadowWide(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w)), vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))") != std::string::npos);
+    assert(src.find("texture(textureUnitPS1") == std::string::npos);
+
+    // The normal-offset-removed variant is the same lookup shape and also rewrites.
+    std::string noNormal = mask;
+    noNormal.replace(noNormal.find("PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));"),
+                     std::strlen("PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));"), "PV0ix = 0;");
+    assert(rewrite_shadow_area(noNormal, 1.0f / 1024.0f, low) == 2);
+    // Invalid config, one call, missing base UV, or missing expected shape: unchanged.
+    ShadowFilterConfig off{};
+    std::string offSrc = mask;
+    assert(rewrite_shadow_area(offSrc, 1.0f / 1024.0f, off) == 0 && offSrc == mask);
+    std::string noBase = mask;
+    noBase.replace(noBase.find("intBitsToFloat(R127i.z)"), std::strlen("intBitsToFloat(R127i.z)"),
+                   "intBitsToFloat(R999i.z)");
+    const std::string before = noBase;
+    assert(rewrite_shadow_area(noBase, 1.0f / 1024.0f, low) == 0 && noBase == before);
+}
+
 void test_ao_contact() {
     // the SSAO occlusion pass's depth-difference scale, seven times in the game's body
     std::string glsl = "void main() {\n"
@@ -440,6 +498,7 @@ int main() {
     test_console_grid_fallback();
     test_gather_grid();
     test_shadow_edges();
+    test_shadow_filter_rewrite();
     test_ao_contact();
     test_classification();
     std::puts("area_sample: ok");

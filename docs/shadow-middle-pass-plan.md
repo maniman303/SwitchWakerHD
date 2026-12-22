@@ -1,5 +1,12 @@
 # Stabilising the middle-pass sun shadows (research)
 
+> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
+> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
+> current system is Default-only plus the Picture tab's Shadow maps option. See
+> [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
+> `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+
+
 > Follow-up 2026-12-22: the residual walking-speed waves were the mode-2 crop origin's quantizeDown
 > lattice mismatching the port's host shadow-map scale; root cause, fixes (host-texel origin snap and the
 > 12-step crop-side deadband) and verification are in section 8 below. The far-edge trace in

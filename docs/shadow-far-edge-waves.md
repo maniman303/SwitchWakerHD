@@ -1,5 +1,12 @@
 # Far sun-shadow edge waves: receiver footprint at grazing camera angles
 
+> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
+> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
+> current system is Default-only plus the Picture tab's Shadow maps option. See
+> [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
+> `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+
+
 Status: **root cause supported by the 2026-12-22 trace capture; v2 overlapping-tap filter implemented,
 offline-verified, and deployed (2026-12-22) — live visual/perf verification pending**. Original-code
 review and v2 implementation record are in

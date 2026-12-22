@@ -44,6 +44,7 @@
 #include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "gfx/area_sample.h"
+#include "gfx/renderer.h"  // render::shadow_map_pixels (the sun shadow mask)
 #include "gx2/gx2.h"
 #include "gx2/gx2_cmd.h"
 #include "platform/host.h"
@@ -1354,9 +1355,14 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     const uint32_t unfetched = vertex ? LatteDecompiler_UnfetchedVertexInputs(regs, fetch) : 0;
     (void)coreHash;  // (this fork, #37) the draw path's broad hash: variant_core keys the variant
     auto keyFor = [&](uint32_t units, uint32_t exports) {
+        // The sun mask's source depends on the shadow map width (the built-in footprint filter bakes
+        // its texel size).
+        uint64_t mask = 0;
+        if (!vertex && size == 2112) mask = 0x9E3779B97F4A7C15ull * uint64_t(std::max(1, render::shadow_map_pixels()));
         return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
                 (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
-                uint64_t(unfetched) * 0x9E3779B97F4A7C15ull);
+                uint64_t(unfetched) * 0x9E3779B97F4A7C15ull) ^
+               mask;
     };
     auto known = textureUnits.find(base);
     auto knownExports = vertex ? exportMasks.find(base) : exportMasks.end();
@@ -1438,6 +1444,16 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // not per session).
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
+        // The sun mask's built-in footprint filter bakes the map width and rewrite config
+        // (gfx/area_sample.h; docs/shadow-system.md).
+        if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) {
+            const int mapPixels = std::max(1, render::shadow_map_pixels());
+            const auto filter = gfx::area_sample::shadow_filter_config(mapPixels);
+            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(mapPixels), filter);
+            LOG("[shadow-filter] sun mask built-in footprint filter: %d taps x %d minor rows, %.2fx, map %d, "
+                "%d calls rewritten, %zu bytes",
+                filter.taps, filter.minorTaps, double(filter.strength), mapPixels, filtered, glsl.size());
+        }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);
@@ -1510,6 +1526,14 @@ void reset_shader_memoization() {
     programHashes.clear();
     for (auto& set : programHashCache)
         for (ProgramHashSlot& s : set) s = {};
+    g_lastVs = g_lastPs = nullptr;
+    R.shaderEpoch++;
+}
+
+// A renderer setting that a shader's source depends on changed (the sun mask's map-width variant):
+// drop the draw path's memos so the next draws re-key. The program hashes stay (no guest memory
+// changed): translate() then finds or builds the variant for the new key.
+void invalidate_shader_variants() {
     g_lastVs = g_lastPs = nullptr;
     R.shaderEpoch++;
 }

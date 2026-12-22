@@ -15,7 +15,6 @@
 
 #include "imgui.h"
 #include "guest_addr.h"
-#include "../gfx/shadow_distance.h"
 #include "../gfx/switch_renderer.h"
 #include "../gfx/deko/frame_pacing.h"
 #include "../build_info.h"
@@ -304,25 +303,6 @@ void tab_picture() {
             if (radio_tip(lbl(q.label, q.id).c_str(), std::fabs(cur - q.f) < 0.01f, q.tip)) {
                 gfxsw::set_shadow_scale(q.f);
                 hostui::post([f = q.f] { hostui::set(kKeyShadowScale, f < 1 ? "0.5" : f > 1 ? "2" : "1"); });
-            }
-        }
-    }
-    {
-        // the cascades' details: Default, Continuous, Continuous+ or Detailed (the last three render the
-        // maps larger); saved as switchShadowDistance
-        const int cur = gfxsw::shadow_distance();
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(tx.shadowDetailsLabel);
-        struct Q { int mode; const char* label; const char* tip; const char* id; };
-        const Q quals[] = {{render::kShadowDistanceDefault, tx.shadowDetailsDefault, tx.shadowDetailsDefaultTip, "shadowd0"},
-                           {render::kShadowDistanceContinuous, tx.shadowDetailsContinuous, tx.shadowDetailsContinuousTip, "shadowd3"},
-                           {render::kShadowDistanceContinuousPlus, tx.shadowDetailsContinuousPlus, tx.shadowDetailsContinuousPlusTip, "shadowd1"},
-                           {render::kShadowDistanceDetailed, tx.shadowDetailsDetailed, tx.shadowDetailsDetailedTip, "shadowd2"}};
-        for (const Q& q : quals) {
-            ImGui::SameLine();
-            if (radio_tip(lbl(q.label, q.id).c_str(), cur == q.mode, q.tip)) {
-                gfxsw::set_shadow_distance(q.mode);
-                hostui::post([m = q.mode] { hostui::set(kKeyShadowDistance, render::shadow_distance_name(m)); });
             }
         }
     }

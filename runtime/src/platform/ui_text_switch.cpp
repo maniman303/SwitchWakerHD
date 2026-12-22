@@ -541,15 +541,6 @@ const MenuTexts kMenuEnglish = {
     .shadowHighTip = "Draws the shadow maps at twice the size: sharper shadows, but about 17-20% slower in the busiest "
         "views\n"
         "(Outset's tall grass, the lookout) and more memory.",
-    .shadowDetailsLabel = "Shadow details",
-    .shadowDetailsContinuous = "Continuous",
-    .shadowDetailsContinuousPlus = "Continuous+",
-    .shadowDetailsDefault = "Default",
-    .shadowDetailsDetailed = "Detailed",
-    .shadowDetailsContinuousTip = "An even layer of shadows close around you, without a sharp jump in detail farther out. Lighter than the extended options.",
-    .shadowDetailsContinuousPlusTip = "Continuous that reaches farther: the same even layer covers a wider area around you. A lighter way to see shadows far out than Detailed.",
-    .shadowDetailsDefaultTip = "The game's own shadow range and detail.",
-    .shadowDetailsDetailedTip = "Carries fine shadow detail farther from you. The heaviest option.",
     .ao = "Ambient occlusion",
     .aoHelp = "The soft dark corners and creases the game adds where surfaces meet. Off draws them flat and is "
         "about 1%\n"
@@ -715,15 +706,6 @@ const MenuTexts kMenuSpanish = {
     .shadowHighTip = "Dibuja los mapas de sombras al doble de tamaño: sombras más nítidas, pero un 17-20% más lento en las "
         "vistas\n"
         "más cargadas (la hierba alta de Isla Initia, el mirador) y más memoria.",
-    .shadowDetailsLabel = "Detalles de sombras",
-    .shadowDetailsContinuous = "Continuo",
-    .shadowDetailsContinuousPlus = "Continuo+",
-    .shadowDetailsDefault = "Normal",
-    .shadowDetailsDetailed = "Detallado",
-    .shadowDetailsContinuousTip = "Una capa de sombras uniforme cerca de ti, sin un salto brusco de detalle más lejos. Más ligera que las opciones extendidas.",
-    .shadowDetailsContinuousPlusTip = "Como Continuo, pero con más alcance: la misma capa uniforme cubre una zona más amplia. Una forma más ligera de ver sombras lejanas que Detallado.",
-    .shadowDetailsDefaultTip = "El alcance y el detalle de sombras del juego.",
-    .shadowDetailsDetailedTip = "Lleva el detalle fino de las sombras más lejos de ti. La opción más costosa.",
     .ao = "Oclusión ambiental",
     .aoHelp = "Las esquinas y pliegues suavemente oscuros que el juego añade donde se juntan superficies. "
         "Desactivada, se dibujan\n"
@@ -898,15 +880,6 @@ const MenuTexts kMenuFrench = {
     .shadowHighTip = "Dessine les cartes d'ombres à double taille : ombres plus nettes, mais environ 17-20 % plus lent "
         "dans les vues\n"
         "les plus chargées (les hautes herbes de l'île de l'Aurore, la tour de guet) et plus de mémoire.",
-    .shadowDetailsLabel = "Détails des ombres",
-    .shadowDetailsContinuous = "Continu",
-    .shadowDetailsContinuousPlus = "Continu+",
-    .shadowDetailsDefault = "Normal",
-    .shadowDetailsDetailed = "Détaillé",
-    .shadowDetailsContinuousTip = "Une couche d'ombres uniforme autour de vous, sans saut brusque de détail plus loin. Plus légère que les options étendues.",
-    .shadowDetailsContinuousPlusTip = "Comme Continu, avec plus de portée : la même couche uniforme couvre une zone plus large. Une façon plus légère de voir les ombres au loin que Détaillé.",
-    .shadowDetailsDefaultTip = "La portée et le détail des ombres du jeu.",
-    .shadowDetailsDetailedTip = "Porte le détail fin des ombres plus loin de vous. L'option la plus coûteuse.",
     .ao = "Occlusion ambiante",
     .aoHelp = "Les coins et plis légèrement sombres que le jeu ajoute là où les surfaces se rejoignent. Désactivée, "
         "ils sont\n"
@@ -1084,15 +1057,6 @@ const MenuTexts kMenuGerman = {
     .shadowHighTip = "Zeichnet die Schattenkarten in doppelter Größe: schärfere Schatten, aber etwa 17-20 % langsamer in "
         "den\n"
         "anspruchsvollsten Ansichten (das hohe Gras der Insel Präludien, der Ausguck) und mehr Speicher.",
-    .shadowDetailsLabel = "Schattendetails",
-    .shadowDetailsContinuous = "Kontinuierlich",
-    .shadowDetailsContinuousPlus = "Kontinuierlich+",
-    .shadowDetailsDefault = "Standard",
-    .shadowDetailsDetailed = "Detailliert",
-    .shadowDetailsContinuousTip = "Eine gleichmäßige Schattenebene nah um dich herum, ohne plötzlichen Detailwechsel weiter außen. Leichter als die erweiterten Optionen.",
-    .shadowDetailsContinuousPlusTip = "Wie Kontinuierlich, nur mit größerer Reichweite: dieselbe gleichmäßige Ebene deckt eine größere Fläche ab. Eine leichtere Möglichkeit für Schatten in der Ferne als Detailliert.",
-    .shadowDetailsDefaultTip = "Die Schattenreichweite und das Schattendetail des Spiels.",
-    .shadowDetailsDetailedTip = "Trägt feines Schattendetail weiter von dir weg. Die teuerste Option.",
     .ao = "Umgebungsverdeckung",
     .aoHelp = "Die weichen dunklen Ecken und Falten, die das Spiel dort hinzufügt, wo Flächen aufeinandertreffen. "
         "Aus: flach\n"
@@ -1269,15 +1233,6 @@ const MenuTexts kMenuItalian = {
     .shadowHighTip = "Disegna le mappe delle ombre al doppio della dimensione: ombre più nitide, ma circa il 17-20% più "
         "lento nelle\n"
         "visuali più pesanti (l'erba alta dell'Isola Primula, la torre di vedetta) e più memoria.",
-    .shadowDetailsLabel = "Dettagli delle ombre",
-    .shadowDetailsContinuous = "Continuo",
-    .shadowDetailsContinuousPlus = "Continuo+",
-    .shadowDetailsDefault = "Normale",
-    .shadowDetailsDetailed = "Dettagliato",
-    .shadowDetailsContinuousTip = "Uno strato di ombre uniforme vicino a te, senza un salto brusco di dettaglio più lontano. Più leggero delle opzioni estese.",
-    .shadowDetailsContinuousPlusTip = "Come Continuo, ma con più portata: lo stesso strato uniforme copre un'area più ampia. Un modo più leggero di avere ombre lontane rispetto a Dettagliato.",
-    .shadowDetailsDefaultTip = "La portata e il dettaglio delle ombre del gioco.",
-    .shadowDetailsDetailedTip = "Porta il dettaglio fine delle ombre più lontano da te. L'opzione più costosa.",
     .ao = "Occlusione ambientale",
     .aoHelp = "Gli angoli e le pieghe leggermente scuri che il gioco aggiunge dove le superfici si incontrano. "
         "Disattivata, sono\n"
@@ -1448,15 +1403,6 @@ const MenuTexts kMenuPortuguese = {
     .shadowHighTip = "Desenha os mapas de sombra com o dobro do tamanho: sombras mais nítidas, mas cerca de 17-20% mais "
         "lento nas cenas\n"
         "mais pesadas (o capim alto de Outset, o mirante) e mais memória.",
-    .shadowDetailsLabel = "Detalhes das sombras",
-    .shadowDetailsContinuous = "Contínuo",
-    .shadowDetailsContinuousPlus = "Contínuo+",
-    .shadowDetailsDefault = "Padrão",
-    .shadowDetailsDetailed = "Detalhado",
-    .shadowDetailsContinuousTip = "Uma camada de sombras uniforme perto de ti, sem um salto brusco de detalhe mais longe. Mais leve do que as opções estendidas.",
-    .shadowDetailsContinuousPlusTip = "Como Contínuo, mas com mais alcance: a mesma camada uniforme cobre uma área maior. Uma forma mais leve de ter sombras ao longe do que Detalhado.",
-    .shadowDetailsDefaultTip = "O alcance e o detalhe das sombras do jogo.",
-    .shadowDetailsDetailedTip = "Leva o detalhe fino das sombras mais longe de ti. A opção mais custosa.",
     .ao = "Oclusão de ambiente",
     .aoHelp = "Os cantos e dobras suavemente escuros que o jogo adiciona onde as superfícies se encontram. Desativada, "
         "desenha tudo plano e fica cerca de 1%\n"

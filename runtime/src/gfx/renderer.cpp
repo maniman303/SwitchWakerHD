@@ -65,14 +65,6 @@ std::atomic<int> g_grass{[] {
     const char* e = std::getenv("WWHD_GRASS_DISTANCE");
     return e ? std::clamp(std::atoi(e), 0, 100000) : 0;
 }()};
-// shadow details (the Picture tab's Default / Continuous / Continuous+ / Detailed): the game's own layout
-// unless a setting or WWHD_SHADOW_DISTANCE (default/continuous/continuousplus/detailed, or the old numbers)
-// says otherwise
-std::atomic<int> g_shadowDistance{[] {
-    const char* e = std::getenv("WWHD_SHADOW_DISTANCE");
-    const int m = shadow_distance_from_name(e);
-    return m >= 0 ? m : int(kShadowDistanceDefault);
-}()};
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
@@ -80,12 +72,6 @@ void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::me
 static std::atomic<int> g_shadowMapPixels{1024};
 int shadow_map_pixels() { return g_shadowMapPixels.load(std::memory_order_relaxed); }
 void set_shadow_map_pixels(int pixels) { g_shadowMapPixels.store(pixels > 0 ? pixels : 1024, std::memory_order_relaxed); }
-int shadow_distance() { return g_shadowDistance.load(std::memory_order_relaxed); }
-void set_shadow_distance(int mode) {
-    const int m = std::clamp(mode, int(kShadowDistanceDefault), int(kShadowDistanceCount) - 1);
-    if (g_shadowDistance.exchange(m) != m)
-        LOG("[render] shadow details %s (from the next shadow pass)", shadow_distance_name(m));
-}
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

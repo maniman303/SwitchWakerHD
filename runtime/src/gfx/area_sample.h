@@ -106,6 +106,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace gfx::area_sample {
 
@@ -715,6 +716,212 @@ inline int rims_offset(const std::string& glsl, int tex0ScaleOffset) {
 inline bool shadow_keyable(const std::string& glsl) {
     std::string probe = glsl;
     return detail::shadow_key(probe);
+}
+
+// Built-in, always-on footprint-aware filter for the sun shadow mask (Default layout only; no
+// player option). The game's two dithered compares are each a single 2x2 bilinear depth-compare at
+// one UV; when a screen pixel's footprint on the shadow map is larger than 2 host texels (far
+// receivers, grazing camera angles, moving thin casters such as grass), that single compare
+// undersamples the map and staircases/boils. The port applies one fixed strength instead of
+// exposing Shadow filtering levels.
+//
+// Bilinear shadow PCF is a triangle kernel of radius 1 host texel, so overlapping taps must be spaced
+// <= 1 texel. A mask pixel's footprint singular value s gives support width
+//   W = 2 + strength * (s - 2) host texels (continuous at s = 2),
+// with taps spaced d = clamp((W - 2)/(n - 1), 0, 1) texels. The fixed tap counts scale with the map
+// size (8x2 at 1x/1024, 12x2 at 2x/2048) so the larger host-texel footprints of the player's
+// Shadow maps option keep comparable support; near pixels (s <= 2) bypass the helper and keep the
+// game's own sharp compare.
+struct ShadowFilterConfig {
+    int taps = 0;       // fixed taps per compare along the major footprint axis (0 = off)
+    int minorTaps = 2;  // fixed rows along the minor axis when the minor footprint exceeds 2 texels
+    float strength = 0; // support width = 2 + strength * (singular value - 2) host texels
+};
+inline ShadowFilterConfig shadow_filter_config(int map_pixels) {
+    if (map_pixels >= 2048) return {12, 2, 1.25f};
+    return {8, 2, 1.0f};
+}
+
+// The pure footprint calculation the generated GLSL mirrors (used by area_sample_test):
+// J maps one screen pixel's (x, y) delta to shadow-UV delta in host texels:
+//   J = [[j00, j01], [j10, j11]].
+// Returns the singular values, the major-axis unit vector in UV space (the eigenvector of J J^T), the
+// support widths/spacings and the tap counts used by the generated helper.
+struct ShadowFootprintPlan {
+    float major, minor;       // host shadow texels per screen pixel (singular values)
+    float majorX, majorY;     // unit major axis in shadow UV
+    float supportMajor, supportMinor;   // actual support widths after the per-axis spacing cap, host texels
+    float spacingMajor, spacingMinor;   // host-texel spacing between taps on each axis (0 = inactive)
+    int lineTaps;             // 1 when major <= 2 (single compare), else config.taps
+    int gridMinorTaps;        // 1 when minor <= 2 (line), else config.minorTaps
+    bool grid;                // true: minor > 2, use the eigenbasis grid
+};
+inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10, float j11,
+                                                 const ShadowFilterConfig& config) {
+    const int taps = std::max(2, config.taps);
+    const int minorTaps = std::max(2, config.minorTaps);
+    const float strength = config.strength > 0.0f ? config.strength : 1.0f;
+    const float A = j00 * j00 + j10 * j10, C = j01 * j01 + j11 * j11;
+    const float tr = A + C, det = j00 * j11 - j01 * j10;
+    const float disc = std::sqrt(std::max(0.0f, tr * tr - 4.0f * det * det));
+    const float lmax = std::max(0.0f, 0.5f * (tr + disc));
+    const float lmin = std::max(0.0f, 0.5f * (tr - disc));
+    const float smax = std::sqrt(lmax), smin = std::sqrt(lmin);
+    const float m00 = j00 * j00 + j01 * j01, m01 = j00 * j10 + j01 * j11, m11 = j10 * j10 + j11 * j11;
+    const float v0x = m01, v0y = lmax - m00, v1x = lmax - m11, v1y = m01;
+    const float l0 = v0x * v0x + v0y * v0y, l1 = v1x * v1x + v1y * v1y;
+    float ax = 1.0f, ay = 0.0f;
+    if (std::max(l0, l1) > 1e-12f) {
+        const float x = l0 >= l1 ? v0x : v1x, y = l0 >= l1 ? v0y : v1y;
+        const float inv = 1.0f / std::sqrt(x * x + y * y);
+        ax = x * inv;
+        ay = y * inv;
+    }
+    const bool active = smax > 2.0f;
+    const bool grid = active && smin > 2.0f;
+    const float w1 = active ? 2.0f + strength * (smax - 2.0f) : 2.0f;
+    const float w2 = grid ? 2.0f + strength * (smin - 2.0f) : 2.0f;
+    const auto spacing = [](float w, int n) {
+        return std::clamp((w - 2.0f) / float(n - 1), 0.0f, 1.0f);
+    };
+    const float d1 = active ? spacing(w1, taps) : 0.0f;
+    const float d2 = grid ? spacing(w2, minorTaps) : 0.0f;
+    const int lineTaps = active ? taps : 1;
+    const int minRows = grid ? minorTaps : 1;
+    const float support1 = active ? (float(taps - 1) * d1 + 2.0f) : 2.0f;
+    const float support2 = grid ? (float(minorTaps - 1) * d2 + 2.0f) : 2.0f;
+    return {smax, smin, ax, ay, support1, support2, d1, d2, lineTaps, minRows, grid};
+}
+
+// The sun shadow mask's lookup, footprint-aware (docs/shadow-sampling-breakdown.md 5 B0 and section 8,
+// docs/shadow-far-edge-waves.md): replaces both of the game's dithered compares with wwhdShadowWide,
+// which uses the receiver pixel's shadow-UV footprint from dFdx/dFdy of the undithered base UV:
+//   - smax <= 2 host texels: the game's single 2x2 compare (near/magnified pixels stay sharp);
+//   - otherwise support width W = 2 + strength*(smax - 2), continuous at smax = 2, with fixed taps
+//     centers spaced d = clamp((W - 2)/(taps - 1), 0, 1) along the major footprint eigenvector;
+//   - when smin > 2 the same kernel is repeated on minorTaps rows along the perpendicular eigenvector
+//     with W2 = 2 + strength*(smin - 2); at smin = 2+ the rows collapse onto the line kernel with no
+//     transition pop.
+// The two 0.8/0.2 compares keep their own p.xy/weights; only the tap kernel changes. `texel` =
+// 1/mapPixels, the map width and config are baked as literals. The base-UV expression is the
+// decompiled mask's R127i.z/w pair; if the expected source shape is absent the shader is left
+// unchanged (the game's own lookup).
+inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config) {
+    if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
+    const int taps = std::min(config.taps, 64);
+    const int minorTaps = std::min(config.minorTaps, 64);
+    const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
+    const size_t at = src.find(decl);
+    if (at == std::string::npos) return 0;
+    size_t end = at + decl.size();
+    while (end < src.size() && src[end] >= '0' && src[end] <= '9') end++;
+    if (end == at + decl.size()) return 0;
+    const std::string unit = src.substr(at + decl.size(), end - at - decl.size());
+    if (src.find("intBitsToFloat(R127i.z)") == std::string::npos ||
+        src.find("intBitsToFloat(R127i.w)") == std::string::npos)
+        return 0;
+    const size_t entry = src.find("void main(");
+    if (entry == std::string::npos) return 0;
+    const std::string from = "texture(textureUnitPS" + unit + ", vec4(";
+    // Both the normal-offset form (20.0 * normal shadow term) and the normal-offset-removed variant
+    // (PV0ix = 0) reach the same two texture calls; the shape check only needs the mask's base UV.
+    if (src.find("floatBitsToInt(20.0 * intBitsToFloat(") == std::string::npos &&
+        src.find("PV0ix = 0;") == std::string::npos)
+        return 0;
+    struct Hit {
+        size_t pos, close;
+    };
+    std::vector<Hit> hits;
+    for (size_t p = src.find(from); p != std::string::npos; p = src.find(from, p + 1)) {
+        const size_t open = p + std::strlen("texture");
+        if (open >= src.size() || src[open] != '(') return 0;
+        int depth = 1;
+        size_t q = open + 1;
+        for (; q < src.size(); q++) {
+            if (src[q] == '(') depth++;
+            else if (src[q] == ')' && --depth == 0) break;
+        }
+        if (q >= src.size()) return 0;
+        hits.push_back({p, q});
+    }
+    if (hits.size() != 2) return 0;
+    const char* baseUv = "vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w))";
+    // Replace back to front: the replacement is longer than the original.
+    for (size_t i = hits.size(); i-- > 0;) {
+        const Hit& h = hits[i];
+        const size_t open = h.pos + std::strlen("texture");
+        const std::string args = src.substr(open + 1, h.close - open - 1);
+        src.replace(h.pos, h.close + 1 - h.pos, "wwhdShadowWide(" + args + ", " + baseUv + ")");
+    }
+    char texelLit[32], pixelsLit[32], strengthLit[32];
+    std::snprintf(texelLit, sizeof texelLit, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
+    std::snprintf(pixelsLit, sizeof pixelsLit, "%.10g", double(texel > 0.0f ? 1.0f / texel : 1024.0f));
+    std::snprintf(strengthLit, sizeof strengthLit, "%.2f", double(config.strength));
+    char body[4608];
+    std::snprintf(body, sizeof body,
+        "// the sun shadow lookup filtered by the receiver pixel's footprint (runtime/src/gfx/area_sample.h)\n"
+        "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv) {\n"
+        "    const float ts = %s;\n"
+        "    const float texels = %s;\n"
+        "    const int taps = %d;\n"
+        "    const int minorTaps = %d;\n"
+        "    const float strength = %s;\n"
+        "    vec2 dx = dFdx(baseUv) * texels;\n"
+        "    vec2 dy = dFdy(baseUv) * texels;\n"
+        "    float limit = float(taps) + 1.0;\n"
+        "    float lx = length(dx), ly = length(dy);\n"
+        "    if (lx > limit) dx *= limit / lx;\n"
+        "    if (ly > limit) dy *= limit / ly;\n"
+        "    float j00 = dx.x, j01 = dy.x, j10 = dx.y, j11 = dy.y;\n"
+        "    float A = j00 * j00 + j10 * j10;\n"
+        "    float C = j01 * j01 + j11 * j11;\n"
+        "    float tr = A + C;\n"
+        "    float det = j00 * j11 - j01 * j10;\n"
+        "    float disc = sqrt(max(tr * tr - 4.0 * det * det, 0.0));\n"
+        "    float lmax = max(0.5 * (tr + disc), 0.0);\n"
+        "    float lmin = max(0.5 * (tr - disc), 0.0);\n"
+        "    float smax = sqrt(lmax);\n"
+        "    float smin = sqrt(lmin);\n"
+        "    if (!(smax > 2.0)) return texture(t, p);\n"
+        "    float W1 = 2.0 + strength * (smax - 2.0);\n"
+        "    float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
+        "    float m00 = j00 * j00 + j01 * j01;\n"
+        "    float m01 = j00 * j10 + j01 * j11;\n"
+        "    float m11 = j10 * j10 + j11 * j11;\n"
+        "    vec2 v0 = vec2(m01, lmax - m00);\n"
+        "    vec2 v1 = vec2(lmax - m11, m01);\n"
+        "    float l0 = dot(v0, v0), l1 = dot(v1, v1);\n"
+        "    vec2 axis = vec2(1.0, 0.0);\n"
+        "    if (max(l0, l1) > 1e-12) {\n"
+        "        vec2 v = v0;\n"
+        "        if (l1 > l0) v = v1;\n"
+        "        axis = normalize(v);\n"
+        "    }\n"
+        "    if (smin > 2.0) {\n"
+        "        float W2 = 2.0 + strength * (smin - 2.0);\n"
+        "        float d2 = clamp((W2 - 2.0) / float(minorTaps - 1), 0.0, 1.0);\n"
+        "        vec2 e2 = vec2(-axis.y, axis.x);\n"
+        "        float sum = 0.0;\n"
+        "        for (int j = 0; j < minorTaps; ++j) {\n"
+        "            float o2 = (float(j) - 0.5 * float(minorTaps - 1)) * d2;\n"
+        "            for (int i = 0; i < taps; ++i) {\n"
+        "                float o1 = (float(i) - 0.5 * float(taps - 1)) * d1;\n"
+        "                vec2 q = p.xy + (axis * o1 + e2 * o2) * ts;\n"
+        "                sum += texture(t, vec4(q, p.zw));\n"
+        "            }\n"
+        "        }\n"
+        "        return sum / float(taps * minorTaps);\n"
+        "    }\n"
+        "    float sum = 0.0;\n"
+        "    for (int i = 0; i < taps; ++i) {\n"
+        "        vec2 q = p.xy + axis * ((float(i) - 0.5 * float(taps - 1)) * d1 * ts);\n"
+        "        sum += texture(t, vec4(q, p.zw));\n"
+        "    }\n"
+        "    return sum / float(taps);\n"
+        "}\n",
+        texelLit, pixelsLit, taps, minorTaps, strengthLit);
+    src.insert(entry, body);
+    return int(hits.size());
 }
 
 // Ambient occlusion's contact range (cemu_graphic_packs#600: the game's own, on the console too, and more

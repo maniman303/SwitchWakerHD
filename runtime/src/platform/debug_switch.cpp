@@ -18,7 +18,6 @@
 
 #include "../build_info.h"
 #include "../frame_profile.h"
-#include "../gfx/shadow_distance.h"
 #include "../gfx/switch_renderer.h"
 #include "../shadow_trace.h"
 #include "../gfx/deko/frame_pacing.h"
@@ -453,14 +452,6 @@ debugsrv::Reply shadowscale(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_scale(float(atof(a[0].c_str())));
     return debugsrv::ok("shadowscale " + std::to_string(gfxsw::shadow_scale()));
 }
-// "shadowdistance [default|continuous|continuousplus|detailed]": the Picture tab's Shadow details (live, not saved)
-debugsrv::Reply shadowdistance(const debugsrv::Args& a) {
-    if (!a.empty()) {
-        const int mode = render::shadow_distance_from_name(a[0].c_str());
-        if (mode >= 0) gfxsw::set_shadow_distance(mode);
-    }
-    return debugsrv::ok(std::string("shadowdistance ") + render::shadow_distance_name(gfxsw::shadow_distance()));
-}
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
@@ -614,7 +605,6 @@ void start() {
     debugsrv::add_command("shaderwait", "shaderwait [0-3]       draws of a compiling shader: 0 skip, 1 items, 2 +events, 3 always",
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
-    debugsrv::add_command("shadowdistance", "shadowdistance [default|continuous|continuousplus|detailed]   (test) the shadow cascades' details", shadowdistance);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT]  (diagnostic) sun-shadow trace to the log", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

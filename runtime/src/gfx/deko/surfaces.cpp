@@ -31,10 +31,10 @@
 #include "scene_report.h"
 #include "gfx/render_mips.h"
 #include "gfx/renderer.h"  // render::set_shadow_map_pixels (the trace's texel size)
-#include "gfx/shadow_distance.h"
 #include "dk_draw.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
+#include "dk_shaders.h"
 #include "gx2/gx2.h"
 #include "gfx/switch_renderer.h"
 #include "gx2_texture_regs.h"
@@ -772,23 +772,8 @@ std::atomic<float> g_shadowRequested{[] {
     return f > 0 ? std::clamp(f, 0.5f, 2.0f) : 1.0f;
 }()};
 float g_shadowFrame = g_shadowRequested.load();  // latched at a frame's start with the resolution
-// Shadow details: Detailed makes the near pass 3.5x the game's near span and renders the maps at 4x so
-// its texel density (and the far-cascade aliasing) stays close to Default's; Continuous and Continuous+
-// render their merged pass at 3.5x and 4.5x so theirs does too. Latched with g_shadowFrame.
-int g_shadowDistanceFrame = render::kShadowDistanceDefault;
-// Continuous's cascade 0 (docs/shadow-low-single-pass-gpu-research.md 2 A): its band is empty, its draws
-// are skipped (hook_02737D54) and no pixel that matters samples its layer (closer than the near split the
-// near fade is 0). Keep the one clear that makes the layer valid after a mode or scale change, then skip
-// it: at 3.5x that is a third of the shadow map's clear bandwidth. Keyed by the shadow map's guest address
-// (the TV and GamePad surfaces have their own). The other details clear it as before.
-struct LowNearLayerState {
-    float scale = -1.0f;   // the image scale the layer was last cleared at
-    bool low = false;      // the clear was prepared for Continuous
-    bool logged = false;   // the "[shadow-layer]" line was printed for this image
-    DkMemBlock block{};    // the image's memory block/offset (a recreate at the same scale/address differs)
-    uint32_t offset = 0;
-};
-std::unordered_map<uint32_t, LowNearLayerState> g_lowNearLayers;
+// The game's 1024x1024 shadow maps match its 960x540 mask; scaling them up made the mask undersample them.
+// The player's **Shadow maps** factor multiplies the game size: 0.5x / 1x / 2x (limit 2x, 2048 square).
 float g_resFrame = g_resRequested.load();
 std::atomic<float> g_resShown{g_resFrame};
 bool screen_shaped(const Surface* s) {
@@ -808,28 +793,18 @@ bool screen_shaped(const Surface* s) {
 // the 1024x1024 depth shadow maps (format 0x005), rendered at the test's own scale (g_shadowFrame)
 bool is_shadow_map(const Surface* s) {
     return s->renderTarget && s->isDepth && s->format == 5 && s->width == 1024 && s->height == 1024 && s->slices <= 3 &&
-           s->mips <= 1;  // (the three maps are the slices of one array)
+           s->mips <= 1;
 }
 float wanted_scale_uncached(const Surface* s) {
     if (is_shadow_map(s)) {
-        // The Shadow details factor: Detailed's near pass is 3.5x the game's with 4x maps (a little denser
-        // than Default's near pass); Continuous's one world pass covers the near and middle bands and has no
-        // near pass to spend the budget on. Its merged cascade is cropped to the slice's footprint (3.5x is
-        // the 4x that footprint holds; see docs/shadow-low-single-pass-gpu-research.md 2 C), so 3.5x keeps
-        // the near density the old 4x had while the map is ~23 % smaller. Continuous+ covers Continuous's
-        // band plus one game near length: at the normal camera that is 4365 units against 3395, so
-        // 3.5x * 4365/3395 = 4.5x keeps Continuous's texel density (the crop's far plane grows with the
-        // band too: 4.5x over the wider slice is 0.2 % denser than Continuous). The player's **Shadow maps**
-        // factor multiplies it: 0.5x / 1x / 2x mean the same thing in every mode. The limit is memory:
-        // 4x (4096 square x 3 layers, ~100 MB), or 4.5x (4608 square, ~127 MB) for Continuous+.
-        const bool detailed = g_shadowDistanceFrame == render::kShadowDistanceDetailed;
-        const bool continuous = g_shadowDistanceFrame == render::kShadowDistanceContinuous;
-        const bool continuousPlus = g_shadowDistanceFrame == render::kShadowDistanceContinuousPlus;
-        const float k = detailed ? 4.0f : continuousPlus ? 4.5f : continuous ? 3.5f : 1.0f;
-        const float cap = continuousPlus ? 4.5f : 4.0f;
-        const float want = std::min(g_shadowFrame * k, cap);
+        // The game's 1024 maps (1x); the player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x,
+        // limited to 2x (2048 square). Scaling the map up made the 960x540 mask undersample it.
+        const float want = std::min(g_shadowFrame, 2.0f);
         const int pixels = int(1024.0f * want + 0.5f);
-        if (render::shadow_map_pixels() != pixels) render::set_shadow_map_pixels(pixels);
+        if (render::shadow_map_pixels() != pixels) {
+            render::set_shadow_map_pixels(pixels);
+            invalidate_shader_variants();  // the sun mask's built-in filter bakes the map width
+        }
         return want;
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
@@ -854,14 +829,13 @@ float wanted_scale(const Surface* s) {
         const Surface* s;
         uint32_t width, height, slices, mips, format, dim;
         uint32_t resBits, shadowBits;
-        int distance;
         bool renderTarget, isDepth, hudFull, scalable, imgValid;
         uint32_t imgType, fmtImage;
         bool fmtCompressed;
         bool operator==(const Key& o) const {
             return s == o.s && width == o.width && height == o.height && slices == o.slices && mips == o.mips &&
                    format == o.format && dim == o.dim && resBits == o.resBits && shadowBits == o.shadowBits &&
-                   distance == o.distance && renderTarget == o.renderTarget && isDepth == o.isDepth &&
+                   renderTarget == o.renderTarget && isDepth == o.isDepth &&
                    hudFull == o.hudFull && scalable == o.scalable && imgValid == o.imgValid && imgType == o.imgType &&
                    fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed;
         }
@@ -882,7 +856,7 @@ float wanted_scale(const Surface* s) {
     memcpy(&resBits, &g_resFrame, 4);
     memcpy(&shadowBits, &g_shadowFrame, 4);
     const Key key{s, s->width, s->height, s->slices, s->mips, s->format, s->dim, resBits, shadowBits,
-                  g_shadowDistanceFrame, s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
+                  s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
                   uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed};
     Slot& slot = cache[(uintptr_t(s) >> 4) & 255];
     if (slot.used && slot.key == key) return slot.value;
@@ -1018,10 +992,6 @@ void latch_res_scale() {
     if (const float sw = g_shadowRequested.load(std::memory_order_relaxed); sw != g_shadowFrame) {
         g_shadowFrame = sw;
         R.surfaceEpoch++;  // the shadow maps take the new scale at their next use
-    }
-    if (const int dist = gfxsw::shadow_distance(); dist != g_shadowDistanceFrame) {
-        g_shadowDistanceFrame = dist;
-        R.surfaceEpoch++;  // the details mode sets the shadow map size at its next use
     }
     const float want = g_resRequested.load(std::memory_order_relaxed);
     if (want == g_resFrame) return;
@@ -2094,50 +2064,20 @@ void clear_depth_stencil(const uint32_t*, uint32_t db, float depth, uint32_t ste
     fit_scale(s, !(d && (st || !s->fmt.stencil)));  // what the clear leaves is kept
     if (is_shadow_map(s)) {  // (dev aid: what the game's clear commands cover, first three of a run)
         static int shown = 0;
-        if (shown < 3) LOG("[shadow-layer] shadow map clear: first %u, %u slices, distance %d", first, num, g_shadowDistanceFrame);
+        if (shown < 3) LOG("[shadow-layer] shadow map clear: first %u, %u slices", first, num);
         if (shown < 3) shown++;
     }
-    // Continuous and Continuous+: cascade 0's layer is unread; clear it once after a mode/scale change, then
-    // skip it (the shadow pass's own clear of that layer costs a third of the array's bytes).
-    uint32_t clearFirst = first, clearNum = num;
-    if (d && is_shadow_map(s) && first == 0) {
-        LowNearLayerState& lay = g_lowNearLayers[s->addr];
-        if (render::shadow_distance_merged(g_shadowDistanceFrame)) {
-            if (lay.low && lay.scale == s->scale && lay.block == s->img.mem.block && lay.offset == s->img.mem.offset) {
-                clearFirst = first + 1;  // drop slice 0 (cascade 0) from this clear
-                clearNum = num > 0 ? num - 1 : 0;
-                if (!lay.logged) {
-                    lay.logged = true;
-                    LOG("[shadow-layer] Continuous: cascade 0's map layer is not cleared (%.0fx%.0f, unread)",
-                        double(s->img.pw), double(s->img.ph));
-                }
-            } else {
-                lay.low = true;
-                lay.scale = s->scale;  // this clear makes layer 0 valid
-                lay.block = s->img.mem.block;
-                lay.offset = s->img.mem.offset;
-                lay.logged = false;
-            }
-        } else {
-            lay.low = false;
-            lay.scale = s->scale;
-            lay.block = s->img.mem.block;
-            lay.offset = s->img.mem.offset;
-            lay.logged = false;
-        }
-    }
-    if (!clearNum) return;
     gpu_pass_mark(is_shadow_map(s) ? "shadow clear" : "clear", nullptr, s);
     if (g_traceFrame) trace_event("clear %s", trace_name(s).c_str());
     sync_clear_begin(s);
     bind_whole(s->img.pw, s->img.ph);
-    for (uint32_t slice = clearFirst; slice < clearFirst + clearNum; slice++) {
+    for (uint32_t slice = first; slice < first + num; slice++) {
         DkImageView v;
         target_view(s, 0, slice, &v);
         dkCmdBufBindRenderTargets(R.cmd, nullptr, 0, &v);
         dkCmdBufClearDepthStencil(R.cmd, d, std::clamp(depth, 0.0f, 1.0f), st ? 0xFF : 0, uint8_t(stencil));
     }
-    clear_done(s, d && clearNum, clearNum ? clearFirst + clearNum - 1 : clearFirst);
+    clear_done(s, d && num, num ? first + num - 1 : first);
     mark_gpu_written(s);
 }
 

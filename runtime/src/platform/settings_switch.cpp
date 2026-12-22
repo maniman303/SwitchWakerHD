@@ -33,7 +33,6 @@
 #include <mutex>
 #include <string>
 
-#include "gfx/shadow_distance.h"
 #include "gfx/switch_renderer.h"
 #include "gfx/deko/frame_pacing.h"
 #include "input.h"
@@ -307,10 +306,6 @@ void apply_at_start() {
         std::string v;
         gfxsw::set_aniso_level(saved_aniso_level());
         if (hostui::get(kKeyShadowScale, v) && !v.empty()) gfxsw::set_shadow_scale(float(atof(v.c_str())));
-        if (hostui::get(kKeyShadowDistance, v) && !v.empty()) {
-            const int mode = render::shadow_distance_from_name(v.c_str());
-            gfxsw::set_shadow_distance(mode >= 0 ? mode : render::kShadowDistanceDefault);
-        }
         if (hostui::get(kKeyAmbientOcclusion, v) && !v.empty()) gfxsw::set_skip_ao(v == "0");
         if (hostui::get(kKeyFxaa, v) && !v.empty()) gfxsw::set_fxaa(v == "1");
         if (hostui::get(kKeyFsr, v) && !v.empty()) gfxsw::set_fsr(v == "1");

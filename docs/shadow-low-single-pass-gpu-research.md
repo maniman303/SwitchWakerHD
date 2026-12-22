@@ -1,5 +1,12 @@
 # Making the single-pass **Continuous** (formerly Low) cheaper without losing its sharpness (research)
 
+> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
+> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
+> current system is Default-only plus the Picture tab's Shadow maps option. See
+> [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
+> `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+
+
 Status: **A implemented** (2026-12-03, `gfx/deko/surfaces.cpp`); B-E are research, no implementation.
 (The Picture tab now calls this mode **Continuous**, under **Shadow details**; the older text below keeps
 the name **Low** it was written with.)

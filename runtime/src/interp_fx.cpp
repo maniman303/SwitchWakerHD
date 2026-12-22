@@ -49,7 +49,6 @@
 #include "interp_slots.h"
 #include "interp_trail.h"
 #include "gfx/renderer.h"
-#include "gfx/shadow_fit.h"
 #include "mods/mods.h"
 #include "runtime.h"
 #include "frame_profile.h"
@@ -3408,17 +3407,15 @@ extern "C" void hook_025D3968(Cpu* c) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// HD shadow cascades (hdLayerShadow drawShadowPass 02736C10, painted with every drawn frame): the
-// split distances (surface +0x264 -> mCascadeCount +0x254 + 1 floats, set before updateShadowSurface
-// 027987BC) and the cascade fade ranges (environment +0x1D4: near start, 1/(near end - start), far
-// start, 1/(far end - start), before uploadShadowEnvironment 027FB678) come from the camera's exact eye
-// and target (dCamera_c +0x258/+0x264, with a line check from the eye) once per step: the cascade
-// edges moved in steps while the camera moves smoothly. Frames painted between two steps use the
-// distances between the previous step's and this one's. The split distances are put back after the
-// pass is painted: the culling cascade job (027C93A8) of the next pass reads them (a pass before a
-// logic pass must leave the 30 fps values; the passes painted before such a job are exact or not
-// blended here: the record pass, a 40 fps blended record pass). A change of more than half is
-// drawn as it is (a camera cut, an event's ranges). debug: WWHD_INTERP_SHADOW_SPLIT=0
+// HD shadow cascades (hdLayerShadow drawShadowPass 02736C10, painted with every drawn frame): only the
+// game's Default three-cascade layout remains (docs/shadow-system.md; the non-Default Shadow details
+// layouts were removed). The split distances (surface +0x264, set before updateShadowSurface 027987BC)
+// and the cascade fade ranges (environment +0x1D4, before uploadShadowEnvironment 027FB678) come from
+// the camera's exact eye and target once per step; frames painted between two logic steps blend the
+// distances and fades between the previous step's and this one's. The split distances are put back
+// after the pass is painted because the culling cascade job (027C93A8) of the next pass reads them.
+// A change of more than half is drawn as it is (a camera cut, an event's ranges). debug:
+// WWHD_INTERP_SHADOW_SPLIT=0
 namespace interp { float display_t(); bool display_record(); bool display_record_blended(); }
 namespace {
 // (painted on the HD render threads, the TV's and the GamePad's layers each with their own surface:
@@ -3427,17 +3424,10 @@ struct SplitRec { uint64_t step = ~0ull; int mode = -1; std::vector<float> befor
 std::mutex g_split_lock;
 std::unordered_map<uint32_t, SplitRec> g_split_dist, g_split_fade;
 thread_local bool g_in_shadow_pass = false;
-// The distance choice of the shadow pass being painted (latched at its entry, so the split and fade
-// hooks cannot see different settings), whether the split transform was applied, and the game's original
-// splits for the fade transform.
-thread_local int g_shadow_distance = render::kShadowDistanceDefault;
-thread_local bool g_shadow_split_valid = false;
-thread_local int g_shadow_split_count = 0;
-thread_local float g_shadow_original_splits[4] = {};
 thread_local std::vector<std::pair<uint32_t, uint32_t>> g_split_put_back;
 // The retail hdLayerShadow tuning block is 18 floats: 1000, 300, 2, 2500, ... (docs/shadow-distance-plan.md
-// 3.2). The far cascades use the game's fit projection (mOtherMode = 1), which has no texel quantization
-// and shimmers on the low-resolution far maps. Mode 2 is the game's cropped projection with
+// 3.2; docs/shadow-system.md). The far cascades use the game's fit projection (mOtherMode = 1), which has no
+// texel quantization and shimmers on the low-resolution far maps. Mode 2 is the game's cropped projection with
 // geometry::quantizeDown (a texel grid) for exactly those cascades; retail leaves it unused. Find the
 // block by its values rather than by a build-specific address, then set mOtherMode (base + 0x4A) to 0.
 // WWHD_SHADOW_STABLE=0 keeps the retail fit for an A/B.
@@ -3528,60 +3518,19 @@ namespace interp_fx {
 bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 }
 
-// The middle and actor cascades' crop side (docs/shadow-middle-pass-plan.md, 4 A). agl::shadow::configureProjection
-// (027C8270) mode 2 sizes their square crop from ShadowContext::mWorkspace.mDiameter, the camera frustum
-// slice's far-plane diagonal, which aglShadowPopulateWorkspace (027D85E8) recomputes every shadow pass from
-// the band the camera gave: while the camera moves the map is re-rasterised on a new grid every frame, and a
-// thin caster's coverage flips (the middle pass's boil in motion). The side is held across frames instead - a
-// windowed peak on a coarse ladder, never below the game's own value for the frame (gfx/shadow_fit.h).
-// Only mode 2 with the crop is touched: cascade 0 (the near pass) uses mode 1, which has no square and whose
-// origin and scale the port measured static, so the near pass is not affected. The game's own value is put
-// back after the call, so every other reader of the workspace keeps it. The state is per ShadowContext (TV
-// and GamePad, three cascades each); the cull job (027C93A8) drives the same contexts, so it shares the held
-// side instead of culling to another crop.
-//
-// The Continuous modes' merged world cascade takes the tight footprint side (low_middle below). Every other
-// cascade and distance keeps the game's own per-frame crop side.
-//
-// The same call's mode-2 crop origin is snapped by geometry::quantizeDown (027C81E8) to `dimensions->mWidth /
-// 2` steps in clip space. The game passes its 1024-texel resolution, while the deko renderer draws the map at
-// render::shadow_map_pixels() (Shadow maps 0.5x/1x/2x times the Shadow details factor: 512 at Fast, 3584 at
-// Continuous, 4608 at Continuous+, etc.). When the ratio is not an integer the snap is a fractional host texel
-// (half a texel at 0.5x or 3.5x), so the map's world texel grid changes phase every time the crop centre moves
-// across a step: the walking-speed waves of docs/shadow-middle-pass-plan.md section 8). The call gets the actual map
-// width/height instead, so the snap is one host texel; at the game's 1024 map the substitution is a no-op
-// (dims == 1024 == shadow_map_pixels()), so a fresh install is untouched. Restored after the call.
+// agl::shadow::configureProjection (027C8270) mode 2 snaps its crop origin by geometry::quantizeDown
+// (027C81E8) to `dimensions->mWidth / 2` steps in clip space. The game passes its 1024-texel
+// resolution, while the deko renderer draws the map at render::shadow_map_pixels() (the Shadow maps
+// scale: 512 at 0.5x, 1024 at 1x, 2048 at 2x). When the ratio is not an integer the snap is a
+// fractional host texel, so the map's world texel grid changes phase every time the crop centre moves
+// across a step: the walking-speed waves of docs/shadow-middle-pass-plan.md section 8). The call
+// gets the actual map width/height instead, so the snap is one host texel; at the game's 1024 map the
+// substitution is a no-op. Restored after the call. The game's crop side itself is left alone (the old
+// Continuous tight-crop hold was removed with the non-default Shadow details modes).
 extern "C" void __attribute__((weak)) f_027C8270_orig(Cpu*);  // weak: a gen translated without the hook links too
 namespace {
-constexpr uint32_t kShadowCtxDiameter = 0x10C;     // ShadowContext::mWorkspace.mDiameter
-constexpr uint32_t kShadowCtxCrop = 0x5A0;         // ShadowContext::mCropEnabled
-constexpr uint32_t kShadowCtxMaxDepth = 0x130;     // ShadowContext::mMaximumDepth (the band's far edge)
-constexpr uint32_t kShadowCtxCorners = 0xAC;       // ShadowContext::mWorkspace.mCorners (8 x float3, world)
-constexpr uint32_t kShadowCtxTransform = 0x134;    // ShadowContext::mTransform (the light's 3x4 affine)
-constexpr uint32_t kShadowCtxProjection = 0x164;   // ShadowContext::mProjection (4x4, with the divide)
-constexpr float kShadowTightMargin = 1.06f;        // 3 % a side: the mask's dither and normal offset
-std::mutex g_fit_lock;
-std::unordered_map<uint32_t, render::ShadowFitState> g_fit_state;  // ShadowContext -> its held side
-// The Continuous modes' merged world cascade (cascade 1) takes the tight side unconditionally
-// (docs/shadow-low-single-pass-gpu-research.md 2 C): the crop is the slice's footprint, held by the same
-// windowed peak/ladder, so the enlarged map spends its texels on the footprint instead of the far-plane square.
-// The view addresses are recorded in hook_027987BC (the surface's mpViews + one stride); the cull job
-// calls configureProjection on its own thread with the same contexts, so the set is shared under a lock.
-std::mutex g_low_lock;
-std::unordered_map<uint32_t, uint8_t> g_low_middle_views;  // cascade 1's ShadowContext for the current surfaces
-
-
-// The slice's footprint square (shadow_fit.h), or `game` when it cannot be computed.
-float tight_side(uint32_t ctx, float game) {
-    float corners[8][3], transform[12], projection[16];
-    for (int i = 0; i < 8; i++)
-        for (int j = 0; j < 3; j++) corners[i][j] = (float)ldf32(ctx + kShadowCtxCorners + uint32_t(i * 12 + j * 4));
-    for (int i = 0; i < 12; i++) transform[i] = (float)ldf32(ctx + kShadowCtxTransform + uint32_t(i * 4));
-    for (int i = 0; i < 16; i++) projection[i] = (float)ldf32(ctx + kShadowCtxProjection + uint32_t(i * 4));
-    const float tight = render::shadow_fit_tight_side(corners, transform, projection, kShadowTightMargin);
-    return tight > 0.0f && tight < game ? tight : game;  // never wider than the game's own square
-}
-
+constexpr uint32_t kShadowCtxDiameter = 0x10C;  // ShadowContext::mWorkspace.mDiameter (diagnostic only)
+constexpr uint32_t kShadowCtxCrop = 0x5A0;      // ShadowContext::mCropEnabled
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
     const uint32_t ctx = c->r[3], mode = c->r[5];
@@ -3597,11 +3546,6 @@ extern "C" void hook_027C8270(Cpu* c) {
             shadow_trace::note_projection(ctx, mode, 0.0f, 0.0f, 0.0f, false, false, (int32_t)dimW, (int32_t)dimH);
         return;
     }
-    // The mode-2 origin's quantizeDown subdivisions are the dimensions this call receives (the guest's 1024),
-    // not the port's actual scaled shadow map: give it the actual host size so the snap is a whole host texel
-    // in every Shadow maps / Shadow details layout (docs/shadow-middle-pass-plan.md section 8). At the game's own
-    // 1024 map this is a no-op, so the default picture is unchanged; it is a map-scale correctness fix, not
-    // a look option.
     const int mapPixels = render::shadow_map_pixels();
     bool dimFixed = false;
     if (mapPixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
@@ -3615,58 +3559,13 @@ extern "C" void hook_027C8270(Cpu* c) {
             dimFixed = true;
         }
     }
-    auto restoreDim = [&] {
-        if (dimFixed) {
-            st32(dims, dimW);
-            st32(dims + 4, dimH);
-        }
-    };
-    // The effective mode: the merged cascade (cascade 1) of Continuous and Continuous+ is the slice's
-    // footprint, unconditionally (the player chose one of them; this is the crop that spends the maps
-    // on the slice, not on the far-plane square). Every other cascade and distance keeps the game's own
-    // per-frame crop side.
-    bool low_middle = false;
-    const int dist = g_in_shadow_pass ? g_shadow_distance : render::shadow_distance();
-    if (render::shadow_distance_merged(dist)) {
-        std::lock_guard<std::mutex> lock(g_low_lock);
-        low_middle = g_low_middle_views.find(ctx) != g_low_middle_views.end();
-    }
-    const int fit = low_middle ? int(render::kShadowFitTight) : int(render::kShadowFitOff);
-    const float game = (float)ldf32(ctx + kShadowCtxDiameter);  // the game's square side this frame
-    const float need = fit == render::kShadowFitTight ? tight_side(ctx, game) : game;
-    float use = need;
-    bool changed = false;
-    {
-        std::lock_guard<std::mutex> lock(g_fit_lock);
-        if (g_fit_state.size() > 16) g_fit_state.clear();
-        render::ShadowFitState& state = g_fit_state[ctx];
-        const float before = state.held;
-        use = render::shadow_fit_apply(state, need, interp::logic_steps(), fit);
-        changed = state.held != before;
-    }
-    if (fit == render::kShadowFitOff) {  // the game's own crop side: only the actual map texel step above
-        f_027C8270_orig(c);
-        shadow_trace::note_projection(ctx, mode, game, need, need, low_middle, true, (int32_t)dimW, (int32_t)dimH);
-        restoreDim();
-        return;
-    }
-    if (!(use >= need) || !std::isfinite(use)) use = need;  // never below what the slice needs
-    if (low_middle) {
-        static std::atomic<bool> lowLogged{false};
-        if (!lowLogged.exchange(true))
-            LOG("[shadow-continuous] merged cascade (cascade 1) crop: tight side %.1f of the game's square %.1f "
-                "(%.2fx), held; the map now covers the slice's footprint",
-                double(need), double(game), double(game > 0.0f ? need / game : 0.0f));
-    }
-    stf32(ctx + kShadowCtxDiameter, use);
+    const float game = (float)ldf32(ctx + kShadowCtxDiameter);
     f_027C8270_orig(c);
-    stf32(ctx + kShadowCtxDiameter, game);
-    shadow_trace::note_projection(ctx, mode, game, need, use, low_middle, true, (int32_t)dimW, (int32_t)dimH);
-    restoreDim();
-    if (changed)
-        LOG("[shadow-fit] %08X crop side %.1f -> %.1f (game %.1f, band far %.1f, %+.1f%%)", ctx, double(need),
-            double(use), double(game), double((float)ldf32(ctx + kShadowCtxMaxDepth)),
-            100.0 * (double(use) / double(need) - 1.0));
+    shadow_trace::note_projection(ctx, mode, game, game, game, false, true, (int32_t)dimW, (int32_t)dimH);
+    if (dimFixed) {
+        st32(dims, dimW);
+        st32(dims + 4, dimH);
+    }
 }
 
 // The near cascade's (cascade 0, mode 1) crop was held here for a while (its footprint turns with the camera,
@@ -3679,23 +3578,17 @@ extern "C" void __attribute__((weak)) hook_027C9AFC(Cpu* c) {
     if (f_027C9AFC_orig) f_027C9AFC_orig(c);
 }
 
-// hdLayerShadow drawShadowCascade (02737D54): the Continuous modes have no near cascade - its band is empty and
-// its map is never sampled - so its whole pass is skipped. The layer's targets are bound once for all three
-// cascades (bindShadowRenderer), so a missing cascade only leaves its layer unrendered; the map's layer 0 is
-// never read. (Skipping hdLayerShadow's draw lists instead, as the old passes experiment did, is not safe:
-// 027F1088 is the engine's shared list routine and the layer's scene pass calls it too.)
+// hdLayerShadow drawShadowCascade (02737D54): pass-through only. The Continuous/Continuous+
+// four-cascade draw policy was removed; this weak hook stays so a build/gen translated while the hook
+// was listed still links (remove with the next translation).
 extern "C" void __attribute__((weak)) f_02737D54_orig(Cpu*);
 extern "C" void hook_02737D54(Cpu* c) {
-    const uint32_t info = c->r[4];  // hdShadowCascadeInfo_c::mIndex is its first word
-    if (render::shadow_distance_merged(g_shadow_distance) && info >= 0x10000000 && info < 0x50000000 && ld32(info) == 0)
-        return;
     if (f_02737D54_orig) f_02737D54_orig(c);
 }
 
 // hdLayerShadow's draw lists (drawShadowList, 027F1088) were hooked for Continuous once (skipping cascade 0's lists);
 // the engine's own list routine is shared with the layer's scene pass, so a house build/gen from that time still
-// calls this. It runs the function as it is: nothing is skipped here any more (02737D54 is the Continuous skip).
-// Weak, so code translated after (no hook, no f_027F1088_orig) links too.
+// calls this. It runs the function as it is. Weak, so code translated after (no hook, no f_027F1088_orig) links too.
 extern "C" void __attribute__((weak)) f_027F1088_orig(Cpu*);
 extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
     if (f_027F1088_orig) f_027F1088_orig(c);
@@ -3707,138 +3600,93 @@ extern "C" void hook_02736C10(Cpu* c) {
     const uint32_t layer = c->r[3];
     const uint32_t info = c->r[4];
     const uint32_t pass = (info >= 0x10000000 && info < 0x50000000 - 4) ? ld32(info) : ~0u;
-    // A build/gen translated before this hook was listed has no 027C8270 original: the crop hold and the
-    // map texel snap cannot run. Say so once rather than look like a fix that does nothing
-    // (tools/recomp/hooks.txt; make_sd.py translates with it).
-    if (!f_027C8270_orig && (render::shadow_distance_merged(render::shadow_distance()) || render::shadow_map_pixels() != 1024)) {
+    // A build/gen translated before this hook was listed has no 027C8270 original: the map texel snap
+    // cannot run. Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt;
+    // make_sd.py translates with it).
+    if (!f_027C8270_orig && render::shadow_map_pixels() != 1024) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
             LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "
                 "the shadow crop is not adjusted; rebuild with make_sd.py");
     }
     const bool saved_in = g_in_shadow_pass;
-    const int saved_distance = g_shadow_distance;
     g_in_shadow_pass = true;
-    g_shadow_distance = render::shadow_distance();
-    g_shadow_split_valid = false;
-    g_shadow_split_count = 0;
     {
         fprof::Scope fprofShadow(fprof::kShadow);
         f_02736C10_orig(c);
     }
-    g_shadow_distance = saved_distance;
     g_in_shadow_pass = saved_in;
-    g_shadow_split_valid = false;
     for (const auto& [a, v] : g_split_put_back) st32(a, v);
     g_split_put_back.clear();
     if (pass == 0) shadow_trace::note_pass(layer);
 }
+
 extern "C" void f_027987BC_orig(Cpu*);
 extern "C" void hook_027987BC(Cpu* c) {
-    // The culling path can reach the same surface update outside a painted shadow pass; leave it alone
-    // there (a second transform would scale the splits twice). Default with the interpolation off is the
-    // untouched game path and costs no allocation.
-    if (!g_in_shadow_pass) { f_027987BC_orig(c); return; }
+    // The game's Default three-cascade layout is unchanged; on blended passes the split distances are
+    // interpolated between the previous logic step and this one. The culling path and passes with
+    // interpolation off take the untouched game path.
+    if (!g_in_shadow_pass || !split_blend_on()) { f_027987BC_orig(c); return; }
     const uint32_t s = c->r[3];
-    // Continuous and Continuous+: remember cascade 1's ShadowContext (the surface's mpViews + one stride).
-    // hook_027C8270 crops that one to the slice's footprint and holds it
-    // (docs/shadow-low-single-pass-gpu-research.md 2 C); the cull job reaches the same contexts on its own
-    // thread, hence the shared set.
-    if (render::shadow_distance_merged(g_shadow_distance) && s >= 0x10000000 && s < 0x50000000) {
-        const uint32_t views = ld32(s + 0x2C0);
-        if (views >= 0x10000000 && views < 0x50000000 - 0x5B4) {
-            std::lock_guard<std::mutex> lock(g_low_lock);
-            if (g_low_middle_views.size() > 16) g_low_middle_views.clear();
-            g_low_middle_views[views + 0x5B4] = 1;
-        }
-    }
-    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { f_027987BC_orig(c); return; }
+    if (s < 0x10000000 || s >= 0x50000000) { f_027987BC_orig(c); return; }
     const uint32_t n = ld32(s + 0x254), d = ld32(s + 0x264);
     if (n == 0 || n > 8 || d < 0x10000000 || d >= 0x50000000) { f_027987BC_orig(c); return; }
     std::vector<float> cur(n + 1), out, before;
     for (uint32_t i = 0; i <= n; i++) cur[i] = (float)ldf32(d + 4 * i);
-    g_shadow_split_valid = false;
-    const int mode_key = g_shadow_distance;
-    if (g_shadow_distance != render::kShadowDistanceDefault) {
-        for (uint32_t i = 0; i < 4 && i <= n; i++) g_shadow_original_splits[i] = cur[i];
-        if (render::shadow_distance_apply_splits(cur.data(), int(n), g_shadow_distance)) {
-            g_shadow_split_valid = true;
-            g_shadow_split_count = int(n);
-            static thread_local int logged = -1;
-            if (mode_key != logged) {
-                LOG("[shadow-distance] %s split: near %.1f, middle %.1f -> %.1f, far %.1f -> %.1f, depth %.1f -> %.1f",
-                    render::shadow_distance_name(g_shadow_distance), g_shadow_original_splits[0], g_shadow_original_splits[1], cur[1],
-                    g_shadow_original_splits[2], cur[2], g_shadow_original_splits[3], cur[3]);
-                logged = mode_key;
-            }
-        }
-    }
     bool blend = false;
-    if (split_blend_on()) {
+    {
         std::lock_guard<std::mutex> lock(g_split_lock);
-        SplitRec& r = split_rec(g_split_dist, s, mode_key);
+        SplitRec& r = split_rec(g_split_dist, s, 0);
         blend = split_blend(r, cur, out, false);
         before = r.before;
     }
     if (blend) {
         static std::atomic<int> tr{trace_left(14)};
         if (tr.load() > 0 && tr-- > 0)
-            LOG("[interp-fx] shadow split %08X t %.3f: middle %.1f -> %.1f, drawn %.1f; far %.1f -> %.1f, drawn %.1f", s, interp::display_t(),
-                before[std::min(1u, n)], cur[std::min(1u, n)], out[std::min(1u, n)], before[std::min(2u, n)], cur[std::min(2u, n)],
-                out[std::min(2u, n)]);
+            LOG("[interp-fx] shadow split %08X t %.3f: middle %.1f -> %.1f, drawn %.1f; far %.1f -> %.1f, drawn %.1f",
+                s, interp::display_t(), before[std::min(1u, n)], cur[std::min(1u, n)], out[std::min(1u, n)],
+                before[std::min(2u, n)], cur[std::min(2u, n)], out[std::min(2u, n)]);
         for (uint32_t i = 0; i <= n; i++) {
-            // Default restores the game's 30 fps values for the culling job; a distance mode keeps the
-            // drawn (transformed) values there so the cull job sees the same layout.
-            if (g_shadow_distance == render::kShadowDistanceDefault)
-                g_split_put_back.push_back({d + 4 * i, ld32(d + 4 * i)});
+            // The game's 30 fps values are put back after the pass for the culling cascade job (027C93A8).
+            g_split_put_back.push_back({d + 4 * i, ld32(d + 4 * i)});
             stf32(d + 4 * i, out[i]);
         }
-    } else if (g_shadow_split_valid) {
-        for (uint32_t i = 0; i <= n; i++) stf32(d + 4 * i, cur[i]);
     }
     f_027987BC_orig(c);
 }
+
 extern "C" void jpa_uniform_pair_advance(Cpu*);
 extern "C" void hook_027FB678(Cpu* c) {
-    if (!g_in_shadow_pass) { jpa_uniform_pair_advance(c); return; }
-    if (g_shadow_distance == render::kShadowDistanceDefault && !split_blend_on()) { jpa_uniform_pair_advance(c); return; }
+    if (!g_in_shadow_pass || !split_blend_on()) { jpa_uniform_pair_advance(c); return; }
     const uint32_t e = c->r[3];
     if (e < 0x10000000 || e >= 0x50000000) { jpa_uniform_pair_advance(c); return; }
-    float cur[4], mod[4], out[4];
+    float cur[4], out[4];
     for (int i = 0; i < 4; i++) cur[i] = (float)ldf32(e + 0x1D4 + 4 * i);
-    for (int i = 0; i < 4; i++) mod[i] = cur[i];
-    const bool changed = (g_shadow_distance != render::kShadowDistanceDefault) && g_shadow_split_valid &&
-                         render::shadow_distance_apply_fade(mod, g_shadow_original_splits, g_shadow_split_count,
-                                                            g_shadow_distance);
-    if (changed) {
-        static thread_local int logged = -1;
-        const int mode_key = g_shadow_distance;
-        if (mode_key != logged) {
-            LOG("[shadow-distance] %s fade: near %.1f (1/%.1f), far %.1f (1/%.1f)",
-                render::shadow_distance_name(g_shadow_distance),
-                mod[0], mod[1] > 0.0f ? 1.0f / mod[1] : 0.0f, mod[2], mod[3] > 0.0f ? 1.0f / mod[3] : 0.0f);
-            logged = mode_key;
-        }
-    }
     bool blend = false;
-    if (split_blend_on()) {
+    {
         std::lock_guard<std::mutex> lock(g_split_lock);
-        SplitRec& r = split_rec(g_split_fade, e, g_shadow_distance);
-        std::vector<float> curv(mod, mod + 4), outv;
+        SplitRec& r = split_rec(g_split_fade, e, 0);
+        std::vector<float> curv(cur, cur + 4), outv;
         blend = split_blend(r, curv, outv, true);
         if (blend) for (int i = 0; i < 4; i++) out[i] = outv[i];
     }
-    if (!blend && !changed) { jpa_uniform_pair_advance(c); return; }
+    if (!blend) { jpa_uniform_pair_advance(c); return; }
     uint32_t exact[4];
     for (int i = 0; i < 4; i++) {
         exact[i] = ld32(e + 0x1D4 + 4 * i);
-        stf32(e + 0x1D4 + 4 * i, blend ? out[i] : mod[i]);
+        stf32(e + 0x1D4 + 4 * i, out[i]);
     }
     jpa_uniform_pair_advance(c);
     // The environment object is uploaded again by the main scene and the materials after the shadow
-    // pass. Keep the distance mode's fades there (as the split array is kept), otherwise the next upload
-    // puts the game's default near/far fade back and High looks like Default except for one frame.
-    // Default and a pass whose split transform did not run keep the existing restore.
-    if (!changed) for (int i = 0; i < 4; i++) st32(e + 0x1D4 + 4 * i, exact[i]);
+    // pass; restore the game's exact values after this pass's upload.
+    for (int i = 0; i < 4; i++) st32(e + 0x1D4 + 4 * i, exact[i]);
 }
 
+// Removed four-cascade setup hooks (Continuous/Continuous+ are gone). Pass-through stubs keep a
+// build/gen translated while those hooks were listed linkable; remove with the next translation.
+extern "C" void __attribute__((weak)) f_02736390_orig(Cpu*);
+extern "C" void hook_02736390(Cpu* c) { if (f_02736390_orig) f_02736390_orig(c); }
+extern "C" void __attribute__((weak)) f_027984FC_orig(Cpu*);
+extern "C" void hook_027984FC(Cpu* c) { if (f_027984FC_orig) f_027984FC_orig(c); }
+extern "C" void __attribute__((weak)) f_0278FF3C_orig(Cpu*);
+extern "C" void hook_0278FF3C(Cpu* c) { if (f_0278FF3C_orig) f_0278FF3C_orig(c); }

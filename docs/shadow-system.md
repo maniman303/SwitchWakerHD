@@ -1,0 +1,446 @@
+# Sun shadow system (Switch port): current reference
+
+Status: **Default-only** as of 2026-12-22. The only remaining player shadow option is
+**Picture > Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`). All other
+shadow options and their plumbing were removed: **Shadow details** (`Default` / `Continuous` /
+`Continuous+` / `Detailed`, `switchShadowDistance`, `raw shadowdistance`), **Shadow filtering**
+(`switchShadowFiltering`, `raw shadowfilter`), the Dev **Shadow fit** crop-side control
+(`shadowfit`), and the old **Shadow passes** / **High** rows. Existing `settings.ini` keys for
+them are simply never read.
+
+This page is the current-state reference and collects details that were previously only in
+code comments or scattered through the research logs. The older pages are historical design
+records and still describe removed modes as if they existed:
+[shadow-distance-plan.md](shadow-distance-plan.md),
+[shadow-sampling-breakdown.md](shadow-sampling-breakdown.md),
+[shadow-far-edge-waves.md](shadow-far-edge-waves.md),
+[shadow-middle-pass-plan.md](shadow-middle-pass-plan.md),
+[shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md),
+[shadow-multipass-rewrite.md](shadow-multipass-rewrite.md).
+
+> Console state for the final cleanup: the console was offline when the non-Default modes and
+> the crop/filter controls were removed. Host tests pass (`area_sample: ok`) and the NRO was
+> rebuilt locally (`built build\switch-dk\wwhd.nro`). The Default-only build still needs a
+> console deployment + log check (no failed shaders, mask rewrite log, Default split/fade
+> behaviour). Do not treat the removal as console-verified until that check is done.
+
+## 1. What the player sees and what is fixed
+
+**Picture > Shadow maps** (`gfxsw::shadow_scale()`, `switchShadowScale`, environment
+`WWHD_SHADOW_SCALE` for a test):
+
+| Choice | Factor | Host map | Notes |
+|---|---|---|---|
+| Fast | 0.5x | 512x512 | +5-7% fps in the busiest views (Outset tall grass, lookout), straight shadow edges are wavier |
+| Original (default) | 1x | 1024x1024 | the game's own size |
+| High | 2x | 2048x2048 | sharper shadows, about 17-20% slower in the busiest views |
+
+The factor is clamped to `[0.5, 2]` in both `surfaces.cpp` and `set_shadow_scale`. The guest
+always thinks the maps are 1024x1024; the host image is `1024 * factor` square, 3 layers of D16
+(`format 5` in guest terms, mapped to `DkImageFormat_Z16`), one mip. The shadow map array is deliberately
+not resampled when the scale changes: its contents are redrawn every frame, and only its size
+changes (`keepContents && !is_shadow_map` in `surfaces.cpp`).
+
+Everything else is fixed (not a setting):
+
+- the game's **Default** three-cascade layout;
+- the built-in footprint-aware sun-mask filter (`rewrite_shadow_area`, always applied to the
+  2112-byte sun mask; 8x2 taps at 1024 or smaller, 12x2 at 2048 or larger);
+- the far-cascade texel-quantized projection (`stabilize_far_cascades`);
+- the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
+- the 60 fps interpolation of cascade split distances and fade ranges.
+
+Removed and no longer present in source, UI, settings, debug commands or CMake:
+
+- `runtime/src/gfx/shadow_distance.h` and `runtime/tools/shadow_distance_test.cpp`;
+- `runtime/src/gfx/shadow_fit.h` and `runtime/tools/shadow_fit_test.cpp`;
+- `render::shadow_distance()` / `set_shadow_distance()`, `gfxsw::shadow_distance()` and the
+  shader-variant invalidation for mode changes;
+- `switchShadowDistance` / `kKeyShadowDistance`, Picture-tab rows and localized strings;
+- `raw shadowdistance`, `raw shadowfilter`, `raw shadowfit`;
+- `rewrite_shadow_multipass` and the per-mode mask key in `shaders_dk.cpp`.
+
+The old `Continuous` / `Continuous+` four-cascade code (extra guest cascade buffers, four-layer
+mask selection, merged world band) is gone. `is_shadow_map()` is back to `slices <= 3` and the
+map size is `1x` (times the player's Shadow maps factor). The weak pass-through stubs
+`hook_02736390`, `hook_027984FC`, `hook_0278FF3C`, `hook_02737D54`, `hook_027C9AFC` and
+`hook_027F1088` remain only so a `build/gen` translated while those hooks were listed still
+links; they are no longer in `tools/recomp/hooks.txt` and can be deleted with the next
+translation.
+
+## 2. The game's pipeline (what is being ported)
+
+All paths are the HD renderer's `hdLayerShadow_c`
+(`decomp/wwhd_src/hd/hd_layer_shadow.cpp`) built on `agl::CascadeShadow`.
+
+- **Layout**: `constructLayerShadow` / `initializeLayerShadow` create `mCascadeCount = 3`,
+  resolution `1024x1024`, `mDistance = 80`, `mFadeDistance = 3`, initial cascade distances
+  `(1400, 1600, 3900, 4100)`, scales `(0.5, 2.0, 4.0, 2.0)`, bias parameters
+  `(1.25, 1.75, 0.001, 0.0001)`, depth bias `-0.2`. Per-stage tuning comes from the
+  `sLayerShadowTuning` data block (the 18-float pattern the port searches for; section 3).
+- **Ranges**: `calculateShadowRanges` / `drawShadowPass` compute
+  `middle = clamp(2.5 * |eye - target| - 4 * heightAdjustment, 300, 1000)`,
+  `far = middle + clamp(2.5 * (middle - 30), 500, 2500)`, `near = 30`, `depth = 14000`, with
+  `heightAdjustment = clamp(-2 * height, -100, 900)` and
+  `height = camera->mHeight + camera->mHeightOffset - 70`
+  (`hdShadowCamera_l +0x280` / `+0x7CC`). Typical play values are `30 / 1000 / 3425 / 14000`
+  (the log often shows a drifting `middle`, e.g. 420, so `far` near 975). Event/demo cameras
+  can use hard-coded small ranges. The splits are written to the surface's
+  `mCascadeCount` (`+0x254`) and split array (`+0x264`); the depth is stored at
+  `mpDistances[count]`.
+- **Which casters**: `drawShadowCascade` (`02737D54`) draws the model list for every cascade;
+  cascades 0 and 1 also draw world/extra/opaque/translucent/effect/last lists (unless
+  `sLayerShadowDrawExtraCascades` is set, which the port does not change). **Cascade 2 is
+  models-only** — the original reason far foliage/world shadows pop out at the far handoff.
+- **Caster depth bias**: one state for the whole surface, set before the cascade loop:
+  `setShadowDepthBias(layer->mFadeDistance = 3)` and
+  `setShadowDepthSlope(layer->mDistance = 80)` (`3/80` in normalized depth). Its world-space
+  reach scales with the cascade's texel size and light-space depth range, so the coarse far
+  cascade pushes casters much farther than the near cascade. This is not a receiver constant
+  offset and is separate from the mask's normal offset.
+- **Cascade matrices and mode**: `drawShadowPass` size 2 builds the three matrices; size 0
+  calculates ranges, configures the surface, copies matrices/distances/fades into the
+  environment, applies depth bias, and draws. Cascade 0 uses projection mode 1 (the game's fit,
+  no square crop); cascades 1/2 use projection mode 2 (the cropped projection with
+  `mCropEnabled`), whose square side is the camera frustum slice's diagonal/footprint
+  (`mWorkspace.mDiameter`, `ctx+0x10C`) and whose crop origin is snapped by
+  `geometry::quantizeDown` (`027C81E8`). The port switches the retail far cascades'
+  `mOtherMode` from 1 (the fit projection) to 0 (view mode 2, the texel-quantized crop); see
+  section 3.
+- **Mask/prepass**: a 960x540 screen-space pass (scales with internal resolution) builds the
+  G channel of the light buffer. Each pixel gathers 2x2 scene depth, reconstructs view-space
+  position and normal, moves the receiver along its normal by
+  `20 * (1 - |N.L|)^9` world units (the mask's own normal offset; not `mCascadeScales`), selects
+  the shadow matrix from the three split thresholds (hard per-pixel selection, no matrix
+  crossfade), reconstructs shadow UV/depth, applies the screen-space-hash dither in normalized
+  shadow UV, and does two hardware depth-compare lookups weighted 0.8 / 0.2; far fade is applied
+  from `uf_remappedPS[18]`. The mask shader is pixel program `PS 44D3BF00` (2112 bytes on the
+  Switch path), outputs `vec4(R4i.x, R4i.y, R4i.z, R4i.x)` where green is the shadow and blue is
+  normal-based softness. The dither amplitude `0.01 * uf_remappedPS[19].x` is the game's
+  penumbra; the real runtime value of `mNoiseWidth` / `uf[19].x` has not been read back from
+  live data (do not guess it).
+- **Mask chain**: the primary mask is blurred in place with a small screen-space Gaussian
+  (for `mBlurWidth < 6`, 3-tap ~1.36 texels; wider uses a paired shader), optionally combined
+  with SSAO, then half/quarter-size mip-blurred and enlarged; lit materials sample the result.
+  The shadow depth maps themselves have one mip and no hardware LOD/aniso: the compare sampler
+  is linear 2x2 PCF only (`descriptors.cpp` excludes anisotropy for compare samplers). The
+  game's `ShadowMap::filterDepthTexture` VSM path is unreferenced in this build.
+- **Inputs to the mask**: the mask uniform block (`ShadowPrePass::updateUniforms`,
+  `0278FF3C`) layout used by the game is field 4 `convertedView`, field 6 `combined[3]` (12
+  vec4: three 4x4 matrices; mask sees them as `uf_remappedPS[6..17]`), field 7 the three split
+  thresholds (`uf[1..3].x`), fields 11/12/13 the far-fade start/end/inverse (left as the game
+  writes them; do not overwrite them with the environment's material fade, which ends at the
+  world band and fades the models-only far cascade out to lit), and field 18/19 fade/noise.
+  The environment keeps `mMatrices[3]`, `mDistances[4]`, `mFadeParameters[4]` (`+0x1D4`:
+  near start, 1/(near end-start), far start, 1/(far end-start)) for materials.
+- **Two contexts**: the shadow layer keeps one `ShadowContext` per TV/GamePad surface (stride
+  `0x5B4`), each with its own workspace/matrices/projection; the port's hooks touch both
+  contexts through the same per-context state.
+
+The original source review (decompiled addresses, mask semantics, `mUse16Unorm`, dead
+`filterDepthTexture`, open questions) is preserved in
+[shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) section 8.
+
+## 3. Port hooks, stability fixes and deko integration
+
+Only these shadow hooks remain in `tools/recomp/hooks.txt`:
+
+| Address | Function | What the port does |
+|---|---|---|
+| `02736C10` | `hdLayerShadow drawShadowPass` | calls `stabilize_far_cascades()`, brackets the pass with `g_in_shadow_pass`, times it as `fprof::kShadow`, restores split values pushed by the split interpolation, and calls `shadow_trace::note_pass` on pass 0 |
+| `027987BC` | `updateShadowSurface` (cascade splits) | blends split distances on 60 fps blended passes; restores the game's values after the pass |
+| `027FB678` | `uploadShadowEnvironment` (fade ranges) | blends cascade fade ranges on blended passes; restores the game's values after the upload |
+| `027C8270` | `agl::shadow::configureProjection` | temporarily gives mode-2 crop setup the host map width/height so `quantizeDown` snaps to whole host texels; restores the guest dimensions afterwards |
+
+The cull job hook `027C93A8` and child-10 launch `0278FEBC` are in `interp.cpp` and are
+described below.
+
+### 3.1 Far-cascade stability (`stabilize_far_cascades`, `02736C10`)
+
+Retail far cascades use the game's fit projection (`mOtherMode = 1`), which has no texel grid
+quantization and shimmers on the low-resolution maps. On the first shadow pass the port scans
+MEM2 `0x10100000..0x10200000` for the 18-float tuning signature
+
+```
+1000, 300, 2, 2500, 500, 200, 30, 900, -100, 2.5, 200, 1000,
+1700, 70, 1800, -1800, 80, 30   (float32 words)
+```
+
+finds the block by values (not a fixed address; works for USA/EU), sets byte `base + 0x4A`
+(`mOtherMode`) to 0, and logs
+`[shadow] far cascades: texel-quantized projection (tuning XXXXXXXX)` once. If the block is not
+found it logs `tuning block not found, retail fit kept`. `WWHD_SHADOW_STABLE=0` keeps the
+retail fit for an A/B and logs `[shadow] far cascades: retail fit (WWHD_SHADOW_STABLE=0)`.
+This is an always-on stability fix, not a player option.
+
+### 3.2 Host map-texel crop snap (`027C8270`)
+
+The game passes `ProjectionDimensions_l { width=1024, height=1024 }` to
+`configureProjection`; mode 2's `quantizeDown(translateX, dimensions->mWidth / 2)` therefore
+snaps the crop origin in `1024`-based clip steps. When the deko host draws the map at
+`render::shadow_map_pixels()` (512, 1024, 2048), a non-integer ratio makes the map's world
+texel grid change phase every time the crop centre crosses a step while walking (the
+"walking-speed waves" measured in
+[shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) section 8). The hook:
+
+- only acts for mode 2 with `mCropEnabled` (`ctx + 0x5A0`) and valid pointers;
+- if the guest dimensions differ from `render::shadow_map_pixels()`, writes the host map
+  width/height into the stack `ProjectionDimensions_l` for the call and restores the guest
+  values after; logs once per map size:
+  `[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)`;
+- at 1024 it is a no-op (no stores, no log), so a fresh Default install's math is unchanged;
+- records a `shadow_trace` `B` row when tracing is on.
+
+The old crop-side hold (`shadow_fit_tight_side` / `ShadowFitState`, `shadow_fit.h`) is gone.
+The game's own per-frame `mWorkspace.mDiameter` crop side is used again; only the origin snap
+is corrected. If the running `build/gen` was translated without the `027C8270` hook, the loop
+logs once:
+`[shadow-fit] build/gen has no 027C8270 hook ... rebuild with make_sd.py`.
+
+`render::shadow_map_pixels()` is a simple atomic in `renderer.cpp` (default 1024), set by
+deko `surfaces.cpp` when it sizes/uses a shadow map. The Vulkan/Metal/GL renderers do not set
+it, so the hook/quantize fix is a no-op there until those backends expose their actual shadow
+map width.
+
+### 3.3 60 fps split/fade interpolation (`027987BC`, `027FB678`)
+
+The split distances and fade ranges are computed once per 30 Hz logic step, so at 60 fps their
+edges would step while the camera moves smoothly. On a blended pass, while `g_in_shadow_pass`
+is true and `split_blend_on()` is true (environment `WWHD_INTERP_SHADOW_SPLIT` not `0`, and the
+interpolation bit 16 enabled), the hooks:
+
+- read the game's current split array (`surface + 0x254` count, `+0x264` pointer) or fade pair
+  (`environment + 0x1D4`, four floats: start/1-over-width pairs);
+- keep a per-surface / per-environment `SplitRec` (previous and current values, keyed by
+  logic step, under `g_split_lock`; TV and GamePad surfaces have separate records);
+- on the logic pass's record, set `before` from the last `after` when consecutive, `after` to
+  the current values; at display fraction `t < 1` (not record or blended-record) linearly
+  interpolate both values;
+- for splits: if any value is non-finite, the changed amount exceeds half the magnitude, or the
+  current values differ from the recorded `after`, it draws the game's exact values (camera
+  cut/event ranges); fade pairs interpolate their start and end positions and rebuild
+  `1/(end - start)`, failing closed on invalid widths or >50% changes;
+- write the interpolated splits into the surface for the pass and restore the game's exact
+  values after `drawShadowPass` (the next pass's culling job `027C93A8` reads them); write
+  interpolated fades into the environment before `uploadShadowEnvironment`, then restore the exact values
+  after the upload (the main scene/materials upload the same object again later);
+- log the first 14 split blends as
+  `[interp-fx] shadow split XXXXXXXX t ...: middle A -> B, drawn C; far ...`.
+
+This keeps the game's Default layout; no layout transform remains. `fog_pin.cpp` uses
+`interp_fx::in_shadow_pass()` so its fog copy on the shadow pass reads the normal scene fog
+(the shadow pass sets no fog itself), and `fog_pin` keeps the `shadow` counter in its
+`[fogpin]` report.
+
+### 3.4 Shadow culling and the exact camera (`interp.cpp`)
+
+Actor culling counts an actor as drawn when it is in the camera view or in any shadow cascade.
+The cascade setup job `027C93A8` runs on a worker from per-frame child 10
+(`hook_0278FEBC` -> `shadow_cascades_launch`). It reads the camera view (`r5`, 0x30 bytes) and
+projection (`r6`, 0x80 bytes) through pointers while the main thread may already be drawing the
+next pass. On passes whose cull result belongs to a 30 Hz step (the record pass and a 40 fps
+blended record pass), the port copies the step's exact view/projection into the fixed guest
+memory slot `mem::kFixShadowCam` and points `027C93A8` at that copy (`hook_027C93A8`), so the
+next logic pass culls with the same cascades the 30 fps frame used. `WWHD_INTERP_CULL_ALL_CAMS=0`
+restores the old per-pass camera choice for A/B; if the saved camera is not in the exact camera
+image the worker logs
+`[interp] shadow cascades: camera ... not taken from the exact camera` once. This hook is kept
+even though the shadow modes are gone because the same mechanism serves 60 fps interpolation.
+
+### 3.5 Deko map allocation, clearing and draws
+
+`runtime/src/gfx/deko/surfaces.cpp`:
+
+- `is_shadow_map(s)` matches `renderTarget && isDepth && format == 5 && width == 1024 &&
+  height == 1024 && slices <= 3 && mips <= 1`;
+- `wanted_scale_uncached` returns `min(g_shadowFrame, 2.0)` for the host image scale, sets
+  `render::set_shadow_map_pixels(1024 * want)` and calls `invalidate_shader_variants()` when
+  the pixel width changes (the mask filter bakes the map width); logs
+  `[dk] shadow map XXXXXXXX: 1.00 -> 2.00 (2048x2048 image)`;
+- `g_shadowFrame` is latched at frame start from `g_shadowRequested` (`WWHD_SHADOW_SCALE` /
+  `set_shadow_scale`), and a scale change bumps `R.surfaceEpoch` so the next use resizes;
+- shadow targets are excluded from content resampling on resize and from generic 2D/array
+  rules; `is_shadow_target()` is the same predicate used by draw/pass marks;
+- clear logging (first three clears of a run):
+  `[shadow-layer] shadow map clear: first N, M slices`; GPU pass marks use `shadow` for draws
+  and `shadow clear` for clears (`backend.cpp` maps those to `kGpuDraw` / `kGpuClear`).
+
+Deko draw path facts that affect the shadow pass:
+
+- guest viewport/scissor are scaled from the guest 1024 clip space to the host map image by
+  target scale (`draw.cpp`); the map's viewport/scissor is not resized in guest memory;
+- depth-only false-pixel-shader optimization (`WWHD_DK_DEPTH_ONLY`): a depth-only draw whose
+  pixel shader cannot change depth/stencil/memory (no discard, alpha test, `gl_FragDepth` or
+  stores) runs an empty pixel shader; alpha-tested foliage casters keep theirs. In a recorded
+  run only ~185 of ~3,700 shadow draws qualified (the rest discard for cutouts);
+- shared-surface texture-cache optimization (`WWHD_DK_TEX_SHARED_CACHE`) caches lookups of
+  shadow-map addresses while their write counter is unchanged;
+- shadow casts are ~66% of all draws in busy views (~3,670-4,150 draws, ~534 per cascade in a
+  forest sample) and over half the draws in a typical frame; the depth pass is a large fixed
+  GPU cost. In Default at 1024 the four-spot profile (`docs/nonpgo-4-spot-profiles.md`) measured
+  the shadow pass at ~0.8-1.5 ms and the shadow clear at ~0.4-0.6 ms, much cheaper than the
+  removed large-map modes.
+- `slot_depth_bias` / zcull handling in `draw.cpp` covers depth-biased shadow draws
+  (`WWHD_DK_ZCULL_BIAS_FIX`); the game's shadow pass disables near-plane clipping
+  (`PA_CL_CLIP_CNTL.ZCLIP_NEAR_DISABLE`), so casters behind the light's near plane are clamped
+  rather than clipped on the host.
+
+## 4. Built-in footprint-aware mask filter
+
+This is the surviving stability/angle fix. It is not optional and has no UI/setting. The
+shader rewrite lives in `runtime/src/gfx/area_sample.h` and is applied in
+`runtime/src/gfx/deko/shaders_dk.cpp` after the area-sample gather-rays rewrite for every
+pixel shader with `areaFix.fix == Fix::GatherRays && size == 2112` that is actually the sun
+mask shape.
+
+Configuration (`shadow_filter_config(map_pixels)`):
+
+| Host map width | Major taps | Minor rows | Strength | Max line support |
+|---|---:|---:|---:|---:|
+| `<= 1024` (512 Fast, 1024 Original) | 8 | 2 | 1.00 | 9 host texels |
+| `>= 2048` (2048 High) | 12 | 2 | 1.25 | 13 host texels |
+
+Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
+
+- It expects the decompiled mask's sampler declaration `uniform sampler2DArrayShadow
+  textureUnitPS1`, the `R127i.z/w` base UV, a normal-offset form
+  (`floatBitsToInt(20.0 * intBitsToFloat(...))` or `PV0ix = 0;`), and exactly **two**
+  `texture(textureUnitPS1, vec4(...))` calls. If the shape is absent or counts differ the
+  source is left untouched (fail closed; `[shadow-filter]` log reports 0 calls).
+- Each of the two calls is replaced with
+  `wwhdShadowWide(callArgs, vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))`, so the
+  game's dithered `p.xy`, layer `p.z`, compare depth `p.w`, and the 0.8/0.2 blend remain the
+  game's. Only the tap kernel changes.
+- The helper computes `dx = dFdx(baseUv) * mapPixels`, `dy = dFdy(baseUv) * mapPixels`
+  (derivatives of the **undithered** base UV; silhouette/cut spikes are clamped to
+  `taps + 1` host texels per column), then the 2x2 Jacobian singular values `smax/smin` and
+  the major eigen-axis in UV space, exactly mirrored by the pure host-tested
+  `shadow_footprint_plan`:
+  - `smax <= 2`: one `texture(t, p)` (the game's single 2x2 compare; near/magnified pixels
+    stay sharp);
+  - `smax > 2`: `W1 = 2 + strength * (smax - 2)` texels; fixed `taps` centers spaced
+    `d1 = clamp((W1 - 2)/(taps - 1), 0, 1)` along the major eigenvector, each a bilinear PCF
+    triangle of radius 1 so overlapping taps produce support `(taps-1)*d1 + 2` (<= W1, capped
+    at `taps + 1`);
+  - `smin > 2`: the same line is repeated on `minorTaps` rows along the perpendicular
+    eigenvector with `W2 = 2 + strength * (smin - 2)`, spacing
+    `d2 = clamp((W2 - 2)/(minorTaps - 1), 0, 1)`; as `smin -> 2+` rows collapse onto the line
+    with no transition pop;
+  - the average is returned as the compare result (the game's `0.8/0.2` weighting is outside
+    the helper).
+- The map width and texel literal are baked from `render::shadow_map_pixels()` at
+  translation time (`1/mapPixels` is passed to the rewrite and interpolated into the helper).
+  The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
+  `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
+  (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
+  12; bump it if the generated helper source changes.
+- Log on translation:
+  `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
+  1024, 2 calls rewritten, NNNN bytes`.
+
+Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
+8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
+source shape and both texture calls, the normal-offset-removed form, the off config leaving
+the source untouched, and fail-closed cases. Build with the pinned zig C++20:
+`zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src runtime/tools/area_sample_test.cpp`.
+The removed `shadow_distance` and `shadow_fit` CMake tests no longer exist.
+
+Known limits of the filter (do not treat as fixed):
+
+- The fixed tap count caps support at `taps + 1` host texels along the major axis and
+  `minorTaps + 1` along the minor (9/3 at 1x, 13/3 at 2x). Extremely grazing/far receivers
+  with larger footprints stay under-covered; the historical adaptive tap loops were removed
+  for frame-rate loss, and a future LOD/prefiltered visibility map is the documented fallback
+  (see [shadow-far-edge-waves.md](shadow-far-edge-waves.md) 3.7 B).
+- Performance of this always-on filter in the Default-only build has not been measured with
+  `perf_test.py` since it became unconditional; the historical filter-level measurements were
+  on the removed Continuous/Continuous+ modes.
+- The game's screen-space dither and normal offset are unchanged; `mNoiseWidth` and the
+  `mUse16Unorm` runtime parameter remain open measurement questions in
+  [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) 8.6.
+- Default still has three cascades with hard mask selection at the split thresholds, the
+  models-only far cascade, and camera-driven split movement; the filter reduces sampling
+  aliasing but does not fix cascade-pop/bias mismatch (listed as follow-up C in the far-edge
+  doc).
+
+## 5. Diagnostics and debug controls that remain
+
+| Control | Effect |
+|---|---|
+| Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
+| debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
+| debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
+| `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
+| `WWHD_SHADOW_STABLE=0` | A/B: keep retail far-cascade fit instead of mode-2 quantized projection |
+| `WWHD_INTERP_SHADOW_SPLIT=0` | A/B: disable 60 fps split/fade interpolation |
+| `WWHD_MOD_ACTOR_SHADOW_PROOF=1` (+ optional `WWHD_MOD_ACTOR_SHADOW_DRAW_FUNCTIONS=hex,...`) | diagnostic proof that mod actors' models produce draws in `drawShadowCascade`; logs at most 64 `[mod_actor_shadow] model=... gx2_draws=... elements=...` lines |
+
+`shadowtrace` rows (`runtime/src/shadow_trace.{h,cpp}`, one atomic load per hooked call when
+off, no picture change):
+
+- `S` once per active shadow-world draw pass (`info->mPass == 0`): layer/surface offsets,
+  cascade count, fade/bias/resolution fields, split array, environment fade/intensity, sun
+  vectors (`mLightDir`/`mSunPos`/`mMoonPos`) and light parameters;
+- `V`: Link position/velocity/angles/eye, `last_camera` and the game camera used by the shadow
+  layer (including `+0x258`/`+0x264` shadow camera fields);
+- `B`: each `configureProjection` call with real dimensions (1x1 reset calls skipped): context,
+  mode, width/height, crop flag, game/need/used diameter, host map pixels, crop origin/span,
+  cropped matrix;
+- `M`: per active pass, each cascade's view mode and uploaded 4x4 environment matrix;
+- `MARK`, `START`, `STOP` boundaries and wall time/logic step/pass.
+
+Log lines to look for in a Default verification boot:
+
+```
+[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, ... bytes
+[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)   (only at Fast/High)
+[shadow] far cascades: texel-quantized projection (tuning XXXXXXXX)
+[dk] shadow map XXXXXXXX: 1.00 -> 1.00 (1024x1024 image)
+[shadow-layer] shadow map clear: first N, 3 slices
+```
+
+No `[shadow-distance]`, `[shadow-multipass]`, crop-side `[shadow-fit] ... crop side` lines or
+removed-option shader variants should appear. `shadow_trace` `B`/`M` rows for Default should
+show cascade 0 mode 1 and cascades 1/2 mode 2 with host map scale.
+
+## 6. Addresses and offsets (retail RPX, debugging reference)
+
+| Item | Address / offset |
+|---|---|
+| `hdLayerShadow_c::drawShadowPass` | `0x02736C10` |
+| `updateShadowSurface` / cascade splits | `0x027987BC` |
+| `uploadShadowEnvironment` / fades | `0x027FB678` |
+| `ShadowPrePass::updateUniforms` | `0x0278FF3C` (removed hook; mask uniform layout reference) |
+| shadow cascade cull setup (`updateShadowView`) | `0x027C93A8`, worker child 10 `0278FEBC` |
+| `agl::shadow::configureProjection` | `0x027C8270` (r3 context, r4 view, r5 mode, r6 `ProjectionDimensions_l*`) |
+| `geometry::quantizeDown` | `0x027C81E8` |
+| `configureProjection` mode-2 crop origin | `ctx + 0x5A0` crop; `ctx + 0x10C` diameter |
+| `ShadowContext::mCroppedProjection` / `mCropOriginX/Y` / span | `ctx+0x284` / `0x5A4`/`0x5A8` / `0x5AC`/`0x5B0` |
+| `hdShadowSurface_l::mCascadeCount` / `mpDistances` | `+0x254` / `+0x264` |
+| `hdLayerShadow_c::mSurface` | `+0x610` |
+| `hdLayerShadow_c::mResolution` | `+0x1BDC` (guest 1024x1024) |
+| `hdShadowEnvironmentParameters_l::mFadeParameters` | `+0x1D4` (4 floats) |
+| caster polygon offset registers | `layer+0x1B9C` (fade distance 3), `layer+0x1B98` (distance 80) |
+| `sLayerShadowTuning` 18-float block | searched in `0x10100000..0x10200000`; `mOtherMode` at `base+0x4A` |
+| `hdShadowCamera_l` height fields | camera `+0x280` / `+0x7CC` |
+| `kFixShadowCam` guest slot | view 0x30 bytes + projection 0x80 bytes (`mem::fixed_slot`) |
+
+## 7. Historical documentation index (removed modes retained as research record)
+
+These pages explain how the port got here; all mode names and options in them that are not
+**Shadow maps** are historical unless this page says otherwise:
+
+- [shadow-distance-plan.md](shadow-distance-plan.md) — the removed Shadow details modes
+  (Continuous/Continuous+/Detailed), original Default cascade math, density tables, shimmer
+  history.
+- [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) — original Wii U shadow code
+  review, sampling chain, v2 footprint filter implementation record (filter levels UI is
+  historical; the kernel and source shape review still apply).
+- [shadow-far-edge-waves.md](shadow-far-edge-waves.md) — receiver footprint at grazing angles,
+  trace capture and open follow-ups (B LOD/prefilter, C pass mismatch/far-cascade coverage).
+- [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) — crop-size analysis, host texel
+  lattice, deadband/hold history; the host-texel snap survives, the crop hold does not.
+- [shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md) — removed
+  Continuous/Low cost research.
+- [shadow-multipass-rewrite.md](shadow-multipass-rewrite.md) — removed four-cascade
+  Continuous/Continuous+ plan and implementation notes.

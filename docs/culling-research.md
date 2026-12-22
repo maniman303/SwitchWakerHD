@@ -49,9 +49,9 @@ particle shapes, `agl/PrimitiveShapes.cpp` 241–325). **No PVS/portals.** **No 
   grass 23.4 → 29.4 fps ([gpu-optimizations-spike.md](gpu-optimizations-spike.md) 1). It is the only
   occlusion-like mechanism running today, and it is fragment-level only — vertex work, per-draw CPU,
   and command submission still happen.
-- **Shadow details** (Picture tab): Continuous modes drop cascade 0 entirely (~1/3 fewer shadow draws).
-  **Shadow fit** (`quantize`/`tight`, Dev + coupled to Shadow filtering off by default): crops the
-  mode-2 shadow square to the slice footprint.
+- **Picture > Shadow maps** (0.5x / 1x / 2x): the only remaining player shadow option. The
+  Shadow details modes (Continuous dropped cascade 0) and the Shadow fit crop hold were removed
+  on 2026-12-22; see [shadow-system.md](shadow-system.md).
 - **Grass draw distance** (Graphics tab): per-patch distance drop, Vulkan + native draw path only;
   the precedent for "cull draws in the renderer" including its complications (batching refusal,
   `batch_draw_part2.h` 124).
@@ -206,14 +206,14 @@ a "culling system":
    light frustum contains the slice's 8 corners, so the earlier idea "cull casters against the camera
    frustum extruded along the light" is essentially what the existing light frustum does — little to
    gain). What remains is the mode-2 square crop: it is sized by the slice's far-plane *diagonal*,
-   2–4× the band length, and with the default `Shadow filtering = off` neither `shadow_fit` nor the
-   tight crop runs ([shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) 192–300,
-   [shadow-distance-plan.md](shadow-distance-plan.md) 3). Culling the casters to the slice's actual
-   light-space footprint (+ ~6 % margin for the mask's normal offset/dither) while the map stays the
-   game's square is a port-side change in the cull job `027C93A8` / `updateShadowSurface` and is
-   picture-safe. Gain unknown until measured (fewer casters in cascades 1/2), effort small.
-3. **Player-side options already exist:** Shadow details Continuous (~1/3 fewer shadow draws) and
-   Shadow maps 0.5×. Not a default change.
+   2-4x the band length. The old Shadow filtering/fit controls and Shadow details modes were removed
+   ([shadow-system.md](shadow-system.md)); the current build uses the game's crop side with the
+   always-on mask filter. Culling the casters to the slice's actual light-space footprint (+ ~6 %
+   margin for the mask's normal offset/dither) while the map stays the game's square is a port-side
+   change in the cull job `027C93A8` / `updateShadowSurface` and is picture-safe. Gain unknown until
+   measured (fewer casters in cascades 1/2), effort small.
+3. **Player-side options:** only Shadow maps 0.5x remains (the removed Shadow details Continuous
+   dropped ~1/3 of shadow draws). Not a default change.
 
 ---
 
@@ -366,9 +366,9 @@ views. No gain in the sea views (main-thread bound); the cost there is one table
 Enable a **cull-only** tight volume for shadow cascades 1/2 without touching the shadow map's
 projection or the mask (so texel density and the picture are unchanged):
 
-- Compute the cascade slice's light-space footprint with the existing pure function
-  `shadow_fit_tight_side(..., margin 1.06)` (`gfx/shadow_fit.h`, already unit-tested) for the
-  *default* path too (today it is only used with Shadow filtering on).
+- Compute the cascade slice's light-space footprint (the removed `shadow_fit_tight_side`
+  function, margin 1.06; see the historical derivation in
+  [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md)) for the Default path too.
 - Apply the tighter bounds only where the cull job (`hook_027C93A8`) and the cull path read the
   workspace bounds/projection (`ShadowContext+0x10C` / `mWorkspace.mDiameter` in `hook_027C8270`),
   leaving the painter's map and the mask's lookup exactly the game's. Verify with frame dumps
@@ -429,7 +429,7 @@ time. See §5.
 | Shared frustum setup | `mDoLib_clipper::setup` `024F8068` ([decomp-notes.md](decomp-notes.md) 844–852) |
 | agl item cull | `027CC288`, `027CEA18`, `027CC78C` (`agl/DrawPreparation.cpp`, `agl/DrawBasicRendering.cpp`) |
 | Shadow cull job / draw cascade | `027C93A8` (`interp.cpp` 1123), `02737D54` (`hd_layer_shadow.cpp` 740–803), list `027F1088` |
-| Shadow fit / crop | `027C8270` (`interp_fx.cpp`), `gfx/shadow_fit.h`, Dev row `shadowfit` |
+| Shadow crop snap | `027C8270` (`interp_fx.cpp`); crop hold/Dev row removed (`shadow-system.md`) |
 | Depth peek copy ring (template for Hi-Z readback) | `gfx/deko/depth_peek_dk.cpp` |
 | Main depth surface detection | `depth_peek_dk.cpp` `main_depth()` (1280×720, newest `gpuWritten`) |
 | Draw command opcodes | `gx2/gx2_cmd.h` (`OP_DRAW`, `OP_DRAW_INDEXED`, `OP_PACKET_DRAW`) |

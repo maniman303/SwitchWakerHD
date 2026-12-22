@@ -1,5 +1,12 @@
 # Sun shadows: the animated-caster shimmer
 
+> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
+> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
+> current system is Default-only plus the Picture tab's Shadow maps option. See
+> [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
+> `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+
+
 Status: **original 2026-12-03 investigation, updated through 2026-12-22**. Early sections 1-7 record
 the original measurements/experiments. Section 5 B0 is now the full record of the current v2
 overlapping-tap Shadow filtering lookup (levels 1-5, implementation and verification); section 8 is

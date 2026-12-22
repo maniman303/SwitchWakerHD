@@ -1,8 +1,9 @@
 # Sun-shadow multipass rewrite: ideas, plan, and review
 
-Status: **plan only — the multipass rewrite is not implemented.** This document records the proposed
-architecture before any implementation, so the design can be reviewed first. (The Shadow filtering
-option and its dead code have since been removed from the tree.)
+Status: **historical / superseded (2026-12-22).** The four-cascade Continuous / Continuous+
+implementation described here, and the Shadow filtering / Shadow details options it introduced,
+were removed. The current system is Default-only plus the Picture tab's Shadow maps option; see
+[shadow-system.md](shadow-system.md). This page preserves the design and review record.
 
 Related background:
 [shadow-distance-plan.md](shadow-distance-plan.md),
@@ -12,10 +13,11 @@ Related background:
 ## 1. Goal
 
 - Remove the **Shadow filtering** option and all of its UI/settings/debug plumbing. The game's own
-  sun-shadow lookup remains the only behavior.
-- Revert/remove the previous shadow-filtering machinery that becomes dead once that option is gone
-  (shader filtering levels/rewrites, shadow-fit companion, its dev command/UI, tests/docs that only
-  describe the removed option), rather than keeping unused code around.
+  sun-shadow lookup shape stays, and one fixed built-in footprint-aware filter now runs in every
+  shadow mode (no player option) so far/grazing pixels do not undersample the map or boil on moving
+  casters such as grass.
+- Remove the option-driven filtering levels and their UI/settings/debug plumbing rather than keeping
+  a selector around (the shader rewrite itself lives as the fixed built-in `rewrite_shadow_area`).
 - Rewrite **Continuous** and **Continuous+** sun shadows structurally: the single merged middle
   world pass is split into **three extra world+actor passes** alongside the game's far actor-only
   pass, so each cascade's shadow crop and world texel size stay small.
@@ -67,8 +69,9 @@ Split math (`shadow_distance.h`), producing five floats `[near, b1, b2, b3, dept
 - Continuous: `b3 = original far`, `depthOut = original depth`.
 - Continuous+: `b3 = original far + (middle - near)`; keep the actor band length so
   `depthOut = b3 + (original depth - original far)`.
-- `b1, b2` split `[near, b3]` with the standard practical PSSM split (50% logarithmic, 50% linear;
-  Zhang, Sun & Nyman, GPU Gems 3 ch. 10), with linear fallback on non-finite/order-invalid values.
+- `b1, b2` split `[near, b3]` into three equal-length world cascades (the practical PSSM split put the
+  near/middle handoff around 650-820 at the normal camera, at Link's feet; equal thirds move it to
+  ~1160-1485 while keeping the three world cascades even).
 - Detailed and Default keep the existing 3-cascade behavior (Detailed's 3.5x near pass stays).
 
 ### 3.2 Extending the guest engine to four cascades
@@ -101,8 +104,9 @@ Rather than a host-only overlay, extend the guest engine through narrow hooks:
   - cascade 3 comes from `mpViews[3].mShadowMatrix * convertedView`;
   - self-check `A*V` vs `V*A` against the original combined matrix 0 once and log; choose the
     matching order.
-- Patch mask fade fields 11/12/13 from the shared transformed environment fade, so the far fade
-  follows the same layout (verify pass ordering on console).
+- Leave mask fade fields 11/12/13 as the game's `ShadowPrePass::updateUniforms` writes them. (The first
+  pass patched them from the transformed environment fade, but that fade ends at the world band's far
+  edge and faded the far actor cascade out to lit; see section 7.)
 - Rewrite the mask shader for the split variant only:
   - replace the original three cascade-selection blocks with four explicit branches over
     `intBitsToFloat(R0i.w)` (`0..3`);
@@ -119,7 +123,9 @@ Rather than a host-only overlay, extend the guest engine through narrow hooks:
   allocates a four-layer guest array when the pass count is 4.
 - Remove the old Continuous cascade-0 clear skip if present in a future baseline; all four layers are
   rendered and read in the new layout.
-- Keep map-scale factors initially: Continuous 3.5x, Continuous+ 4.5x, Detailed 4x, Default 1x.
+- Keep the game's 1x map size for Continuous/Continuous+ (1024, four layers, ~8 MB): the narrow cascades
+  raise density at 1x, while scaling the map up makes the 960x540 mask undersample it and leaves
+  minification staircasing. Detailed keeps 4x, Default 1x.
 
 ## 4. Filtering-option removal and dead-code cleanup
 
@@ -129,12 +135,15 @@ As part of keeping filtering options removed altogether:
 - Remove `switchShadowFiltering` settings loading and the debug `shadowfilter` command.
 - Remove the filtering-gated Shadow fit companion (Dev-tab row, `shadowfit` command, and underlying
   option) since it only applied while Shadow filtering was on; keep the tight crop hold that
-  Continuous and Continuous+ use unconditionally for their merged world cascade.
-- Remove the now-dead filtering implementation rather than leaving inactive code: renderer
-  `shadow_filtering`/`set_shadow_filtering` API, filtering shader key/rewrite branches and levels,
-  the filtering gate on shadow fit, and tests that only cover the removed filter option.
-- Preserve unrelated shadow options: Shadow maps scale and Shadow details remain, and the game's own
-  shadow path stays the baseline.
+  Continuous and Continuous+ use unconditionally for their world cascades.
+- The replaced option code is gone; the built-in footprint filter is the fixed helper in
+  `runtime/src/gfx/area_sample.h` (`rewrite_shadow_area`, `shadow_filter_config(map_pixels)`), applied
+  to every 2112-byte sun mask variant on deko (Default/Detailed and Continuous/Continuous+). It uses
+  8 taps at 1x maps and 12 taps at 2x/4x maps (2 minor rows), adapts to the receiver's screen footprint
+  from dFdx/dFdy of the undithered shadow UV, and leaves pixels below 2 host texels on the game's single
+  2x2 compare. The mask shader variant key includes `shadow_map_pixels`, and changing Shadow maps or
+  Shadow details invalidates the draw memos so the baked texel width updates live.
+- Keep the tight crop hold that Continuous/Continuous+ use unconditionally for their world cascades.
 
 ## 5. Review questions / risks to settle before implementation
 
@@ -159,10 +168,49 @@ As part of keeping filtering options removed altogether:
 
 ## 6. Verification plan (after review/implementation)
 
-- Host tests for split/fade math (five-value layout, Continuous/Continuous+ PSSM values, Detailed
+- Host tests for split/fade math (five-value layout, Continuous/Continuous+ equal-band values, Detailed
   unchanged), mask rewrite shape, and shadow-fit cleanup.
 - Console logs: 4-layer shadow map allocation, split/fade log lines, `[shadow-multipass]` product
   self-check, mask rewrite log, absence of removed filter/moment diagnostics.
 - Player visual check (no screenshots from agents): small stable shadow edges, far actor pass
   present, no large waving edges; no regressions in Default/Detailed.
 - Performance check at 30 fps / 1280x720 with the standard perf test procedure.
+
+## 7. Implementation notes (2026-12-22)
+
+- Split math is in `gfx/shadow_distance.h`: Continuous `[30, 1161.7, 2293.3, 3425, 14000]` and
+  Continuous+ `[30, 1485, 2940, 4395, 14970]` at the normal camera; Detailed/Default stay three-cascade.
+- The four guest units/splits/buffers are allocated once at layer initialization (`hook_02736390`,
+  `hook_027984FC`) and the active count is chosen per shadow pass (`hook_02736C10`); `hook_027987BC`
+  sets all four views to mode 2 and records them for the held tight crop; `hook_02737D54` enables the
+  world lists for cascade 2 and keeps cascade 3 models-only.
+- `hook_0278FF3C` repacks the mask's 12 combined vec4 slots as four affine 3-row matrices; console
+  self-check measured `A*V err ~1.5e-5` vs `V*A err ~3e5` (A*V chosen) and cascade 3 row 3 `(0,0,0,1)`.
+  The patched uniform buffer is flushed again with `switchcache::defer_guest` after the hook writes,
+  since the original `flushNoSync` already ran.
+- The mask variant is keyed separately for merged modes in `shaders_dk.cpp`; changing Shadow details
+  invalidates the draw memos (`invalidate_shader_variants`) so the variant switches live.
+- Leave the mask's own far-fade uniforms (fields 11..13) as the game's `ShadowPrePass::updateUniforms`
+  writes them. Do not patch them from the environment's material far fade: that fade ends at the world
+  band's far edge `b3`, so replacing it faded the far actor cascade 3 (and the far world band) out to
+  lit, making Continuous/Continuous+ lose their far shadows. Default/Detailed use the same prepass fade
+  and keep their far actor shadows.
+- The four-cascade mask rewrite closes the outer active-mask block as well as its own cascade if/else
+  chain (a missing brace made uam reject the shader with "syntax error, unexpected end of file").
+- Console smoke test: Default -> Continuous+ -> Detailed -> Default -> Continuous live, no crashed or
+  failed shaders; Continuous+ map 1024×1024 (4 layers), mask compiled via uam on first use.
+- Follow-up (camera-angle staircasing on close shadows): Continuous/Continuous+ map scales were brought
+  back to 1x. At 3.0x/3.5x a narrow cascade's shadow texels were smaller than the 960x540 mask's pixel
+  footprint (3-4 host texels per mask pixel), so bilinear PCF undersampled the map and left directional
+  staircasing; at 1x the footprint is under one host texel and the split cascades still beat Default's
+  density (Continuous+ goes from ~127 MB for 3 layers to ~8 MB for 4 layers, Continuous from ~77 MB to
+  ~8 MB).
+- Follow-up (further passes still staircased at 1x): the screen-space footprint of far/grazing receivers
+  (including moving thin casters such as grass) exceeds the shadow-map texel footprint in every mode,
+  so the single 2x2 compare undersamples it. `rewrite_shadow_area` now runs as a fixed built-in
+  footprint-aware overlapping-tap filter for all mask variants and map widths (no option):
+  `shadow_filter_config(map_pixels)` = 8 taps x 2 minor rows at 1024, 12 x 2 at 2x/4x maps, with the
+  support width following the pixel's singular footprint; pixels under 2 host texels stay the game's
+  own compare. Shadow-map width and merged-mode selection are part of the mask shader key; changing
+  either invalidates the draw memos. The far-cascade crop widening from the previous follow-up was
+  reverted because the filter fixes the undersampling without making the far maps coarser.

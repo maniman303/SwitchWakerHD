@@ -2096,8 +2096,6 @@ void set_skip_ao(bool on) {
 }
 float shadow_scale() { return gfxdk::shadow_scale(); }
 void set_shadow_scale(float s) { gfxdk::set_shadow_scale(s); }
-int shadow_distance() { return render::shadow_distance(); }
-void set_shadow_distance(int mode) { render::set_shadow_distance(mode); }
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

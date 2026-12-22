@@ -1,5 +1,10 @@
 # Four-spot profile on the non-PGO EU build (2026-12-18, Default shadows)
 
+> Historical profile (2026-12-18): the labels "Shadow details Default" and "shadow filtering 0"
+> describe settings that were later removed. The current Default-only system and remaining
+> Shadow maps option are documented in [shadow-system.md](shadow-system.md).
+
+
 Console: handheld, stock clocks **CPU 1020 MHz / GPU 384 MHz / memory 1331 MHz**
 (`[dk] clocks`), non-PGO EU build from checkout `243b3bad` plus the low-overhead
 GPU pass profiler and the warp-control guard, NRO 65,198,768 bytes. Player
