@@ -528,6 +528,19 @@ void tab_developer() {
         if (debug_switch::running()) note("Running now on port %d.", debug_switch::port());
         if ((saved == 1) != debug_switch::running()) note("Applies at the next start.");
     }
+    heading("Shadows (A/B test)");
+    {
+        bool on;
+        if (check("Shadow stability improvements", gfxsw::shadow_stability(), &on)) {
+            gfxsw::set_shadow_stability(on);
+            hostui::post([on] { hostui::set(kKeyShadowStability, on ? "1" : "0"); });
+        }
+        help("On (the default): the stable full-slice middle/actor shadow crop with side/depth-span holds, the\n"
+             "near shadow grid snap/depth hold, and the coarse-layer minimum filter box. Off: the game's live\n"
+             "shadow crop/filter before those fixes, for an A/B test. Consistent shadow detail (Picture tab)\n"
+             "still controls its crossfade and caster-bias scaling independently. Applies from the next shadow\n"
+             "pass; saved.");
+    }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",
         "Keep vertex layouts", "Submit every 1024 draws", "Render profiler (slower)", "Prefetch shader data",

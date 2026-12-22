@@ -208,6 +208,12 @@ void set_shadow_map_pixels(int pixels);
 // handoff with the live crop side. Any thread; shader variants are invalidated on change.
 bool shadow_uniform();
 void set_shadow_uniform(bool on);
+// Shadow stability improvements (Dev tab A/B option, on by default): the full-slice mode-2 crop
+// geometry with side/depth-span holds and grid anchor, the near mode-1 grid snap/depth hold,
+// and the coarse-layer minimum filter box. Off restores the previous live crop/filter for an A/B
+// test. Any thread; shader variants are invalidated on change.
+bool shadow_stability();
+void set_shadow_stability(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();

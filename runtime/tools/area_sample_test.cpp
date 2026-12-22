@@ -425,10 +425,16 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const int taps = 8;") != std::string::npos);
     assert(src.find("const int minorTaps = 2;") != std::string::npos);
     assert(src.find("const float strength = 1.00;") != std::string::npos);
-    assert(src.find("bool coarse = p.z > 0.5;") != std::string::npos);
+    assert(src.find("const bool wwhdCoarseBox = true;") != std::string::npos);
+    assert(src.find("bool coarse = wwhdCoarseBox && p.z > 0.5;") != std::string::npos);
     assert(src.find("float boxLimit = 2.0 + 1.0 / strength;") != std::string::npos);
     assert(src.find("if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);") != std::string::npos);
     assert(src.find("wide = mix(wwhdShadowBox(t, p, ts), wide, w);") != std::string::npos);
+    // The Dev tab's shadow stability option can bake the coarse box off (A/B).
+    std::string noBox = mask;
+    assert(rewrite_shadow_area(noBox, 1.0f / 1024.0f, low, 0.0f, false) == 2);
+    assert(noBox.find("const bool wwhdCoarseBox = false;") != std::string::npos);
+    assert(noBox.find("bool coarse = wwhdCoarseBox && p.z > 0.5;") != std::string::npos);
     assert(src.find("vec2 dx = dUvX * texels;") != std::string::npos && src.find("vec2 dy = dUvY * texels;") != std::string::npos);
     assert(src.find("return wwhdShadowKernel(t, p, dFdx(baseUv), dFdy(baseUv));") != std::string::npos);
     assert(src.find("wwhdShadowWide(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w)), vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))") != std::string::npos);

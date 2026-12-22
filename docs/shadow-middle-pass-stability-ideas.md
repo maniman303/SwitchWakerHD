@@ -774,8 +774,9 @@ walking/running mechanisms beyond the Stage 1 crop:
    coarse middle layer used only the game's single 2x2 compare. Fixed in `wwhdShadowKernel`
    for coarse layers (`p.z > 0.5`): a minimum 3x3-host-texel box (four bilinear compares at
    +-0.5 texel), blended over one texel of `smax` into the existing footprint kernel; the
-   near layer keeps its `smax <= 2` single compare. `kTransVersion` 23 -> 25 (24 was the
-   removed dither-normalization experiment).
+   near layer keeps its `smax <= 2` single compare. `kTransVersion` 23 -> 27 (24 was the
+   removed dither-normalization experiment; 26 the crossfade range guard; 27 gates the coarse
+   box on the new stability option).
 4. The mask's dither offset is in normalized shadow UV and its amplitude is
    `0.01 * mNoiseWidth` of the map, so if nonzero its world-space radius would scale with the
    cascade crop side and be 3-4x wider in middle/far. The new trace `N` row measured
@@ -843,8 +844,8 @@ Checks run:
 - Console verification (Outset village bench state, `shadowtrace on`, camera turn + 5 s
   hold-B run; `build/verify_next2.log` and final `build/verify_next_final.log`):
   - `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
-    1024, 2 calls rewritten, crossfade 10%, 26376 bytes`; `[shadow-trace] N noiseWidth=0`;
-    `0 failed` shaders.
+    1024, 2 calls rewritten, crossfade 10%, coarse box on, 26775 bytes`; `[shadow-trace] N
+    noiseWidth=0`; `0 failed` shaders.
   - Near mode-1 depth span held (`cp[10]` constant in the village, e.g. `-0.00195312` during
     walking), middle depth span held (constant while walking; resizes only on large turn/band
     changes), far depth span constant.
@@ -857,3 +858,39 @@ Checks run:
     for the coarse-box shader addition; visual confirmation of the side-lit walking/running
     result by the player. Still open: world-space bias reference calibration, S7 split/cull
     alignment, S6 receiver silhouettes.
+
+### Shadow stability A/B dev option (2026-12-23)
+
+A single Dev tab checkbox, **Shadow stability improvements** (`switchShadowStability`,
+default **on**, behind **Show developer options**; debug server `shadowstability [0|1]`),
+gates the changes from commits `79ad3cd` ("New shadow stability improvements") and
+`df12cfd` ("Second shadow stability changes") together:
+
+- the mode-2 full-slice crop geometry, side/depth-span holds and texel-grid anchor;
+- the near mode-1 grid snap and depth-span hold;
+- the coarse-layer minimum 3x3 box floor in the mask rewrite.
+
+It does not gate the earlier crossfade/caster-bias scaling (`064b713`, still controlled by
+**Consistent shadow detail**), the split range guard (`baf1aa3`), or the older always-on shadow
+fixes (host map-texel origin snap, far-cascade mode-2 projection, footprint-aware filter,
+60 fps split/fade interpolation). `Consistent shadow detail` remains required for the
+crop/hold/near changes too, so turning either option off restores the live crop/filter (turning
+the stability option off leaves the crossfade/bias on). Toggling applies from the next shadow
+pass, logs
+`[shadow] stability improvements on/off`, clears the held crop state, and invalidates shader
+variants so the mask is re-translated with `coarse box on/off` (`wwhdCoarseBox` baked in the
+mask source and variant key).
+
+Console check (`build/verify_stability_toggle.log`): deployed build logged
+`shadowstability on`, `[shadow-filter] ... coarse box on, 26775 bytes`, toggled off ->
+`[shadow] stability improvements off`, `[shadow-filter] ... coarse box off, 26776 bytes`,
+then on -> `[shadow] stability improvements on`; `0 failed` shaders. This gives the player one
+switch to A/B the stability work against the previous shadow behavior for the near-shadow
+staircasing report.
+
+Files for the A/B option: `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_renderer.h`,
+`gfx/deko/backend.cpp`, `gfx/deko/shaders_dk.cpp`, `gfx/area_sample.h`, `interp_fx.cpp`,
+`platform/settings_switch.{h,cpp}`, `platform/overlay_switch.cpp`,
+`platform/debug_switch.cpp`, `runtime/tools/area_sample_test.cpp`, and the two shadow docs.
+Checks: `shadow_crop: ok`, `area_sample: ok`, NRO built (`built build\switch-dk\wwhd.nro`),
+deployed and toggle-tested on the console.

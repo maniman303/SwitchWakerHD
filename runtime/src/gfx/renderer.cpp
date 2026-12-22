@@ -76,6 +76,11 @@ void set_shadow_map_pixels(int pixels) { g_shadowMapPixels.store(pixels > 0 ? pi
 std::atomic<bool> g_shadowUniform{true};
 bool shadow_uniform() { return g_shadowUniform.load(std::memory_order_relaxed); }
 void set_shadow_uniform(bool on) { g_shadowUniform.store(on, std::memory_order_relaxed); }
+// Shadow stability improvements (Dev tab A/B, on by default): stable crop/depth holds, near
+// grid snap and coarse-layer box filter.
+std::atomic<bool> g_shadowStability{true};
+bool shadow_stability() { return g_shadowStability.load(std::memory_order_relaxed); }
+void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_order_relaxed); }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

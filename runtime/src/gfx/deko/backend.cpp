@@ -2105,6 +2105,15 @@ void set_shadow_uniform(bool on) {
         LOG("[shadow] consistent shadow detail %s (from the next shadow pass)", on ? "on" : "off");
     }
 }
+bool shadow_stability() { return render::shadow_stability(); }
+void set_shadow_stability(bool on) {
+    const bool was = render::shadow_stability();
+    render::set_shadow_stability(on);
+    if (render::shadow_stability() != was) {
+        gfxdk::invalidate_shader_variants();  // the mask's coarse-layer box source variant changes
+        LOG("[shadow] stability improvements %s (from the next shadow pass)", on ? "on" : "off");
+    }
+}
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

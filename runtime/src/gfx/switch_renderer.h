@@ -24,6 +24,10 @@ void set_shadow_scale(float scale);
 // consistent shadow detail (Picture tab, saved): tight held middle/actor crop + near/middle mask crossfade
 bool shadow_uniform();
 void set_shadow_uniform(bool on);
+// shadow stability improvements (Dev tab A/B test, saved, on by default): full-slice crop + side/depth holds,
+// near grid snap/depth hold, coarse-layer minimum filter box
+bool shadow_stability();
+void set_shadow_stability(bool on);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

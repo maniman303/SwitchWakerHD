@@ -819,7 +819,7 @@ constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-ban
 // computes 0.8*R3i.x + 0.2*R0i.x + farFade, so both R3i.x and R0i.x receive the mixed value.
 // The rewrite fails closed: any missing expected mask shape leaves src unchanged.
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
-                               float crossfade_fraction = 0.0f) {
+                               float crossfade_fraction = 0.0f, bool coarse_box = true) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     const int taps = std::min(config.taps, 64);
@@ -983,6 +983,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         n += std::snprintf(body + n, sizeof body - size_t(n), "%s", projectHelper);
     }
     n += std::snprintf(body + n, sizeof body - size_t(n),
+        "const bool wwhdCoarseBox = %s;\n"
         "float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, float ts) {\n"
         "    vec2 d = vec2(0.5) * ts;\n"
         "    return 0.25 * (texture(t, vec4(p.xy + vec2(-d.x, -d.y), p.zw)) +\n"
@@ -1017,7 +1018,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    // magnified (smax <= 2), where the near layer keeps the game's single compare. The box\n"
         "    // blends into the footprint kernel over one texel of smax, so changing distance does not\n"
         "    // switch filters abruptly.\n"
-        "    bool coarse = p.z > 0.5;\n"
+        "    bool coarse = wwhdCoarseBox && p.z > 0.5;\n"
         "    float boxLimit = 2.0 + 1.0 / strength;\n"
         "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
         "    if (!(smax > 2.0)) return texture(t, p);\n"
@@ -1071,7 +1072,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "float wwhdShadowWideD(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY) {\n"
         "    return wwhdShadowKernel(t, p, dUvX, dUvY);\n"
         "}\n",
-        texelLit, pixelsLit, taps, minorTaps, strengthLit);
+        coarse_box ? "true" : "false", texelLit, pixelsLit, taps, minorTaps, strengthLit);
     src.insert(entry, body);
     return int(hits.size());
 }

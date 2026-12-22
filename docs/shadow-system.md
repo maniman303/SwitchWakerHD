@@ -1,14 +1,24 @@
 # Sun shadow system (Switch port): current reference
 
-Status: **Default-only** as of 2026-12-22. The Picture tab has two shadow options:
+Status: **Default-only** as of 2026-12-23. The Picture tab has two shadow options:
 **Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`; default Original) and the
 single **Consistent shadow detail** checkbox (saved as `switchShadowUniform`; default **on**)
-that controls both the tight held mode-2 crop and the near/middle mask crossfade. Turning it off
-restores the game's hard near/middle handoff and its own live crop side (the origin snap and
-other stability fixes stay on). All removed options (**Shadow details** `Default` / `Continuous`
-/ `Continuous+` / `Detailed`, `switchShadowDistance`, `raw shadowdistance`; **Shadow filtering**
-`switchShadowFiltering`, `raw shadowfilter`; Dev **Shadow fit** `shadowfit`; old **Shadow
-passes** / **High**) remain gone and their `settings.ini` keys are never read.
+that controls the near/middle mask crossfade and caster-bias scaling (and is also required for
+the stability improvements below). The Dev tab (behind **Show developer options**) has a single
+**Shadow stability improvements** checkbox (saved as `switchShadowStability`; default **on**)
+that gates the stability work from commits `79ad3cd` and `df12cfd` as one A/B switch: stable
+full-slice mode-2 crop geometry with side/depth-span holds and grid anchor, the near mode-1
+grid snap/depth hold, and the coarse-layer minimum filter box. Turning it off restores the
+previous live shadow crop/filter; the crossfade/bias from **Consistent shadow detail**, the
+split range guard (`baf1aa3`) and the older shadow fixes (host map-texel origin snap,
+far-cascade mode-2 projection, footprint-aware filter, 60 fps split/fade interpolation) stay
+as they are. Turning **Consistent shadow detail** off also disables the stability
+crop/depth/near changes and restores the game's hard near/middle handoff and its own live crop
+side (the origin snap and other older fixes stay on). All removed options (**Shadow
+details** `Default` / `Continuous` / `Continuous+` / `Detailed`, `switchShadowDistance`,
+`raw shadowdistance`; **Shadow filtering** `switchShadowFiltering`, `raw shadowfilter`; Dev
+**Shadow fit** `shadowfit`; old **Shadow passes** / **High**) remain gone and their
+`settings.ini` keys are never read.
 
 This page is the current-state reference and collects details that were previously only in
 code comments or scattered through the research logs. The older pages are historical design
@@ -52,11 +62,14 @@ Consistent shadow detail option:
 - the game's **Default** three-cascade layout;
 - the built-in footprint-aware sun-mask filter (`rewrite_shadow_area`, always applied to the
   2112-byte sun mask; 8x2 taps at 1024 or smaller, 12x2 at 2048 or larger);
-- **Consistent shadow detail** (default on):
+- **Consistent shadow detail** (default on) / **Shadow stability improvements** (Dev tab A/B,
+  default on; both required for the crop/hold/near-snap changes):
   - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
     smoothstep over ±10% of the first split; see section 4);
   - the stable mode-2 crop geometry, side/depth-span hold and near mode-1 grid snap
     (`gfx/shadow_crop.h`, `hook_027C8270`; see section 3.2);
+- **Shadow stability improvements** (Dev tab A/B, default on) also gates the coarse-layer
+  minimum filter box in the mask rewrite (see section 4);
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
 - the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
 - the 60 fps interpolation of cascade split distances and fade ranges.
@@ -208,8 +221,9 @@ texel grid change phase every time the crop centre crosses a step while walking 
 - records a `shadow_trace` `B` row when tracing is on.
 
 The stable crop geometry, side/depth holds and near grid snap are applied to the shadow
-cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on
-(default). The mode-2 crop is computed from the unclipped frustum slice
+cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** and the
+Dev tab's **Shadow stability improvements** option are on (both default on; commits `79ad3cd`
+and `df12cfd`). The mode-2 crop is computed from the unclipped frustum slice
 (`mWorkspace.mCorners`), not from the clipped caster-bounds workspace:
 
 - the side (`shadow_crop_stable_side`) is the slice's 3D diameter (largest corner-to-corner
@@ -341,8 +355,10 @@ This is the surviving stability/angle fix. It is not optional and has no UI/sett
 shader rewrite lives in `runtime/src/gfx/area_sample.h` and is applied in
 `runtime/src/gfx/deko/shaders_dk.cpp` after the area-sample gather-rays rewrite for every
 pixel shader with `areaFix.fix == Fix::GatherRays && size == 2112` that is actually the sun
-mask shape. The coarse-layer box floor is part of the rewrite; the near/middle crossfade is
-gated by **Consistent shadow detail**.
+mask shape. The near/middle crossfade is gated by **Consistent shadow detail**; the
+coarse-layer box floor is gated by the Dev tab's **Shadow stability improvements** option
+(baked as `wwhdCoarseBox` in the mask source and in the mask variant key, so toggling it
+re-translates the mask).
 
 Configuration (`shadow_filter_config(map_pixels)`):
 
@@ -380,7 +396,8 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
     with no transition pop;
   - the average is returned as the compare result (the game's `0.8/0.2` weighting is outside
     the helper).
-- **Coarse-layer minimum box floor**: for the middle/far layers (`p.z > 0.5`) when the footprint
+- **Coarse-layer minimum box floor** (when the Dev tab's **Shadow stability improvements** is
+  on, `wwhdCoarseBox = true`): for the middle/far layers (`p.z > 0.5`) when the footprint
   is magnified (`smax <= boxLimit - 0.5`, `boxLimit = 2 + 1/strength`), the kernel samples a
   uniform 3x3-host-texel box (four bilinear compares at +-0.5 texel) instead of the game's
   single 2x2 compare; between `boxLimit - 0.5` and `boxLimit + 0.5` it smoothstep-blends the
@@ -392,7 +409,7 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
   `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
   (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
-  26; bump it if the generated helper source changes.
+  27; bump it if the generated helper source changes.
 - **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
   around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
   projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
@@ -424,10 +441,11 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   `[0,1]`. Outside that range the alternate compare would hit the shadow-map border and return lit,
   diluting a real shadow into a light line along the split (the slope/angle missing line); the
   blend is multiplied by 0 there, keeping the primary cascade. Inside the range the crossfade still
-  blends normally. `kTransVersion` 26.
+  blends normally. `kTransVersion` 26 (`27` adds the coarse-box stability gate).
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
-  1024, 2 calls rewritten, crossfade 10%, NNNN bytes`.
+  1024, 2 calls rewritten, crossfade 10%, coarse box on, NNNN bytes` (`coarse box off` when
+  **Shadow stability improvements** is off).
 
 Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
 8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
@@ -470,8 +488,10 @@ Known limits of the filter (do not treat as fixed):
 | Control | Effect |
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
-| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates stable held full-slice mode-2 crop/depth span, near mode-1 grid snap/depth span and near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
+| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates near/middle mask crossfade and caster-bias scaling, and is required for the stability crop/depth-span/near changes; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
+| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 grid snap/depth hold, coarse-layer box floor); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants and clears the crop hold state; applies from the next shadow pass |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
+| debug server `shadowstability [0\|1]` | A/B: same as the Dev tab's Shadow stability improvements switch, not saved; reports on/off |
 | debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
 | `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
 | `WWHD_SHADOW_STABLE=0` | A/B: keep retail far-cascade fit instead of mode-2 quantized projection |
@@ -499,10 +519,11 @@ off, no picture change):
 Log lines to look for in a Default verification boot:
 
 ```
-[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, crossfade 10%, ... bytes
+[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, crossfade 10%, coarse box on, ... bytes
 [shadow-crop] 3B5A71CC crop side A -> B (game G, tight T, band far F)
 [shadow-crop] 3B5A71CC depth span A -> B (need N, band far F)
 [shadow] consistent shadow detail on/off
+[shadow] stability improvements on/off
 [shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)   (only at Fast/High)
 [shadow] far cascades: texel-quantized projection (tuning XXXXXXXX)
 [dk] shadow map XXXXXXXX: 1.00 -> 1.00 (1024x1024 image)

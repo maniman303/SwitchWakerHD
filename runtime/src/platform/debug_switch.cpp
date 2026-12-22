@@ -452,6 +452,11 @@ debugsrv::Reply shadowscale(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_scale(float(atof(a[0].c_str())));
     return debugsrv::ok("shadowscale " + std::to_string(gfxsw::shadow_scale()));
 }
+// "shadowstability [0|1]": the Dev tab's shadow stability improvements A/B switch (on by default)
+debugsrv::Reply shadowstability(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_stability(a[0] != "0");
+    return debugsrv::ok(std::string("shadowstability ") + (gfxsw::shadow_stability() ? "on" : "off"));
+}
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
@@ -605,6 +610,8 @@ void start() {
     debugsrv::add_command("shaderwait", "shaderwait [0-3]       draws of a compiling shader: 0 skip, 1 items, 2 +events, 3 always",
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
+    debugsrv::add_command("shadowstability", "shadowstability [0|1]  (A/B) shadow stability improvements (on by default)",
+                          shadowstability);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT]  (diagnostic) sun-shadow trace to the log", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

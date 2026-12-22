@@ -3605,14 +3605,22 @@ extern "C" void hook_027C8270(Cpu* c) {
         dimH = ld32(dims + 4);
     }
     const int mapPixels = render::shadow_map_pixels();
+    // Both sets of stability fixes (79ad3cd full-slice crop/hold and df12cfd depth hold / near
+    // grid snap / diameter side) are gated by Consistent shadow detail and the Dev tab's
+    // "Shadow stability improvements" A/B option.
+    const bool stability = render::shadow_uniform() && render::shadow_stability();
+    if (!stability) {
+        std::lock_guard<std::mutex> lock(g_crop_lock);
+        if (!g_crop_state.empty()) g_crop_state.clear();
+    }
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
-        // Near cascade (fit mode 1/0; the trace's mode field) on the same "Consistent shadow
-        // detail" option: snap the fitted x/y translation to whole host map texels (the near
-        // grid otherwise slides continuously while walking) and hold its light-space depth span.
+        // Near cascade (fit mode 1/0; the trace's mode field) on the same stability gate: snap
+        // the fitted x/y translation to whole host map texels (the near grid otherwise slides
+        // continuously while walking) and hold its light-space depth span.
         if (f_027C8270_orig && ctx >= 0x10000000 &&
             ctx < 0x50000000 - (kShadowCtxCroppedProjection + 0x40) &&
-            render::shadow_uniform() && mapPixels > 0 && !(dimW <= 1 && dimH <= 1)) {
+            stability && mapPixels > 0 && !(dimW <= 1 && dimH <= 1)) {
             float cp[16];
             for (int i = 0; i < 16; i++) cp[i] = (float)ldf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4));
             float snapped[16];
@@ -3666,13 +3674,13 @@ extern "C" void hook_027C8270(Cpu* c) {
     }
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
     CropSlice slice;
-    const bool have_slice = render::shadow_uniform() && read_crop_slice(ctx, slice);
+    const bool have_slice = stability && read_crop_slice(ctx, slice);
     const float snap_w = float(dimFixed ? mapPixels : (dimW ? dimW : uint32_t(mapPixels)));
     const float snap_h = float(dimFixed ? mapPixels : (dimH ? dimH : uint32_t(mapPixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
     float depth_use = 0.0f, depth_need = 0.0f, depth_before = 0.0f;
     bool changed = false, depth_changed = false, diameterSet = false;
-    if (std::isfinite(game) && game > 0.0f && render::shadow_uniform()) {
+    if (std::isfinite(game) && game > 0.0f && stability) {
         need = have_slice ? slice.stable : game;
         if (!(need > 0.0f) || !std::isfinite(need)) need = game;
         if (need > game * 2.0f) need = game;  // a degenerate slice bound falls back to the game's side
