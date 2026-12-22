@@ -242,21 +242,14 @@ int main() {
         assert(shadow_crop_tight_side(corners, unit, no_depth, 1.06f) == 0.0f);
     }
 
-    // ---- stable side: rotation-invariant under camera yaw, and >= the current footprint
+    // ---- stable side: rotation-invariant 3D diameter under yaw/pitch/roll, and >= the footprint
     {
         float corners[8][3];
         make_corners(corners);
         float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
         float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         const float stable = shadow_crop_stable_side(corners, unit, identity, 1.0f);
-        // max over yaw of the x/z footprint width: the largest horizontal corner pair distance
-        float expected = 0.0f;
-        for (int a = 0; a < 8; a++)
-            for (int b = a + 1; b < 8; b++) {
-                const float dx = corners[a][0] - corners[b][0], dz = corners[a][2] - corners[b][2];
-                expected = std::max(expected, std::sqrt(dx * dx + dz * dz));
-            }
-        assert(close(stable, expected, 1e-4f));
+        assert(close(stable, shadow_crop_diameter(corners), 1e-4f));
         assert(stable >= shadow_crop_tight_side(corners, unit, identity, 1.0f));
         assert(close(shadow_crop_stable_side(corners, unit, identity, 1.06f), stable * 1.06f));
 
@@ -271,8 +264,20 @@ int main() {
             assert(shadow_crop_stable_side(rotated, unit, identity, 1.0f) >=
                    shadow_crop_tight_side(rotated, unit, identity, 1.0f) - 1e-3f);
         }
+        // pitch about the x axis: still the same diameter
+        {
+            const float c = std::cos(0.7f), s = std::sin(0.7f);
+            float pitched[8][3];
+            std::memcpy(pitched, corners, sizeof pitched);
+            for (int i = 0; i < 8; i++) {
+                const float y = pitched[i][1], z = pitched[i][2];
+                pitched[i][1] = c * y - s * z;
+                pitched[i][2] = s * y + c * z;
+            }
+            assert(close(shadow_crop_stable_side(pitched, unit, identity, 1.0f), stable, 1e-3f));
+        }
 
-        // non-orthographic projection falls back to the rotation-invariant 3D diameter
+        // non-orthographic projection uses the same rotation-invariant 3D diameter
         float perspective[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0};
         assert(close(shadow_crop_stable_side(corners, unit, perspective, 1.0f),
                      shadow_crop_diameter(corners)));
@@ -323,6 +328,62 @@ int main() {
         float bad[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         bad[4] = std::nanf("");
         assert(!shadow_crop_patch_projection(b, bad, 8.0f, 0.0f, 0.0f, cp));
+
+        // held depth span: centred on the slice, never smaller than the slice's own depth
+        assert(shadow_crop_patch_projection(b, identity, 8.0f, cx, cy, cp, 12.0f));
+        assert(close(cp[10], 2.0f / 12.0f));
+        assert(close(cp[11], -(8.0f + 2.0f) / 12.0f));
+        assert(shadow_crop_patch_projection(b, identity, 8.0f, cx, cy, cp, 3.0f));
+        assert(close(cp[10], 2.0f / 6.0f));  // never below the slice depth (6)
+    }
+
+    // ---- depth span hold: same ladder/headroom/deadband, never below the need
+    {
+        ShadowCropState s;
+        ShadowCropParams p;
+        const float a = shadow_crop_apply_depth(s, 800.0f, 100, p);
+        assert(a >= 800.0f && a <= 800.0f * kStep + 1e-3f && on_ladder(a));
+        for (int i = 1; i < 40; i++) assert(shadow_crop_apply_depth(s, 800.0f, 100 + i, p) == a);
+        assert(shadow_crop_apply_depth(s, 810.0f, 141, p) == a);
+        const float grown = shadow_crop_apply_depth(s, a + 10.0f, 142, p);
+        assert(grown > a && grown >= (a + 10.0f) * p.headroom && on_ladder(grown));
+        float shrunk = grown;
+        for (uint64_t step = 143; step < 143 + 2 * p.windowSteps; step++)
+            shrunk = shadow_crop_apply_depth(s, 400.0f, step, p);
+        assert(shrunk < grown && shrunk >= 400.0f && shrunk == shadow_crop_ladder(400.0f, kSteps));
+    }
+
+    // ---- near (mode 1) ortho translation snap: world-fixed texel lattice and edge margin
+    {
+        const float N = 1024.0f, step = 2.0f / N;
+        float cp[16] = {0.002f, 0, 0, -369.72f, 0, 0.0035f, 0, -1131.31f, 0, 0, -0.0024f, -19.9f, 0, 0, 0, 1};
+        const float orig_cx = -cp[3] / cp[0], orig_cy = -cp[7] / cp[5];
+        assert(shadow_crop_snap_ortho_translation(cp, N, N));
+        assert(close(cp[0], 0.002f / (1.0f + 2.0f / N)));
+        assert(close(cp[5], 0.0035f / (1.0f + 2.0f / N)));
+        assert(close(cp[3] / step, std::round(cp[3] / step), 1e-3f));
+        assert(close(cp[7] / step, std::round(cp[7] / step), 1e-3f));
+        // expanded rectangle still covers the original fitted rectangle after the snap
+        const float new_cx = -cp[3] / cp[0], new_cy = -cp[7] / cp[5];
+        const float half_w = 1.0f / std::fabs(cp[0]), half_h = 1.0f / std::fabs(cp[5]);
+        assert(std::fabs(new_cx - orig_cx) + 1.0f / 0.002f <= half_w + 1e-3f);
+        assert(std::fabs(new_cy - orig_cy) + 1.0f / 0.0035f <= half_h + 1e-3f);
+        // moving the fit centre by a fraction of a texel keeps the same lattice phase
+        float moved[16];
+        std::memcpy(moved, cp, sizeof cp);
+        moved[3] -= 0.0005f;
+        assert(shadow_crop_snap_ortho_translation(moved, N, N));
+        assert(close(moved[3] / step, std::round(moved[3] / step), 1e-3f));
+        // non-diagonal / degenerate matrices fail closed
+        float rot[16];
+        std::memcpy(rot, cp, sizeof cp);
+        rot[1] = 0.001f;
+        const float rot3 = rot[3];
+        assert(!shadow_crop_snap_ortho_translation(rot, N, N) && rot[3] == rot3);
+        float bad[16];
+        std::memcpy(bad, cp, sizeof cp);
+        bad[0] = 0.0f;
+        assert(!shadow_crop_snap_ortho_translation(bad, N, N));
     }
 
     // ---- texel-grid anchor: fixed while side is constant, boundary preserved on a resize

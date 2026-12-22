@@ -4,7 +4,9 @@
 //   V  the same pass: Link's position/motion/angles, both camera views and the shadow-camera height fields
 //   B  once per configureProjection call: game/need/used crop side, crop origin/span, depths, host map
 //      width and the cropped projection matrix
+//   C  full-slice vs clipped-workspace crop centre/extents, depth (full/held) and raw coverage
 //   M  once per shadow pass: each cascade's view mode and the uploaded 4x4 shadow matrix
+//   N  ShadowPrePass mNoiseWidth (dither world-width) when it changes
 // Nothing changes the picture; when off this is one atomic load per hooked call.
 #pragma once
 #include <cstdint>
@@ -19,7 +21,7 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
                      bool cropEnabled, int32_t width, int32_t height);
 // hook_027C8270: full-slice vs clipped-workspace crop centre/extents and the raw coverage check.
 void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, float fullEy, float fullDepth,
-                      float clippedCx, float clippedCy, float side);
+                      float usedDepth, float clippedCx, float clippedCy, float side);
 // hook_02736C10 (drawShadowPass) returned for `layer`
 void note_pass(uint32_t layer);
 }  // namespace shadow_trace

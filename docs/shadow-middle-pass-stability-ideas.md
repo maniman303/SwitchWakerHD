@@ -1,11 +1,16 @@
 # Middle-pass shadow stability: new directions after the near/middle work
 
-Status: **research and design record (2026-12-22)**. No runtime code was changed by this
-investigation. This page re-checks the middle cascade's remaining "waving"/instability after the
-existing fixes (host-texel origin snap, tight crop side + windowed hold, footprint filter,
-near/middle crossfade, and the in-progress near/middle caster-bias scaling), lists the
-assumptions in the earlier root-cause model that do not hold, and proposes new, cheap fixes to
-test on the **Outset village/beach** reference save.
+Status: **research, design and implementation record (updated 2026-12-23)**. Stage 0/1
+(stable full-slice crop geometry, rotation-invariant side, hold policy) is implemented and
+console-checked; the next stability set (diameter side, held light-space depth span, near
+mode-1 grid snap, coarse-layer minimum filter box) is implemented, console-deployed and
+log-verified. The console trace `N` row measured `mNoiseWidth = 0`, so the dither is zero in
+this build and S5 dither normalization was skipped. This page re-checks the middle cascade's
+remaining "waving"/instability after the existing fixes (host-texel origin snap, tight crop
+side + windowed hold, footprint filter, near/middle crossfade, and the in-progress near/middle
+caster-bias scaling), lists the assumptions in the earlier root-cause model that do not hold,
+proposes new, cheap fixes, and records what was implemented. The **Outset village/beach**
+reference save is the test scene for all checks.
 
 Related pages:
 [shadow-system.md](shadow-system.md) (current reference),
@@ -708,9 +713,10 @@ verification pending):
   - `ShadowCropBounds` and `shadow_crop_slice_bounds()`: project the 8 unclipped frustum-slice
     corners (`mCorners`) through the light affine/projection, returning full-slice centre,
     near-plane centre, extents and depth.
-  - `shadow_crop_stable_side()`: rotation-invariant maximum-over-yaw projected width along clip
-    x/y (exact corner-pair formula), times the 1.06 coverage margin; falls back to the 3D slice
-    diameter for non-orthographic projections; validates finite inputs.
+  - `shadow_crop_stable_side()`: originally the max-over-yaw projected width times the 1.06
+    coverage margin; **superseded 2026-12-23 by the rotation-invariant 3D slice diameter**
+    (see the next stability set below). The old `shadow_crop_tight_side()` remains for
+    diagnostics/tests.
   - `shadow_crop_update_anchor()` / `shadow_crop_snap_center()`: keep a world-fixed texel grid
     anchored at the slice's near-plane centre while the side is constant; on a side change keep
     the old grid boundary nearest the new near-plane centre (so the grid at the near/middle seam
@@ -745,3 +751,109 @@ Checks run:
   0.85, no shader failures, 30 fps reported; `shadowtrace` turned off afterwards.
   Remaining: `mNoiseWidth` measurement, freeze-scale A/B, Stage 2+ (world-space bias / held
   depth range, per-layer filter floor, dither normalisation).
+
+### Next stability set (started 2026-12-23; host tests + offline shader compile + NRO build + console log verification passed)
+
+Trace review of `build/verify_move3.log` and `build/verify_final3.log` found three remaining
+walking/running mechanisms beyond the Stage 1 crop:
+
+1. The near cascade (mode-1 fit) translation `cp[3]/cp[7]` changed continuously while walking
+   (about 0.7 host texel per logic step at the captured pace), so its world texel grid slid
+   with the camera even at constant scale. The game's mode-1 fit has no `quantizeDown`; the
+   earlier "near origin is static" note was wrong. Fixed by snapping the near fitted x/y
+   translation to whole host map texels (`shadow_crop_snap_ortho_translation`), with a
+   `1 + 2/N` side expansion so the nearest-texel snap cannot clip the fitted rectangle.
+2. The middle mode-2 depth span (`cp[10]`, `2/span`) still changed with camera yaw/pitch at a
+   constant held crop side (e.g. 1.4k..3.2k span while turning in place, and ~6% during the
+   uphill run), and the near mode-1 depth span changed likewise. Fixed by holding the
+   light-space depth span per context with the same ladder/headroom/deadband, centred on the
+   current slice z bounds (never below the current slice depth), patched into
+   `mCroppedProjection` row 2.
+3. In side-lit face-on views the middle map is often magnified (`smax < 2` host texels per
+   mask pixel, e.g. 0.68/0.13 in the captured run), so the footprint filter bypassed and the
+   coarse middle layer used only the game's single 2x2 compare. Fixed in `wwhdShadowKernel`
+   for coarse layers (`p.z > 0.5`): a minimum 3x3-host-texel box (four bilinear compares at
+   +-0.5 texel), blended over one texel of `smax` into the existing footprint kernel; the
+   near layer keeps its `smax <= 2` single compare. `kTransVersion` 23 -> 25 (24 was the
+   removed dither-normalization experiment).
+4. The mask's dither offset is in normalized shadow UV and its amplitude is
+   `0.01 * mNoiseWidth` of the map, so if nonzero its world-space radius would scale with the
+   cascade crop side and be 3-4x wider in middle/far. The new trace `N` row measured
+   **`mNoiseWidth = 0`** on the console (2026-12-23), so the dither offsets are zero and S5 was
+   skipped rather than adding unused shader work. The `N` row remains for any future check.
+
+### Why this set targets walking/running with shadows near a right angle to the camera
+
+When the sun's shadow direction is close to a right angle to the camera's view (side-lit), a
+caster's shadow edge runs roughly parallel to the screen's horizontal axis and its normal is
+almost aligned with the view direction. The camera therefore sees the shadow edge **face-on**
+rather than compressed/grazing, and translating the camera (walking/running) sweeps that edge
+across the screen. Any world-grid phase slide, depth-range breathing, magnified-map
+reconstruction error or screen-fixed dither noise then appears as the edge shifting, waving or
+boiling at walking speed; the same terms are much less visible when the sun is in front of or
+behind the camera because the edge is foreshortened and moves along itself. The traces
+(`build/verify_move3.log`, `build/verify_final3.log`) show the corresponding state:
+
+- During fixed-yaw walking the crop side and depth scale can be constant, yet the near
+  cascade's fitted translation changed continuously (~0.7 host texel per logic step), so its
+  world texel grid slid under the moving shadow edge; the mode-2 middle grid was held but the
+  near pass had never been snapped (the earlier "near origin is static" note was wrong).
+- Camera yaw/pitch changes at constant band changed the light-space depth span by up to ~2x
+  (near 488..955, middle 1518..3171 while turning in place; ~6-12% during the uphill run),
+  which breathes the normalized-depth bias and D16 quantisation even when the crop side is
+  held.
+- In the side-lit captured view the middle map was often magnified: at step 1200 the mask
+  footprint was 0.68 / 0.13 host texels per pixel, and at step 1260 1.35 / 0.17, so the
+  footprint filter took its `smax <= 2` single-compare bypass on the coarse middle layer.
+- The game's dither offset is in normalized shadow UV, so if `mNoiseWidth` were nonzero its
+  world radius would scale with the cascade crop side (3-4x wider in middle/far) and its
+  screen-fixed hash would crawl over a moving edge. The trace `N` row measured
+  **`mNoiseWidth = 0`** on the console, so this term is zero in practice and no dither change
+  was shipped.
+
+Each change maps to one of those terms: near translation snap removes the walking-speed grid
+phase; the diameter side removes orientation-dependent side changes; the depth-span hold
+stabilises bias/D16 quantisation; the coarse 3x3 box floor filters the magnified middle/far
+reconstruction. The first three are CPU-only; the shader box adds taps only on magnified
+middle/far pixels, so it still needs a stock-clock `perf_test.py` check once the console is
+available.
+
+Also changed the stable side to the slice's 3D diameter (times the 1.06 margin) rather than
+the max-over-yaw projected width, making it invariant under camera pitch and roll as well as
+yaw (within ~3% of the previous side). Added a `shadow_trace` `N` row that records
+`ShadowPrePass::mNoiseWidth` (via the existing `hook_0278FF3C` pass-through); it measured `0`
+on the console.
+
+Files changed: `runtime/src/gfx/shadow_crop.h`, `runtime/src/interp_fx.cpp`,
+`runtime/src/shadow_trace.{h,cpp}`, `runtime/src/gfx/area_sample.h`,
+`runtime/src/gfx/deko/shaders_dk.cpp`, `runtime/tools/shadow_crop_test.cpp`,
+`runtime/tools/area_sample_test.cpp`, `docs/shadow-system.md`,
+`docs/shadow-middle-pass-stability-ideas.md` (this record). No edits to `decomp/` or
+`mods/ZeldaWWHDMods/`.
+
+Checks run:
+
+- `shadow_crop_test`: `shadow_crop: ok` (pinned zig C++20; new tests for diameter side,
+  depth-span hold/patch, near ortho translation snap/margin/fail-closed).
+- `area_sample_test`: `area_sample: ok` (new coarse-box generated-source assertions).
+- Rewritten real mask compiled offline with pinned `dksh_cache build`:
+  - 1024: `compiled 1 / 1; failed: 0 in glsl_to_deko, 0 in uam`, 21,921-byte DKSH
+  - 2048: `compiled 1 / 1; failed: 0 in glsl_to_deko, 0 in uam`, 26,529-byte DKSH
+- Native pinned-toolchain NRO build: `built build\switch-dk\wwhd.nro` (exit 0).
+- Console verification (Outset village bench state, `shadowtrace on`, camera turn + 5 s
+  hold-B run; `build/verify_next2.log` and final `build/verify_next_final.log`):
+  - `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
+    1024, 2 calls rewritten, crossfade 10%, 26376 bytes`; `[shadow-trace] N noiseWidth=0`;
+    `0 failed` shaders.
+  - Near mode-1 depth span held (`cp[10]` constant in the village, e.g. `-0.00195312` during
+    walking), middle depth span held (constant while walking; resizes only on large turn/band
+    changes), far depth span constant.
+  - Near fit translation moved in whole-texel steps during walking (`cp3/cp7` differences
+    were integer multiples of 1/512; the first test build had not applied the near snap
+    because it checked mode 0 instead of the trace's mode 1, fixed before the final deploy).
+  - Middle crop side held during walking, coverage ratio max 0.764, no shader failures.
+  - Remaining: near fit **scale** still changes on camera yaw/band changes (not held); depth
+    span resizes on large camera turns/band changes as designed; stock-clock `perf_test.py`
+    for the coarse-box shader addition; visual confirmation of the side-lit walking/running
+    result by the player. Still open: world-space bias reference calibration, S7 split/cull
+    alignment, S6 receiver silhouettes.

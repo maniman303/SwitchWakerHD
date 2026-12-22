@@ -180,7 +180,7 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
 }
 
 void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, float fullEy, float fullDepth,
-                      float clippedCx, float clippedCy, float side) {
+                      float usedDepth, float clippedCx, float clippedCy, float side) {
     if (!active()) return;
     const uint64_t seq = seq_next();
     const uint64_t ms = now_ms();
@@ -189,11 +189,11 @@ void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, fl
     const float half = side > 0.0f ? side * 0.5f : 0.0f;
     const float dx = std::fabs(clippedCx - fullCx), dy = std::fabs(clippedCy - fullCy);
     const float cover = half > 0.0f ? std::max((dx + fullEx * 0.5f) / half, (dy + fullEy * 0.5f) / half) : 0.0f;
-    LOG("[shadow-trace] C seq=%llu ms=%llu step=%llu pass=%llu ctx=%08X fullC=%.3f,%.3f fullE=%.3f,%.3f depth=%.3f "
-        "clipC=%.3f,%.3f offset=%.3f,%.3f side=%.3f cover=%.3f",
+    LOG("[shadow-trace] C seq=%llu ms=%llu step=%llu pass=%llu ctx=%08X fullC=%.3f,%.3f fullE=%.3f,%.3f "
+        "depth=%.3f usedDepth=%.3f clipC=%.3f,%.3f offset=%.3f,%.3f side=%.3f cover=%.3f",
         (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, ctx,
-        double(fullCx), double(fullCy), double(fullEx), double(fullEy), double(fullDepth), double(clippedCx),
-        double(clippedCy), double(dx), double(dy), double(side), double(cover));
+        double(fullCx), double(fullCy), double(fullEx), double(fullEy), double(fullDepth), double(usedDepth),
+        double(clippedCx), double(clippedCy), double(dx), double(dy), double(side), double(cover));
 }
 
 void note_pass(uint32_t layer) {

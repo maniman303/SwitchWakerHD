@@ -723,7 +723,8 @@ inline bool shadow_keyable(const std::string& glsl) {
 // one UV; when a screen pixel's footprint on the shadow map is larger than 2 host texels (far
 // receivers, grazing camera angles, moving thin casters such as grass), that single compare
 // undersamples the map and staircases/boils. The port applies one fixed strength instead of
-// exposing Shadow filtering levels.
+// exposing Shadow filtering levels. Coarse layers (middle/far) also get a minimum 3x3-host-texel
+// box when the map is magnified (smax <= 2).
 //
 // Bilinear shadow PCF is a triangle kernel of radius 1 host texel, so overlapping taps must be spaced
 // <= 1 texel. A mask pixel's footprint singular value s gives support width
@@ -978,6 +979,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         n += std::snprintf(body + n, sizeof body - size_t(n), "%s", projectHelper);
     }
     n += std::snprintf(body + n, sizeof body - size_t(n),
+        "float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, float ts) {\n"
+        "    vec2 d = vec2(0.5) * ts;\n"
+        "    return 0.25 * (texture(t, vec4(p.xy + vec2(-d.x, -d.y), p.zw)) +\n"
+        "                   texture(t, vec4(p.xy + vec2( d.x, -d.y), p.zw)) +\n"
+        "                   texture(t, vec4(p.xy + vec2(-d.x,  d.y), p.zw)) +\n"
+        "                   texture(t, vec4(p.xy + vec2( d.x,  d.y), p.zw)));\n"
+        "}\n"
         "// the sun shadow lookup filtered by the receiver pixel's footprint (runtime/src/gfx/area_sample.h)\n"
         "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY) {\n"
         "    const float ts = %s;\n"
@@ -1001,6 +1009,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    float lmin = max(0.5 * (tr - disc), 0.0);\n"
         "    float smax = sqrt(lmax);\n"
         "    float smin = sqrt(lmin);\n"
+        "    // Coarse layers (middle/far) get a minimum 3x3-host-texel box even when the map is\n"
+        "    // magnified (smax <= 2), where the near layer keeps the game's single compare. The box\n"
+        "    // blends into the footprint kernel over one texel of smax, so changing distance does not\n"
+        "    // switch filters abruptly.\n"
+        "    bool coarse = p.z > 0.5;\n"
+        "    float boxLimit = 2.0 + 1.0 / strength;\n"
+        "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
         "    if (!(smax > 2.0)) return texture(t, p);\n"
         "    float W1 = 2.0 + strength * (smax - 2.0);\n"
         "    float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
@@ -1016,6 +1031,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "        if (l1 > l0) v = v1;\n"
         "        axis = normalize(v);\n"
         "    }\n"
+        "    float wide = 0.0;\n"
         "    if (smin > 2.0) {\n"
         "        float W2 = 2.0 + strength * (smin - 2.0);\n"
         "        float d2 = clamp((W2 - 2.0) / float(minorTaps - 1), 0.0, 1.0);\n"
@@ -1029,14 +1045,21 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "                sum += texture(t, vec4(q, p.zw));\n"
         "            }\n"
         "        }\n"
-        "        return sum / float(taps * minorTaps);\n"
+        "        wide = sum / float(taps * minorTaps);\n"
+        "    } else {\n"
+        "        float sum = 0.0;\n"
+        "        for (int i = 0; i < taps; ++i) {\n"
+        "            vec2 q = p.xy + axis * ((float(i) - 0.5 * float(taps - 1)) * d1 * ts);\n"
+        "            sum += texture(t, vec4(q, p.zw));\n"
+        "        }\n"
+        "        wide = sum / float(taps);\n"
         "    }\n"
-        "    float sum = 0.0;\n"
-        "    for (int i = 0; i < taps; ++i) {\n"
-        "        vec2 q = p.xy + axis * ((float(i) - 0.5 * float(taps - 1)) * d1 * ts);\n"
-        "        sum += texture(t, vec4(q, p.zw));\n"
+        "    if (coarse && smax < boxLimit + 0.5) {\n"
+        "        float w = clamp(smax - (boxLimit - 0.5), 0.0, 1.0);\n"
+        "        w = w * w * (3.0 - 2.0 * w);\n"
+        "        wide = mix(wwhdShadowBox(t, p, ts), wide, w);\n"
         "    }\n"
-        "    return sum / float(taps);\n"
+        "    return wide;\n"
         "}\n"
         "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv) {\n"
         "    return wwhdShadowKernel(t, p, dFdx(baseUv), dFdy(baseUv));\n"

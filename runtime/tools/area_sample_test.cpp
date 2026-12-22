@@ -419,11 +419,16 @@ void test_shadow_filter_rewrite() {
     std::string src = mask;
     assert(rewrite_shadow_area(src, 1.0f / 1024.0f, low) == 2);
     assert(src.find("float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv)") < src.find("void main("));
+    assert(src.find("float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, float ts)") < src.find("void main("));
     assert(src.find("float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY)") < src.find("void main("));
     assert(src.find("const float texels = 1024;") != std::string::npos);
     assert(src.find("const int taps = 8;") != std::string::npos);
     assert(src.find("const int minorTaps = 2;") != std::string::npos);
     assert(src.find("const float strength = 1.00;") != std::string::npos);
+    assert(src.find("bool coarse = p.z > 0.5;") != std::string::npos);
+    assert(src.find("float boxLimit = 2.0 + 1.0 / strength;") != std::string::npos);
+    assert(src.find("if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);") != std::string::npos);
+    assert(src.find("wide = mix(wwhdShadowBox(t, p, ts), wide, w);") != std::string::npos);
     assert(src.find("vec2 dx = dUvX * texels;") != std::string::npos && src.find("vec2 dy = dUvY * texels;") != std::string::npos);
     assert(src.find("return wwhdShadowKernel(t, p, dFdx(baseUv), dFdy(baseUv));") != std::string::npos);
     assert(src.find("wwhdShadowWide(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w)), vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))") != std::string::npos);

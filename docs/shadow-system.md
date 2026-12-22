@@ -46,8 +46,8 @@ always thinks the maps are 1024x1024; the host image is `1024 * factor` square, 
 not resampled when the scale changes: its contents are redrawn every frame, and only its size
 changes (`keepContents && !is_shadow_map` in `surfaces.cpp`).
 
-Everything else is fixed (not a setting), except the two items marked with the Consistent
-shadow detail option:
+Everything else is fixed (not a setting), except the items marked below as gated by the
+Consistent shadow detail option:
 
 - the game's **Default** three-cascade layout;
 - the built-in footprint-aware sun-mask filter (`rewrite_shadow_area`, always applied to the
@@ -55,8 +55,8 @@ shadow detail option:
 - **Consistent shadow detail** (default on):
   - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
     smoothstep over ±10% of the first split; see section 4);
-  - the stable mode-2 crop geometry and side hold (`gfx/shadow_crop.h`, `hook_027C8270`; see
-    section 3.2);
+  - the stable mode-2 crop geometry, side/depth-span hold and near mode-1 grid snap
+    (`gfx/shadow_crop.h`, `hook_027C8270`; see section 3.2);
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
 - the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
 - the 60 fps interpolation of cascade split distances and fade ranges.
@@ -74,10 +74,11 @@ Removed and no longer present in source, UI, settings, debug commands or CMake:
 The old `Continuous` / `Continuous+` four-cascade code (extra guest cascade buffers, four-layer
 mask selection, merged world band) is gone. `is_shadow_map()` is back to `slices <= 3` and the
 map size is `1x` (times the player's Shadow maps factor). The weak pass-through stubs
-`hook_02736390`, `hook_027984FC`, `hook_0278FF3C`, `hook_02737D54`, `hook_027C9AFC` and
+`hook_02736390`, `hook_027984FC`, `hook_02737D54`, `hook_027C9AFC` and
 `hook_027F1088` remain only so a `build/gen` translated while those hooks were listed still
 links; they are no longer in `tools/recomp/hooks.txt` and can be deleted with the next
-translation.
+translation. `hook_0278FF3C` (`ShadowPrePass::updateUniforms`) is also such a weak stub, but now
+reads `mNoiseWidth` for the diagnostic `N` trace row when tracing is on (no picture change).
 
 ## 2. The game's pipeline (what is being ported)
 
@@ -128,8 +129,9 @@ All paths are the HD renderer's `hdLayerShadow_c`
   from `uf_remappedPS[18]`. The mask shader is pixel program `PS 44D3BF00` (2112 bytes on the
   Switch path), outputs `vec4(R4i.x, R4i.y, R4i.z, R4i.x)` where green is the shadow and blue is
   normal-based softness. The dither amplitude `0.01 * uf_remappedPS[19].x` is the game's
-  penumbra; the real runtime value of `mNoiseWidth` / `uf[19].x` has not been read back from
-  live data (do not guess it).
+  penumbra; `mNoiseWidth` was read on the console on 2026-12-23 via the trace `N` row and is
+  **0**, so the dither offsets are zero and the two compares coincide (the dither is not a
+  middle-pass stability contributor in this build).
 - **Mask chain**: the primary mask is blurred in place with a small screen-space Gaussian
   (for `mBlurWidth < 6`, 3-tap ~1.36 texels; wider uses a paired shader), optionally combined
   with SSAO, then half/quarter-size mip-blurred and enlarged; lit materials sample the result.
@@ -196,38 +198,53 @@ texel grid change phase every time the crop centre crosses a step while walking 
 "walking-speed waves" measured in
 [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) section 8). The hook:
 
-- only acts for mode 2 with `mCropEnabled` (`ctx + 0x5A0`) and valid pointers;
+- only acts for mode 2 with `mCropEnabled` (`ctx + 0x5A0`) for the crop origin snap; the
+  mode-0 near-fit path is handled separately below;
 - if the guest dimensions differ from `render::shadow_map_pixels()`, writes the host map
   width/height into the stack `ProjectionDimensions_l` for the call and restores the guest
   values after; logs once per map size:
-  `[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)`;
-- at 1024 it is a no-op (no stores, no log), so a fresh Default install's math is unchanged;
+  `[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)`; at 1024 it is
+  a no-op (no stores, no log), so a fresh Default install's math is unchanged;
 - records a `shadow_trace` `B` row when tracing is on.
 
-The stable crop geometry and side hold are applied to the same mode-2 cascades (middle and
-actor) through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on
-(default). The crop is computed from the unclipped frustum slice (`mWorkspace.mCorners`), not
-from the clipped caster-bounds workspace:
+The stable crop geometry, side/depth holds and near grid snap are applied to the shadow
+cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on
+(default). The mode-2 crop is computed from the unclipped frustum slice
+(`mWorkspace.mCorners`), not from the clipped caster-bounds workspace:
 
-- the side (`shadow_crop_stable_side`) is the rotation-invariant maximum, over camera yaw about
-  world up, of the projected slice width along the light's two axes, times the 1.06 coverage
-  margin; camera yaw no longer changes it (non-orthographic light projections fall back to the
-  slice's 3D diameter);
+- the side (`shadow_crop_stable_side`) is the slice's 3D diameter (largest corner-to-corner
+  distance), times the 1.06 coverage margin; that is invariant under all camera rotations (yaw,
+  pitch and roll) for a fixed slice shape, and a square of that side centred on the slice's
+  projected bounds centre covers the whole slice (non-orthographic light projections use the
+  same diameter);
 - the side is held per `ShadowContext` on an 8-step-per-octave ladder with a 1.5 s (45 logic
   step) peak window: first use and shrink use the tight ladder, growth past the held side uses
   the 1.25 headroom ladder, and shrink waits for the ~41% (6-step) deadband; the held side is
   never below the current need;
+- the light-space depth span (the projection z row) is held the same way, centred on the
+  current full-slice z bounds with the held span (never below the slice's depth), so D16 depth
+  quantisation and the normalized caster bias do not breathe with camera orientation/band;
 - after the original call the hook patches `mCroppedProjection` rows 0/1/2 to the full-slice
-  centre, held side and full-slice depth bounds, before the caller composes `mSecondProjection`;
-  the crop centre is snapped to a world-fixed texel grid anchored at the slice's near-plane
-  centre (the grid boundary nearest the near/middle seam is preserved across a side change), and
-  `mCropOrigin*`/`mCropSpan*` are updated; the game's `mDiameter` is restored after the call, and
-  the worker cull job calls the same hook/state.
+  centre, held side and held depth span, before the caller composes `mSecondProjection`; the
+  crop centre is snapped to a world-fixed texel grid anchored at the slice's near-plane centre
+  (the grid boundary nearest the near/middle seam is preserved across a side change), and
+  `mCropOrigin*`/`mCropSpan*` are updated; the game's `mDiameter` is restored after the call,
+  and the worker cull job calls the same hook/state;
+- the near cascade's mode-1 fit projection is also stabilised while the option is on: its x/y
+  translation is snapped to whole host map texels (with a 1 + 2/N side expansion so the snap
+  cannot clip the fitted rectangle) so its texel grid no longer slides continuously while
+  walking, and its light-space depth span is held the same way.
 
-A resize logs `[shadow-crop] XXXXXXXX crop side A -> B (game G, tight T, band far F)`; `shadow_trace`
-`B` rows record the real game/need/used values and `C` rows record the full-slice vs
-clipped-workspace crop centre/extents and raw coverage ratio. If the running `build/gen` was
-translated without the `027C8270` hook, the loop logs once:
+The walking/running side-lit rationale (why these terms are most visible when the shadow
+direction is near a right angle to the camera) and the trace evidence are in
+[shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md), "Why this set
+targets walking/running with shadows near a right angle to the camera".
+
+A resize logs `[shadow-crop] XXXXXXXX crop side A -> B (game G, tight T, band far F)` or
+`[shadow-crop] XXXXXXXX depth span A -> B (need N, band far F)`; `shadow_trace` `B` rows record
+the real game/need/used values, `C` rows record the full-slice vs clipped-workspace crop
+centre/extents, full/held depth and raw coverage ratio, and `N` rows record `mNoiseWidth` when it
+changes. If the running `build/gen` was translated without the `027C8270` hook, the loop logs once:
 `[shadow-fit] build/gen has no 027C8270 hook ... rebuild with make_sd.py`.
 
 `render::shadow_map_pixels()` is a simple atomic in `renderer.cpp` (default 1024), set by
@@ -324,7 +341,8 @@ This is the surviving stability/angle fix. It is not optional and has no UI/sett
 shader rewrite lives in `runtime/src/gfx/area_sample.h` and is applied in
 `runtime/src/gfx/deko/shaders_dk.cpp` after the area-sample gather-rays rewrite for every
 pixel shader with `areaFix.fix == Fix::GatherRays && size == 2112` that is actually the sun
-mask shape.
+mask shape. The coarse-layer box floor is part of the rewrite; the near/middle crossfade is
+gated by **Consistent shadow detail**.
 
 Configuration (`shadow_filter_config(map_pixels)`):
 
@@ -349,8 +367,9 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   `taps + 1` host texels per column), then the 2x2 Jacobian singular values `smax/smin` and
   the major eigen-axis in UV space, exactly mirrored by the pure host-tested
   `shadow_footprint_plan`:
-  - `smax <= 2`: one `texture(t, p)` (the game's single 2x2 compare; near/magnified pixels
-    stay sharp);
+  - `smax <= 2`: the near layer returns one `texture(t, p)` (the game's single 2x2 compare;
+    near/magnified pixels stay sharp); the coarse layers (middle/far, `p.z > 0.5`) instead use
+    the 3x3-host-texel minimum box described below;
   - `smax > 2`: `W1 = 2 + strength * (smax - 2)` texels; fixed `taps` centers spaced
     `d1 = clamp((W1 - 2)/(taps - 1), 0, 1)` along the major eigenvector, each a bilinear PCF
     triangle of radius 1 so overlapping taps produce support `(taps-1)*d1 + 2` (<= W1, capped
@@ -361,12 +380,19 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
     with no transition pop;
   - the average is returned as the compare result (the game's `0.8/0.2` weighting is outside
     the helper).
+- **Coarse-layer minimum box floor**: for the middle/far layers (`p.z > 0.5`) when the footprint
+  is magnified (`smax <= boxLimit - 0.5`, `boxLimit = 2 + 1/strength`), the kernel samples a
+  uniform 3x3-host-texel box (four bilinear compares at +-0.5 texel) instead of the game's
+  single 2x2 compare; between `boxLimit - 0.5` and `boxLimit + 0.5` it smoothstep-blends the
+  box with the footprint kernel. The near layer keeps its `smax <= 2` single compare. This
+  targets the magnified coarse middle/far map seen face-on while walking/running (e.g. 0.68 /
+  0.13 host texels per mask pixel in the captured run).
 - The map width and texel literal are baked from `render::shadow_map_pixels()` at
   translation time (`1/mapPixels` is passed to the rewrite and interpolated into the helper).
   The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
   `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
   (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
-  23; bump it if the generated helper source changes.
+  25; bump it if the generated helper source changes.
 - **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
   around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
   projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
@@ -400,10 +426,12 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
 Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
 8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
 source shape and both texture calls, the normal-offset-removed form, the off config leaving
-the source untouched, the crossfade block and fail-closed shapes. Build with the pinned zig
+the source untouched, the crossfade block and fail-closed shapes, and the coarse-layer box
+helper. Build with the pinned zig
 C++20:
 `zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src runtime/tools/area_sample_test.cpp`.
-`runtime/tools/shadow_crop_test.cpp` tests the tight crop ladder/peak/deadband
+`runtime/tools/shadow_crop_test.cpp` tests the crop side/depth-span holds, diameter side,
+slice bounds, coverage, projection patch, grid anchor/snap and near mode-1 translation snap
 (`ctest -R shadow_crop`). The removed `shadow_distance` and old `shadow_fit` tests do not exist.
 
 Known limits of the filter (do not treat as fixed):
@@ -416,22 +444,27 @@ Known limits of the filter (do not treat as fixed):
 - Performance of this always-on filter in the Default-only build has not been measured with
   `perf_test.py` since it became unconditional; the historical filter-level measurements were
   on the removed Continuous/Continuous+ modes.
-- The game's screen-space dither and normal offset are unchanged; `mNoiseWidth` and the
-  `mUse16Unorm` runtime parameter remain open measurement questions in
+- The game's screen-space dither and normal offset are unchanged. `mNoiseWidth` was measured
+  as **0** on the console (trace `N` row, 2026-12-23), so S5 dither normalization was skipped:
+  its world radius is zero in every cascade and it is not a stability contributor. The
+  `mUse16Unorm` runtime parameter remains an open measurement question in
   [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) 8.6.
 - Default still has three cascades with a near/middle crossfade now, but the far actor seam is
-  still a hard switch, the models-only far cascade remains, and caster-bias/dither differences
-  are not unified yet (deferred pending console measurements; see
-  `docs/shadow-near-middle-implementation.md`). The footprint filter softens sampling aliasing
-  and the crossfade hides the near/middle switch, but neither recovers missing middle detail or
-  fixes bias mismatch; future work is A/B'd after console verification.
+  still a hard switch, the models-only far cascade remains, and caster-bias differences are not
+  unified yet (deferred pending console measurements; see
+  `docs/shadow-near-middle-implementation.md`). The footprint filter and coarse-layer box soften
+  sampling aliasing and the crossfade hides the near/middle switch, but none recovers missing
+  middle detail or fixes bias mismatch; future work is A/B'd after console verification.
+- The near cascade's fitted **scale** (mode 1) is still the game's live fit (not held): camera
+  yaw/band changes still resize/re-orient that fit; only its translation is snapped to host
+  texels and its depth span is held.
 
 ## 5. Diagnostics and debug controls that remain
 
 | Control | Effect |
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
-| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates stable held full-slice mode-2 crop + near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
+| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates stable held full-slice mode-2 crop/depth span, near mode-1 grid snap/depth span and near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
 | `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
@@ -450,8 +483,10 @@ off, no picture change):
 - `B`: each `configureProjection` call with real dimensions (1x1 reset calls skipped): context,
   mode, width/height, crop flag, game/need/used diameter, host map pixels, crop origin/span,
   cropped matrix;
-- `C`: the full-slice vs clipped-workspace crop centre/extents, depth and raw coverage ratio
-  (stable-crop coverage diagnostic);
+- `C`: the full-slice vs clipped-workspace crop centre/extents, full and held depth span and raw
+  coverage ratio (stable-crop coverage diagnostic);
+- `N`: `ShadowPrePass` `mNoiseWidth` (`uf_remappedPS[19].x` source) when it changes (measured
+  `0` on the console, 2026-12-23);
 - `M`: per active pass, each cascade's view mode and uploaded 4x4 environment matrix;
 - `MARK`, `START`, `STOP` boundaries and wall time/logic step/pass.
 
@@ -460,6 +495,7 @@ Log lines to look for in a Default verification boot:
 ```
 [shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, crossfade 10%, ... bytes
 [shadow-crop] 3B5A71CC crop side A -> B (game G, tight T, band far F)
+[shadow-crop] 3B5A71CC depth span A -> B (need N, band far F)
 [shadow] consistent shadow detail on/off
 [shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)   (only at Fast/High)
 [shadow] far cascades: texel-quantized projection (tuning XXXXXXXX)

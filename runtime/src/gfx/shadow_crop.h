@@ -8,11 +8,13 @@
 // but computes the crop geometry from the unclipped frustum slice (mWorkspace.mCorners) so
 // scene caster bounds cannot move the crop centre/depth or cut the slice edge.
 //
-// The side is a rotation-invariant upper bound for the current slice shape and light axes
-// (the maximum projected width over all camera yaw rotations about world up), times a small
-// coverage margin. Camera yaw therefore no longer changes the side. A coarse geometric ladder
-// with growth headroom and a two-sided deadband keeps band/pitch changes from re-rasterising the
-// map every step; the held side is never smaller than this frame's need.
+// The side is the 3D diameter of the frustum slice (its largest corner-to-corner distance),
+// times a small coverage margin. That is invariant under all camera rotations (yaw, pitch and
+// roll) for a fixed slice shape: camera orientation no longer changes the side. A coarse
+// geometric ladder with growth headroom and a two-sided deadband keeps band changes from
+// re-rasterising the map every step; the held side is never smaller than this frame's need.
+// The light-space depth span is held the same way, centred on the current slice, so D16
+// quantisation and the normalized caster bias do not breathe with camera orientation/band.
 //
 // This is an internal Default fix, not a player option. The game's mDiameter is restored after
 // each configureProjection call.
@@ -41,6 +43,10 @@ struct ShadowCropState {
     float held = 0.0f;        // side last written to mDiameter (0 = not set yet)
     float peak = 0.0f;        // largest need in the current window
     uint64_t window = ~0ull;  // logic step the window started at
+    // Held light-space depth span (mode-2 projection z row); same ladder/headroom/deadband.
+    float held_depth = 0.0f;
+    float peak_depth = 0.0f;
+    uint64_t window_depth = ~0ull;
     // Texel-grid anchor (projected clip space, world-fixed while the side is constant): a grid
     // boundary near the slice's near plane; on a side change the old boundary nearest the new
     // near-plane centre is kept so a resize does not jump the grid at the near/middle seam.
@@ -126,57 +132,17 @@ inline float shadow_crop_diameter(const float corners[8][3]) {
     return std::isfinite(diameter) ? diameter : 0.0f;
 }
 
-// Maximum, over all camera yaw rotations about world up (0,1,0), of the width of the projected
-// slice along one clip-space axis. `axis` is the axis in world coordinates (the clip row's
-// linear part). For a corner difference d, max_yaw d·R(yaw)·axis =
-//   |d_y * axis_y| + |d_horizontal| * |axis_horizontal|.
-inline float shadow_crop_yaw_width(const float corners[8][3], const float axis[3]) {
-    const float ay = axis[1];
-    const float ah = std::sqrt(axis[0] * axis[0] + axis[2] * axis[2]);
-    float width = 0.0f;
-    for (int a = 0; a < 8; a++) {
-        for (int b = a + 1; b < 8; b++) {
-            const float dx = corners[a][0] - corners[b][0];
-            const float dy = corners[a][1] - corners[b][1];
-            const float dz = corners[a][2] - corners[b][2];
-            const float w = std::fabs(dy * ay) + std::sqrt(dx * dx + dz * dz) * ah;
-            if (std::isfinite(w)) width = std::max(width, w);
-        }
-    }
-    return std::isfinite(width) ? width : 0.0f;
-}
-
-// Rotation-invariant crop side for the current slice shape and light axes: the larger of the
-// maximum-over-yaw widths along clip x and clip y, times `margin`. Falls back to the game's
-// 3D diameter (also rotation invariant) when the light projection is not orthographic (w != 1).
-// Returns 0 for degenerate/non-finite input; the caller keeps the game's mDiameter.
+// Rotation-invariant crop side for the current slice shape: the slice's 3D diameter (largest
+// corner-to-corner distance), times `margin`. Any projected slice width along any light axis is
+// at most this diameter, and a square of this side centred on the projected slice's AABB centre
+// covers the whole slice. Camera yaw, pitch and roll do not change it. Returns 0 for
+// degenerate/non-finite input; the caller keeps the game's mDiameter.
 inline float shadow_crop_stable_side(const float corners[8][3], const float transform[12],
                                      const float projection[16], float margin) {
     if (!(margin > 0.0f) || !std::isfinite(margin) || !shadow_crop_inputs_valid(corners, transform, projection))
         return 0.0f;
-    const float w0 = projection[12], w1 = projection[13], w2 = projection[14], w3 = projection[15];
-    const bool orthographic = std::fabs(w0) < 1e-7f && std::fabs(w1) < 1e-7f &&
-                              std::fabs(w2) < 1e-7f && std::fabs(w3 - 1.0f) < 1e-7f;
-    if (!orthographic) {
-        const float diameter = shadow_crop_diameter(corners);
-        return diameter > 0.0f ? diameter * margin : 0.0f;
-    }
-    // Clip x/y linear world vectors: row r of P times the 3x4 light affine.
-    auto clip_axis = [&](int row, float axis[3]) {
-        const float p0 = projection[row * 4 + 0];
-        const float p1 = projection[row * 4 + 1];
-        const float p2 = projection[row * 4 + 2];
-        for (int j = 0; j < 3; j++)
-            axis[j] = p0 * transform[0 * 4 + j] + p1 * transform[1 * 4 + j] + p2 * transform[2 * 4 + j];
-    };
-    float ax[3], ay[3];
-    clip_axis(0, ax);
-    clip_axis(1, ay);
-    const float wx = shadow_crop_yaw_width(corners, ax);
-    const float wy = shadow_crop_yaw_width(corners, ay);
-    const float width = std::max(wx, wy);
-    if (!(width > 0.0f) || !std::isfinite(width)) return 0.0f;
-    return width * margin;
+    const float diameter = shadow_crop_diameter(corners);
+    return diameter > 0.0f ? diameter * margin : 0.0f;
 }
 
 // The current light-axis-aligned footprint extent (kept for diagnostics/tests; not used as the
@@ -233,10 +199,12 @@ inline void shadow_crop_snap_center(const ShadowCropState& state, const ShadowCr
 }
 
 // Patch the cropped projection (correction * light projection, row-major 4x4) to the full-slice
-// crop: centre (already snapped by shadow_crop_snap_center), side in clip x/y, depth from the
-// full-slice z bounds. Returns false for invalid input; `out` is then untouched.
+// crop: centre (already snapped by shadow_crop_snap_center), side in clip x/y, depth centred on
+// the full-slice z bounds with `depth_span` (or the slice's own depth when 0/invalid). The span
+// is never allowed below the slice's current depth, so the slice is always covered.
 inline bool shadow_crop_patch_projection(const ShadowCropBounds& b, const float projection[16],
-                                         float side, float center_x, float center_y, float out[16]) {
+                                         float side, float center_x, float center_y, float out[16],
+                                         float depth_span = 0.0f) {
     if (!b.valid || !projection || !out || !(side > 0.0f) || !std::isfinite(side) ||
         !std::isfinite(center_x) || !std::isfinite(center_y))
         return false;
@@ -247,8 +215,10 @@ inline bool shadow_crop_patch_projection(const ShadowCropBounds& b, const float 
     const float trans_y = -2.0f * center_y / side;
     const bool have_z = b.depth > 1e-9f && std::isfinite(b.depth) && std::isfinite(b.min_z) &&
                         std::isfinite(b.max_z);
-    const float scale_z = have_z ? 2.0f / b.depth : 1.0f;
-    const float trans_z = have_z ? -(b.max_z + b.min_z) / b.depth : 0.0f;
+    float span = b.depth;
+    if (have_z && depth_span > 0.0f && std::isfinite(depth_span)) span = std::max(b.depth, depth_span);
+    const float scale_z = have_z ? 2.0f / span : 1.0f;
+    const float trans_z = have_z ? -(b.max_z + b.min_z) / span : 0.0f;
     for (int c = 0; c < 4; c++) {
         out[0 * 4 + c] = scale_xy * projection[0 * 4 + c] + trans_x * projection[3 * 4 + c];
         out[1 * 4 + c] = scale_xy * projection[1 * 4 + c] + trans_y * projection[3 * 4 + c];
@@ -258,6 +228,41 @@ inline bool shadow_crop_patch_projection(const ShadowCropBounds& b, const float 
     }
     for (int i = 0; i < 16; i++)
         if (!std::isfinite(out[i])) return false;
+    return true;
+}
+
+// Snap a mode-1 fitted projection's x/y translation to whole host map texels so the near
+// cascade's world texel grid stops sliding while walking. The fitted projection maps its
+// rectangle tightly to [-1, 1]; expand both sides by two texels (margin 1 + 2/N) so the
+// nearest-texel snap cannot clip the fitted workspace at an edge, then round the translation
+// to a multiple of the host texel step 2/N. Depth and off-diagonal terms are left untouched;
+// non-diagonal or degenerate matrices are left unchanged (returns false).
+inline bool shadow_crop_snap_ortho_translation(float cp[16], float map_w, float map_h) {
+    if (!cp || !(map_w > 0.0f) || !(map_h > 0.0f) || !std::isfinite(map_w) || !std::isfinite(map_h)) return false;
+    for (int i = 0; i < 16; i++)
+        if (!std::isfinite(cp[i])) return false;
+    if (!(std::fabs(cp[0]) > 1e-12f) || !(std::fabs(cp[5]) > 1e-12f)) return false;
+    const float eps = 1e-4f;
+    if (std::fabs(cp[1]) > eps * std::fabs(cp[0]) || std::fabs(cp[2]) > eps * std::fabs(cp[0]) ||
+        std::fabs(cp[4]) > eps * std::fabs(cp[5]) || std::fabs(cp[6]) > eps * std::fabs(cp[5]) ||
+        std::fabs(cp[12]) > 1e-6f || std::fabs(cp[13]) > 1e-6f || std::fabs(cp[14]) > 1e-6f ||
+        std::fabs(cp[15] - 1.0f) > 1e-5f)
+        return false;
+    const float half_w = map_w * 0.5f, half_h = map_h * 0.5f;
+    const float margin_x = 1.0f + 2.0f / map_w, margin_y = 1.0f + 2.0f / map_h;
+    const float sx = cp[0] / margin_x, sy = cp[5] / margin_y;
+    if (!(std::fabs(sx) > 1e-12f) || !(std::fabs(sy) > 1e-12f) || !std::isfinite(sx) || !std::isfinite(sy))
+        return false;
+    // Centre in projected light coords (where the linear map equals 0), then re-express the
+    // expanded scale at a whole-texel translation (cp3/cp7 multiples of 2/N).
+    const float cx = -cp[3] / cp[0], cy = -cp[7] / cp[5];
+    if (!std::isfinite(cx) || !std::isfinite(cy)) return false;
+    const float tx = -sx * cx, ty = -sy * cy;
+    const float qx = std::round(tx * half_w) / half_w;
+    const float qy = std::round(ty * half_h) / half_h;
+    if (!std::isfinite(qx) || !std::isfinite(qy)) return false;
+    cp[0] = sx; cp[3] = qx;
+    cp[5] = sy; cp[7] = qy;
     return true;
 }
 
@@ -271,38 +276,51 @@ inline float shadow_crop_ladder(float value, float stepsPerOctave) {
     return ladder >= value ? ladder : std::nextafter(ladder, INFINITY);
 }
 
-// Side to write for `need` at 30 Hz logic step `step`: windowed peak on the ladder, never below
-// `need`. First use and shrink use the ladder without headroom (keeps density); growth when need
-// exceeds the held side uses the headroom target so small band growth is absorbed. Shrinks only
-// after the peak falls past the shrink deadband for the window.
-inline float shadow_crop_apply(ShadowCropState& state, float need, uint64_t step,
-                               const ShadowCropParams& params = {}) {
+// Windowed ladder/headroom/deadband hold for one value (side or depth span). First use and
+// shrink use the tight ladder (keeps density); growth when need exceeds the held value uses the
+// headroom target so small band changes are absorbed; shrink waits for the peak to fall past
+// the shrink deadband for the window. Never below `need`.
+inline float shadow_crop_hold_value(float& held, float& peak, uint64_t& window, float need, uint64_t step,
+                                    const ShadowCropParams& params) {
     if (!shadow_crop_valid(need)) return need;
-    const uint64_t window = params.windowSteps;
-    if (!window) return shadow_crop_ladder(need, params.stepsPerOctave);  // no window: no hold/headroom
+    const uint64_t window_steps = params.windowSteps;
+    if (!window_steps) return shadow_crop_ladder(need, params.stepsPerOctave);  // no window: no hold/headroom
     const float headroom = (params.headroom > 1.0f && std::isfinite(params.headroom)) ? params.headroom : 1.0f;
     bool new_window = false;
-    if (state.window == ~0ull || step < state.window || step - state.window >= window) {
-        state.window = step;
-        state.peak = need;
+    if (window == ~0ull || step < window || step - window >= window_steps) {
+        window = step;
+        peak = need;
         new_window = true;
-    } else if (need > state.peak) {
-        state.peak = need;
+    } else if (need > peak) {
+        peak = need;
     }
-    const float ladder = shadow_crop_ladder(state.peak, params.stepsPerOctave);
-    const float grow_ladder = shadow_crop_ladder(state.peak * headroom, params.stepsPerOctave);
-    const float shrinkBelow = state.held * std::exp2(-params.shrinkSteps / params.stepsPerOctave);
-    if (!shadow_crop_valid(state.held)) {
-        state.held = ladder;
-    } else if (need > state.held) {
-        state.held = grow_ladder > need ? grow_ladder : need;
-        state.window = step;  // a growth starts the settle window; do not shrink it right away
-        state.peak = need;
+    const float ladder = shadow_crop_ladder(peak, params.stepsPerOctave);
+    const float grow_ladder = shadow_crop_ladder(peak * headroom, params.stepsPerOctave);
+    const float shrinkBelow = held * std::exp2(-params.shrinkSteps / params.stepsPerOctave);
+    if (!shadow_crop_valid(held)) {
+        held = ladder;
+    } else if (need > held) {
+        held = grow_ladder > need ? grow_ladder : need;
+        window = step;  // a growth starts the settle window; do not shrink it right away
+        peak = need;
     } else if (new_window && shadow_crop_valid(shrinkBelow) && ladder < shrinkBelow) {
-        state.held = ladder;
+        held = ladder;
     }
-    if (!(state.held >= need)) state.held = need;  // never smaller than this frame's need
-    return state.held;
+    if (!(held >= need)) held = need;  // never smaller than this frame's need
+    return held;
+}
+
+// Side to write for `need` at 30 Hz logic step `step`: windowed peak on the ladder, never below
+// `need`.
+inline float shadow_crop_apply(ShadowCropState& state, float need, uint64_t step,
+                               const ShadowCropParams& params = {}) {
+    return shadow_crop_hold_value(state.held, state.peak, state.window, need, step, params);
+}
+
+// Held light-space depth span for `need` (the current slice's light-space z extent).
+inline float shadow_crop_apply_depth(ShadowCropState& state, float need, uint64_t step,
+                                     const ShadowCropParams& params = {}) {
+    return shadow_crop_hold_value(state.held_depth, state.peak_depth, state.window_depth, need, step, params);
 }
 
 }  // namespace render

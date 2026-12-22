@@ -3577,11 +3577,14 @@ bool read_crop_slice(uint32_t ctx, CropSlice& s) {
 }
 
 // Patch mCroppedProjection (correction * context->mProjection) to the full-slice crop:
-// centre/side from the unclipped slice, depth from the unclipped slice's z bounds.
-void patch_crop_projection(uint32_t ctx, const CropSlice& s, float side, float center_x, float center_y) {
+// centre/side from the unclipped slice, depth from the unclipped slice's z bounds with the held
+// light-space span.
+void patch_crop_projection(uint32_t ctx, const CropSlice& s, float side, float center_x, float center_y,
+                           float depth_span) {
     if (!s.bounds.valid || !(side > 0.0f) || !std::isfinite(side)) return;
     float cp[16];
-    if (!render::shadow_crop_patch_projection(s.bounds, s.projection, side, center_x, center_y, cp)) return;
+    if (!render::shadow_crop_patch_projection(s.bounds, s.projection, side, center_x, center_y, cp, depth_span))
+        return;
     for (int i = 0; i < 16; i++) stf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4), cp[i]);
     if (s.bounds.extent_x > 0.0f && s.bounds.extent_y > 0.0f) {
         const float new_lower_x = center_x - side * 0.5f;
@@ -3601,13 +3604,54 @@ extern "C" void hook_027C8270(Cpu* c) {
         dimW = ld32(dims);
         dimH = ld32(dims + 4);
     }
+    const int mapPixels = render::shadow_map_pixels();
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
+        // Near cascade (fit mode 1/0; the trace's mode field) on the same "Consistent shadow
+        // detail" option: snap the fitted x/y translation to whole host map texels (the near
+        // grid otherwise slides continuously while walking) and hold its light-space depth span.
+        if (f_027C8270_orig && ctx >= 0x10000000 &&
+            ctx < 0x50000000 - (kShadowCtxCroppedProjection + 0x40) &&
+            render::shadow_uniform() && mapPixels > 0 && !(dimW <= 1 && dimH <= 1)) {
+            float cp[16];
+            for (int i = 0; i < 16; i++) cp[i] = (float)ldf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4));
+            float snapped[16];
+            for (int i = 0; i < 16; i++) snapped[i] = cp[i];
+            if (render::shadow_crop_snap_ortho_translation(snapped, float(mapPixels), float(mapPixels))) {
+                stf32(ctx + kShadowCtxCroppedProjection + 0 * 4, snapped[0]);
+                stf32(ctx + kShadowCtxCroppedProjection + 3 * 4, snapped[3]);
+                stf32(ctx + kShadowCtxCroppedProjection + 5 * 4, snapped[5]);
+                stf32(ctx + kShadowCtxCroppedProjection + 7 * 4, snapped[7]);
+            }
+            const bool z_diag = std::fabs(cp[8]) < 1e-5f && std::fabs(cp[9]) < 1e-5f &&
+                                std::fabs(cp[14]) < 1e-5f && std::fabs(cp[15] - 1.0f) < 1e-5f;
+            if (z_diag && std::fabs(cp[10]) > 1e-12f && std::isfinite(cp[10]) && std::isfinite(cp[11])) {
+                const float need_depth = 2.0f / std::fabs(cp[10]);
+                const float cz = -cp[11] / cp[10];
+                if (need_depth > 0.0f && std::isfinite(need_depth) && std::isfinite(cz)) {
+                    std::lock_guard<std::mutex> lock(g_crop_lock);
+                    if (g_crop_state.size() > 16) g_crop_state.clear();
+                    render::ShadowCropState& state = g_crop_state[ctx];
+                    const float before = state.held_depth;
+                    const float held_depth = render::shadow_crop_apply_depth(state, need_depth, interp::logic_steps());
+                    if (held_depth > 0.0f && std::isfinite(held_depth) && held_depth >= need_depth) {
+                        const float sign = cp[10] > 0.0f ? 1.0f : -1.0f;
+                        const float new_scale = sign * 2.0f / held_depth;
+                        const float new_trans = -new_scale * cz;
+                        stf32(ctx + kShadowCtxCroppedProjection + 10 * 4, new_scale);
+                        stf32(ctx + kShadowCtxCroppedProjection + 11 * 4, new_trans);
+                        if (state.held_depth != before)
+                            LOG("[shadow-crop] %08X depth span %.1f -> %.1f (need %.1f, band far %.1f)", ctx,
+                                double(before > 0.0f ? before : need_depth), double(held_depth), double(need_depth),
+                                double((float)ldf32(ctx + kShadowCtxMaxDepth)));
+                    }
+                }
+            }
+        }
         if (f_027C8270_orig && ctx >= 0x10000000 && ctx < 0x50000000)
             shadow_trace::note_projection(ctx, mode, 0.0f, 0.0f, 0.0f, false, false, (int32_t)dimW, (int32_t)dimH);
         return;
     }
-    const int mapPixels = render::shadow_map_pixels();
     bool dimFixed = false;
     if (mapPixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
         if (dimW > 0 && dimH > 0 && dimW <= 0x10000 && dimH <= 0x10000 &&
@@ -3626,7 +3670,8 @@ extern "C" void hook_027C8270(Cpu* c) {
     const float snap_w = float(dimFixed ? mapPixels : (dimW ? dimW : uint32_t(mapPixels)));
     const float snap_h = float(dimFixed ? mapPixels : (dimH ? dimH : uint32_t(mapPixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
-    bool changed = false, diameterSet = false;
+    float depth_use = 0.0f, depth_need = 0.0f, depth_before = 0.0f;
+    bool changed = false, depth_changed = false, diameterSet = false;
     if (std::isfinite(game) && game > 0.0f && render::shadow_uniform()) {
         need = have_slice ? slice.stable : game;
         if (!(need > 0.0f) || !std::isfinite(need)) need = game;
@@ -3640,6 +3685,12 @@ extern "C" void hook_027C8270(Cpu* c) {
         changed = state.held != before;
         if (!(use >= need) || !std::isfinite(use)) use = need;  // never below the slice's footprint
         if (have_slice) {
+            depth_need = slice.bounds.depth;
+            if (depth_need > 0.0f && std::isfinite(depth_need)) {
+                depth_before = state.held_depth;
+                depth_use = render::shadow_crop_apply_depth(state, depth_need, interp::logic_steps());
+                depth_changed = state.held_depth != depth_before;
+            }
             render::shadow_crop_update_anchor(state, slice.bounds, use, snap_w, snap_h);
             render::shadow_crop_snap_center(state, slice.bounds, use, snap_w, snap_h, snap_cx, snap_cy);
         }
@@ -3651,7 +3702,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     const float raw_tx = (float)ldf32(ctx + kShadowCtxCroppedProjection + 3 * 4);
     const float raw_ty = (float)ldf32(ctx + kShadowCtxCroppedProjection + 7 * 4);
     if (diameterSet && have_slice) {
-        patch_crop_projection(ctx, slice, use, snap_cx, snap_cy);
+        patch_crop_projection(ctx, slice, use, snap_cx, snap_cy, depth_use);
         // The light projection is orthographic identity in x/y in the game's mode 2; only then
         // can the raw translation be read back as the clipped-bounds centre for the trace.
         const float* p = slice.projection;
@@ -3663,7 +3714,7 @@ extern "C" void hook_027C8270(Cpu* c) {
         const float clipped_cx = xy_identity ? -raw_tx * use * 0.5f : 0.0f;
         const float clipped_cy = xy_identity ? -raw_ty * use * 0.5f : 0.0f;
         shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
-                                       slice.bounds.extent_y, slice.bounds.depth, clipped_cx, clipped_cy, use);
+                                       slice.bounds.extent_y, slice.bounds.depth, depth_use, clipped_cx, clipped_cy, use);
     }
     shadow_trace::note_projection(ctx, mode, game, need, use, false, true, (int32_t)dimW, (int32_t)dimH);
     if (dimFixed) {
@@ -3674,6 +3725,10 @@ extern "C" void hook_027C8270(Cpu* c) {
     if (changed)
         LOG("[shadow-crop] %08X crop side %.1f -> %.1f (game %.1f, tight %.1f, band far %.1f)", ctx,
             double(heldBefore), double(use), double(game), double(need),
+            double((float)ldf32(ctx + kShadowCtxMaxDepth)));
+    if (depth_changed)
+        LOG("[shadow-crop] %08X depth span %.1f -> %.1f (need %.1f, band far %.1f)", ctx,
+            double(depth_before > 0.0f ? depth_before : depth_need), double(depth_use), double(depth_need),
             double((float)ldf32(ctx + kShadowCtxMaxDepth)));
 }
 
@@ -3840,4 +3895,16 @@ extern "C" void hook_02736390(Cpu* c) { if (f_02736390_orig) f_02736390_orig(c);
 extern "C" void __attribute__((weak)) f_027984FC_orig(Cpu*);
 extern "C" void hook_027984FC(Cpu* c) { if (f_027984FC_orig) f_027984FC_orig(c); }
 extern "C" void __attribute__((weak)) f_0278FF3C_orig(Cpu*);
-extern "C" void hook_0278FF3C(Cpu* c) { if (f_0278FF3C_orig) f_0278FF3C_orig(c); }
+extern "C" void hook_0278FF3C(Cpu* c) {
+    const uint32_t self = c->r[3];
+    if (f_0278FF3C_orig) f_0278FF3C_orig(c);
+    // ShadowPrePass::updateUniforms (0278FF3C): mParameters.mNoiseWidth is at self + 0x484
+    // (mParameters +0x418, mNoiseWidth +0x60, FloatParameter::mValue +0xC). Record it in the
+    // diagnostic trace when it changes (no picture change, one atomic load when trace is off).
+    if (shadow_trace::active() && self >= 0x10000000u && self < 0x50000000u - 0x488u) {
+        static std::atomic<uint32_t> last{~0u};
+        const uint32_t bits = ld32(self + 0x484);
+        if (last.exchange(bits, std::memory_order_relaxed) != bits)
+            LOG("[shadow-trace] N noiseWidth=%.6g", double((float)ldf32(self + 0x484)));
+    }
+}
