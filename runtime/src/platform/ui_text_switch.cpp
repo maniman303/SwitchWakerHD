@@ -541,6 +541,8 @@ const MenuTexts kMenuEnglish = {
     .shadowHighTip = "Draws the shadow maps at twice the size: sharper shadows, but about 17-20% slower in the busiest "
         "views\n"
         "(Outset's tall grass, the lookout) and more memory.",
+    .shadowUniform = "Consistent shadow detail",
+    .shadowUniformHelp = "Tightens the middle shadow map and blends it with the near map across their handoff, so rocks, bushes and other surfaces no longer pop in shadow detail at the split.\nDefault: on.",
     .ao = "Ambient occlusion",
     .aoHelp = "The soft dark corners and creases the game adds where surfaces meet. Off draws them flat and is "
         "about 1%\n"
@@ -706,6 +708,8 @@ const MenuTexts kMenuSpanish = {
     .shadowHighTip = "Dibuja los mapas de sombras al doble de tamaño: sombras más nítidas, pero un 17-20% más lento en las "
         "vistas\n"
         "más cargadas (la hierba alta de Isla Initia, el mirador) y más memoria.",
+    .shadowUniform = "Detalle de sombras uniforme",
+    .shadowUniformHelp = "Ajusta el mapa de sombras medio y lo mezcla con el cercano al pasar de uno a otro, para que rocas, arbustos y otras superficies no cambien de golpe el detalle de la sombra.\nPor defecto: activado.",
     .ao = "Oclusión ambiental",
     .aoHelp = "Las esquinas y pliegues suavemente oscuros que el juego añade donde se juntan superficies. "
         "Desactivada, se dibujan\n"
@@ -880,6 +884,8 @@ const MenuTexts kMenuFrench = {
     .shadowHighTip = "Dessine les cartes d'ombres à double taille : ombres plus nettes, mais environ 17-20 % plus lent "
         "dans les vues\n"
         "les plus chargées (les hautes herbes de l'île de l'Aurore, la tour de guet) et plus de mémoire.",
+    .shadowUniform = "Détail d'ombres uniforme",
+    .shadowUniformHelp = "Resserre la carte d’ombres intermédiaire et la mélange à la carte proche lors du passage, pour que rochers, buissons et autres surfaces ne sautent plus de détail d’ombre à la séparation.\nPar défaut : activé.",
     .ao = "Occlusion ambiante",
     .aoHelp = "Les coins et plis légèrement sombres que le jeu ajoute là où les surfaces se rejoignent. Désactivée, "
         "ils sont\n"
@@ -1057,6 +1063,8 @@ const MenuTexts kMenuGerman = {
     .shadowHighTip = "Zeichnet die Schattenkarten in doppelter Größe: schärfere Schatten, aber etwa 17-20 % langsamer in "
         "den\n"
         "anspruchsvollsten Ansichten (das hohe Gras der Insel Präludien, der Ausguck) und mehr Speicher.",
+    .shadowUniform = "Gleichmäßige Schattendetails",
+    .shadowUniformHelp = "Verdichtet die mittlere Schattenkarte und blendet sie an der Naht in die nahe Karte ein, damit Felsen, Büsche und andere Flächen ihren Schattendetailgrad nicht mehr abrupt wechseln.\nStandard: an.",
     .ao = "Umgebungsverdeckung",
     .aoHelp = "Die weichen dunklen Ecken und Falten, die das Spiel dort hinzufügt, wo Flächen aufeinandertreffen. "
         "Aus: flach\n"
@@ -1233,6 +1241,8 @@ const MenuTexts kMenuItalian = {
     .shadowHighTip = "Disegna le mappe delle ombre al doppio della dimensione: ombre più nitide, ma circa il 17-20% più "
         "lento nelle\n"
         "visuali più pesanti (l'erba alta dell'Isola Primula, la torre di vedetta) e più memoria.",
+    .shadowUniform = "Dettaglio ombre uniforme",
+    .shadowUniformHelp = "Riduce la scala della mappa d’ombre intermedia e la fonde con quella vicina al passaggio, così rocce, cespugli e altre superfici non cambiano più bruscamente dettaglio.\nPredefinito: attivo.",
     .ao = "Occlusione ambientale",
     .aoHelp = "Gli angoli e le pieghe leggermente scuri che il gioco aggiunge dove le superfici si incontrano. "
         "Disattivata, sono\n"
@@ -1403,6 +1413,8 @@ const MenuTexts kMenuPortuguese = {
     .shadowHighTip = "Desenha os mapas de sombra com o dobro do tamanho: sombras mais nítidas, mas cerca de 17-20% mais "
         "lento nas cenas\n"
         "mais pesadas (o capim alto de Outset, o mirante) e mais memória.",
+    .shadowUniform = "Detalhe das sombras uniforme",
+    .shadowUniformHelp = "Aproxima o mapa de sombras intermediário do próximo e mistura os dois na transição, para que rochas, arbustos e outras superfícies não mudem mais de detalhe bruscamente.\nPadrão: ativado.",
     .ao = "Oclusão de ambiente",
     .aoHelp = "Os cantos e dobras suavemente escuros que o jogo adiciona onde as superfícies se encontram. Desativada, "
         "desenha tudo plano e fica cerca de 1%\n"

@@ -307,6 +307,15 @@ void tab_picture() {
         }
     }
     {
+        // consistent near/middle shadow detail (gfxsw::shadow_uniform); saved as switchShadowUniform ("1" the default, "0" off)
+        bool on;
+        if (check(lbl(tx.shadowUniform, "shadowuniform").c_str(), gfxsw::shadow_uniform(), &on)) {
+            gfxsw::set_shadow_uniform(on);
+            hostui::post([on] { hostui::set(kKeyShadowUniform, on ? "1" : "0"); });
+        }
+        help(tx.shadowUniformHelp);
+    }
+    {
         // ambient occlusion on (the game's own look, the default) or off; saved as switchAmbientOcclusion
         bool on;
         if (check(lbl(tx.ao, "ao").c_str(), !gfxsw::skip_ao(), &on)) {

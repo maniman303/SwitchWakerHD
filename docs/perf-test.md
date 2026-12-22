@@ -71,6 +71,11 @@ The shadow maps are drawn at the game's own size by default. A player who chose 
 baseline built before that option: for a like-for-like comparison leave `switchShadowScale` out of the settings.ini
 (or `raw shadowscale 1` in a toggle).
 
+Picture tab > Consistent shadow detail (`switchShadowUniform`, default on) enables the tight held middle
+crop and near/middle mask crossfade; set it to `0` in settings.ini (or untick it) for the previous hard
+handoff when comparing a baseline that did not have the option. `perf_test.py` records it with the boot
+conditions.
+
 ## Rules for agents
 
 - **Check the clocks first.** Read the `[dk] clocks:` line of the session log (debug server `raw logtext`): it must say CPU 1020 MHz

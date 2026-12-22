@@ -1,12 +1,14 @@
 # Sun shadow system (Switch port): current reference
 
-Status: **Default-only** as of 2026-12-22. The only remaining player shadow option is
-**Picture > Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`). All other
-shadow options and their plumbing were removed: **Shadow details** (`Default` / `Continuous` /
-`Continuous+` / `Detailed`, `switchShadowDistance`, `raw shadowdistance`), **Shadow filtering**
-(`switchShadowFiltering`, `raw shadowfilter`), the Dev **Shadow fit** crop-side control
-(`shadowfit`), and the old **Shadow passes** / **High** rows. Existing `settings.ini` keys for
-them are simply never read.
+Status: **Default-only** as of 2026-12-22. The Picture tab has two shadow options:
+**Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`; default Original) and the
+single **Consistent shadow detail** checkbox (saved as `switchShadowUniform`; default **on**)
+that controls both the tight held mode-2 crop and the near/middle mask crossfade. Turning it off
+restores the game's hard near/middle handoff and its own live crop side (the origin snap and
+other stability fixes stay on). All removed options (**Shadow details** `Default` / `Continuous`
+/ `Continuous+` / `Detailed`, `switchShadowDistance`, `raw shadowdistance`; **Shadow filtering**
+`switchShadowFiltering`, `raw shadowfilter`; Dev **Shadow fit** `shadowfit`; old **Shadow
+passes** / **High**) remain gone and their `settings.ini` keys are never read.
 
 This page is the current-state reference and collects details that were previously only in
 code comments or scattered through the research logs. The older pages are historical design
@@ -17,6 +19,9 @@ records and still describe removed modes as if they existed:
 [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md),
 [shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md),
 [shadow-multipass-rewrite.md](shadow-multipass-rewrite.md).
+
+Near/middle detail mismatch and pop-in root causes and implementation review:
+[shadow-near-middle-detail.md](shadow-near-middle-detail.md).
 
 > Console state for the final cleanup: the console was offline when the non-Default modes and
 > the crop/filter controls were removed. Host tests pass (`area_sample: ok`) and the NRO was
@@ -41,11 +46,17 @@ always thinks the maps are 1024x1024; the host image is `1024 * factor` square, 
 not resampled when the scale changes: its contents are redrawn every frame, and only its size
 changes (`keepContents && !is_shadow_map` in `surfaces.cpp`).
 
-Everything else is fixed (not a setting):
+Everything else is fixed (not a setting), except the two items marked with the Consistent
+shadow detail option:
 
 - the game's **Default** three-cascade layout;
 - the built-in footprint-aware sun-mask filter (`rewrite_shadow_area`, always applied to the
   2112-byte sun mask; 8x2 taps at 1024 or smaller, 12x2 at 2048 or larger);
+- **Consistent shadow detail** (default on):
+  - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
+    smoothstep over ±10% of the first split; see section 4);
+  - the tight mode-2 crop side + windowed hold (`gfx/shadow_crop.h`, `hook_027C8270`; see
+    section 3.2);
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
 - the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
 - the 60 fps interpolation of cascade split distances and fade ranges.
@@ -128,7 +139,9 @@ All paths are the HD renderer's `hdLayerShadow_c`
 - **Inputs to the mask**: the mask uniform block (`ShadowPrePass::updateUniforms`,
   `0278FF3C`) layout used by the game is field 4 `convertedView`, field 6 `combined[3]` (12
   vec4: three 4x4 matrices; mask sees them as `uf_remappedPS[6..17]`), field 7 the three split
-  thresholds (`uf[1..3].x`), fields 11/12/13 the far-fade start/end/inverse (left as the game
+  thresholds (`uf[1..3].x`; these hold the three cascade distances in arbitrary slot order —
+  the mask counts how many are crossed, and code needing the near/middle split must take their
+  minimum, not index 1), fields 11/12/13 the far-fade start/end/inverse (left as the game
   writes them; do not overwrite them with the environment's material fade, which ends at the
   world band and fades the models-only far cascade out to lit), and field 18/19 fade/noise.
   The environment keeps `mMatrices[3]`, `mDistances[4]`, `mFadeParameters[4]` (`+0x1D4`:
@@ -191,10 +204,18 @@ texel grid change phase every time the crop centre crosses a step while walking 
 - at 1024 it is a no-op (no stores, no log), so a fresh Default install's math is unchanged;
 - records a `shadow_trace` `B` row when tracing is on.
 
-The old crop-side hold (`shadow_fit_tight_side` / `ShadowFitState`, `shadow_fit.h`) is gone.
-The game's own per-frame `mWorkspace.mDiameter` crop side is used again; only the origin snap
-is corrected. If the running `build/gen` was translated without the `027C8270` hook, the loop
-logs once:
+The tight crop side and hold are applied to the same mode-2 cascades (middle and actor) through
+`gfx/shadow_crop.h` and this hook while **Consistent shadow detail** is on (default). The game's
+`mWorkspace.mDiameter` square (the 3D diagonal of the camera frustum slice) is replaced for the
+call by the smaller 2D light-space footprint side (`shadow_crop_tight_side`, 8 workspace corners
+through the light affine/projection, times 1.06 margin for the mask's dither/normal offset).
+The side is held per `ShadowContext` on a 16-step-per-octave ladder with a 1.5 s (45 logic
+step) peak window and 12-step shrink deadband; it grows immediately when the frame needs more
+and is never below the current need. The game's `mDiameter` is restored after the call, the
+origin snap above still runs, and the worker cull job calls the same hook/state. A resize logs
+`[shadow-crop] XXXXXXXX crop side A -> B (game G, tight T, band far F)`; `shadow_trace` `B` rows
+record the real game/need/used values. If the running `build/gen` was translated without the
+`027C8270` hook, the loop logs once:
 `[shadow-fit] build/gen has no 027C8270 hook ... rebuild with make_sd.py`.
 
 `render::shadow_map_pixels()` is a simple atomic in `renderer.cpp` (default 1024), set by
@@ -333,17 +354,45 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
   `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
   (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
-  12; bump it if the generated helper source changes.
+  23; bump it if the generated helper source changes.
+- **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
+  around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
+  projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
+  `dFdx/dFdy` pairs unconditionally, and inside the ±10% split smoothstep band samples the
+  alternate cascade with `wwhdShadowWideD` using the same normalized-UV dither offsets as the
+  primary lookup. It writes the mixed result into both `R3i.x` and `R0i.x` so the game's tail
+  `0.8/0.2 + farFade` stays intact. It matches the exact mask statement/marker shape and
+  fails closed (source untouched) otherwise; only layers 0/1 crossfade, layer 2/far fade is
+  unchanged. Gated by **Consistent shadow detail**: when off the mask is translated filter-only
+  (no crossfade, log `crossfade off`) and the variant key differs, so toggling the option calls
+  `invalidate_shader_variants()` and re-keys the mask. **Verified root cause of the first console
+  regression:** using `uf_remappedPS[1].x` as the near/middle split was wrong — in the tested layout
+  that slot held the far split (~1395), so layer-1 pixels evaluated `wwhdW = 0`, took the
+  `layer == 1 && w < 1` branch with `blend = 1`, and sampled the near cascade instead of the middle
+  map. The split must be `min(uf_remappedPS[1..3].x)`. Details and diagnostic traps are in
+  `docs/shadow-near-middle-implementation.md` section 6.
+- **Per-cascade caster bias normalization** (`runtime/src/gfx/shadow_bias.h`, `interp_fx.cpp`
+  `update_shadow_bias_scales`, `deko/draw.cpp` shadow-target bias): the game uses one polygon
+  offset for every cascade in normalized depth, so the middle map's larger light-space depth
+  span and coarser texels give it a several-times-larger world-space caster bias than the near
+  map. That suppresses middle wall/bush self-shadowing and makes it appear suddenly when the
+  near cascade takes over. While **Consistent shadow detail** is on, the middle slice's deko
+  depth-bias units/slope are scaled by the near/middle depth-span and texel ratios read from the
+  cascades' `mCroppedProjection` (near slice 0 is the reference; far slice 2 stays the game's).
+  Option off resets the scales to 1 (the game's normalized bias). This is gated by the same
+  option as the tight crop and crossfade.
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
-  1024, 2 calls rewritten, NNNN bytes`.
+  1024, 2 calls rewritten, crossfade 10%, NNNN bytes`.
 
 Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
 8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
 source shape and both texture calls, the normal-offset-removed form, the off config leaving
-the source untouched, and fail-closed cases. Build with the pinned zig C++20:
+the source untouched, the crossfade block and fail-closed shapes. Build with the pinned zig
+C++20:
 `zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src runtime/tools/area_sample_test.cpp`.
-The removed `shadow_distance` and `shadow_fit` CMake tests no longer exist.
+`runtime/tools/shadow_crop_test.cpp` tests the tight crop ladder/peak/deadband
+(`ctest -R shadow_crop`). The removed `shadow_distance` and old `shadow_fit` tests do not exist.
 
 Known limits of the filter (do not treat as fixed):
 
@@ -358,16 +407,19 @@ Known limits of the filter (do not treat as fixed):
 - The game's screen-space dither and normal offset are unchanged; `mNoiseWidth` and the
   `mUse16Unorm` runtime parameter remain open measurement questions in
   [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) 8.6.
-- Default still has three cascades with hard mask selection at the split thresholds, the
-  models-only far cascade, and camera-driven split movement; the filter reduces sampling
-  aliasing but does not fix cascade-pop/bias mismatch (listed as follow-up C in the far-edge
-  doc).
+- Default still has three cascades with a near/middle crossfade now, but the far actor seam is
+  still a hard switch, the models-only far cascade remains, and caster-bias/dither differences
+  are not unified yet (deferred pending console measurements; see
+  `docs/shadow-near-middle-implementation.md`). The footprint filter softens sampling aliasing
+  and the crossfade hides the near/middle switch, but neither recovers missing middle detail or
+  fixes bias mismatch; future work is A/B'd after console verification.
 
 ## 5. Diagnostics and debug controls that remain
 
 | Control | Effect |
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
+| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates tight held mode-2 crop + near/middle mask crossfade; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
 | `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
@@ -392,14 +444,16 @@ off, no picture change):
 Log lines to look for in a Default verification boot:
 
 ```
-[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, ... bytes
+[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, crossfade 10%, ... bytes
+[shadow-crop] 3B5A71CC crop side A -> B (game G, tight T, band far F)
+[shadow] consistent shadow detail on/off
 [shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)   (only at Fast/High)
 [shadow] far cascades: texel-quantized projection (tuning XXXXXXXX)
 [dk] shadow map XXXXXXXX: 1.00 -> 1.00 (1024x1024 image)
 [shadow-layer] shadow map clear: first N, 3 slices
 ```
 
-No `[shadow-distance]`, `[shadow-multipass]`, crop-side `[shadow-fit] ... crop side` lines or
+No `[shadow-distance]`, `[shadow-multipass]`, old crop-side `[shadow-fit] ... crop side` lines or
 removed-option shader variants should appear. `shadow_trace` `B`/`M` rows for Default should
 show cascade 0 mode 1 and cascades 1/2 mode 2 with host map scale.
 

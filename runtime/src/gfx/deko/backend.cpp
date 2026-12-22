@@ -2096,6 +2096,15 @@ void set_skip_ao(bool on) {
 }
 float shadow_scale() { return gfxdk::shadow_scale(); }
 void set_shadow_scale(float s) { gfxdk::set_shadow_scale(s); }
+bool shadow_uniform() { return render::shadow_uniform(); }
+void set_shadow_uniform(bool on) {
+    const bool was = render::shadow_uniform();
+    render::set_shadow_uniform(on);
+    if (render::shadow_uniform() != was) {
+        gfxdk::invalidate_shader_variants();  // the mask's crossfade source variant changes
+        LOG("[shadow] consistent shadow detail %s (from the next shadow pass)", on ? "on" : "off");
+    }
+}
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

@@ -39,6 +39,7 @@
 #include "dk_surfaces.h"
 #include "dk_sync.h"
 #include "gfx/switch_renderer.h"
+#include "gfx/shadow_bias.h"
 #include "gx2/gx2_cmd.h"
 #include "mods/mods.h"
 #include "runtime.h"
@@ -3134,8 +3135,19 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         if (offset) {
             // gfx/gl's glPolygonOffset(scale / 16, offset): Mesa programs no clamp (0); deko3d doubles the units
             // as Mesa nvc0 does (the clamp from Latte's PA_SU_POLY_OFFSET_CLAMP was the P2-P4 path: grass specks)
-            const float units = f32(r[REGADDR::PA_SU_POLY_OFFSET_FRONT_OFFSET]);
-            const float slope = f32(r[REGADDR::PA_SU_POLY_OFFSET_FRONT_SCALE]) / 16;
+            float units = f32(r[REGADDR::PA_SU_POLY_OFFSET_FRONT_OFFSET]);
+            float slope = f32(r[REGADDR::PA_SU_POLY_OFFSET_FRONT_SCALE]) / 16;
+            if (depth && is_shadow_target(depth)) {
+                const render::ShadowBiasScale sc = render::shadow_bias_scale(int(depthSlice));
+                units *= sc.units;
+                slope *= sc.slope;
+                if (sc.units != 1.0f || sc.slope != 1.0f) {
+                    static std::atomic<bool> logged{false};
+                    if (!logged.exchange(true))
+                        LOG("[shadow-bias] applied to shadow slice %u: scale units %.3f, slope %.3f -> units %.3f, slope %.3f",
+                            unsigned(depthSlice), double(sc.units), double(sc.slope), double(units), double(slope));
+                }
+            }
             const float bias[3] = {units, 0.0f, slope};
             if (!gs.depthBiasKnown || memcmp(gs.depthBias, bias, sizeof bias)) {
                 dkCmdBufSetDepthBias(R.cmd, bias[0], bias[1], bias[2]);

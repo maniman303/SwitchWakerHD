@@ -494,7 +494,8 @@ port's `Fix::GatherRays` rewrite adds `wwhdGatherRay`; `rewrite_shadow_area` run
   relative to the console; at internal resolution 1.0 `uf_tex0Scale == (1,1)` and the helper returns the
   rays unchanged.
 - Cascade selection: compares positive view depth (`-R2i.z`) against three thresholds from
-  `uf_remappedPS[1..3].x`, counts passed thresholds in `R0i.w` (0..3), and branches to one of three 4x4
+  `uf_remappedPS[1..3].x` (the three cascade distances, in no fixed slot order — only their
+  count is used), counts passed thresholds in `R0i.w` (0..3), and branches to one of three 4x4
   shadow matrices (`uf[6..9]`, `uf[10..13]`, `uf[14..17]`): count 0 -> matrix A, count 1 -> matrix B,
   count >= 2 -> matrix C. The branch is per pixel and hard (no per-pixel crossfade in this pass).
 - Normal offset: `dot(normal, uf[4].xyz)` -> `1 - |N.L|` (lines 190-208) -> raise to exponent `uf[5].x`

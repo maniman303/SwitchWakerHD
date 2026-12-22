@@ -793,6 +793,8 @@ inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10
     return {smax, smin, ax, ay, support1, support2, d1, d2, lineTaps, minRows, grid};
 }
 
+constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-band as a fraction of split 1
+
 // The sun shadow mask's lookup, footprint-aware (docs/shadow-sampling-breakdown.md 5 B0 and section 8,
 // docs/shadow-far-edge-waves.md): replaces both of the game's dithered compares with wwhdShadowWide,
 // which uses the receiver pixel's shadow-UV footprint from dFdx/dFdy of the undithered base UV:
@@ -806,8 +808,19 @@ inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10
 // 1/mapPixels, the map width and config are baked as literals. The base-UV expression is the
 // decompiled mask's R127i.z/w pair; if the expected source shape is absent the shader is left
 // unchanged (the game's own lookup).
-inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config) {
+//
+// crossfade_fraction > 0 enables the near/middle crossfade (docs/shadow-near-middle-implementation.md):
+// around the first split (the smallest of the three thresholds in uf_remappedPS[1..3].x;
+// the mask counts them, so their order is not fixed) the pixel blends the near and middle lookup results over
+// +/- fraction*split, with the same normalized-UV dither offsets in both cascades. Both base-UV
+// projections and their dFdx/dFdy pairs are computed unconditionally (derivatives in the per-pixel
+// blend branch would be undefined), and the alternate samples use wwhdShadowWideD. The existing tail
+// computes 0.8*R3i.x + 0.2*R0i.x + farFade, so both R3i.x and R0i.x receive the mixed value.
+// The rewrite fails closed: any missing expected mask shape leaves src unchanged.
+inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
+                               float crossfade_fraction = 0.0f) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
+    if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     const int taps = std::min(config.taps, 64);
     const int minorTaps = std::min(config.minorTaps, 64);
     const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
@@ -846,28 +859,134 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
     if (hits.size() != 2) return 0;
     const char* baseUv = "vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w))";
-    // Replace back to front: the replacement is longer than the original.
-    for (size_t i = hits.size(); i-- > 0;) {
+    const bool crossfade = crossfade_fraction > 0.0f;
+    struct Stmt {
+        size_t start = 0, end = 0;
+        std::string args, q;
+    };
+    Stmt st[2];
+    const std::string unitPrefix = "textureUnitPS" + unit + ", ";
+    auto trim_copy = [](const std::string& v) {
+        size_t a = 0, b = v.size();
+        while (a < b && (v[a] == ' ' || v[a] == '\t' || v[a] == '\r' || v[a] == '\n')) a++;
+        while (b > a && (v[b - 1] == ' ' || v[b - 1] == '\t' || v[b - 1] == '\r' || v[b - 1] == '\n')) b--;
+        return v.substr(a, b - a);
+    };
+    for (int i = 0; i < 2; i++) {
         const Hit& h = hits[i];
         const size_t open = h.pos + std::strlen("texture");
-        const std::string args = src.substr(open + 1, h.close - open - 1);
-        src.replace(h.pos, h.close + 1 - h.pos, "wwhdShadowWide(" + args + ", " + baseUv + ")");
+        st[i].args = src.substr(open + 1, h.close - open - 1);
+        st[i].q = "";
+        if (crossfade) {
+            const size_t lineStart = src.rfind('\n', h.pos);
+            st[i].start = lineStart == std::string::npos ? 0 : lineStart + 1;
+            const size_t semicolon = src.find(';', h.close);
+            if (semicolon == std::string::npos) return 0;
+            st[i].end = semicolon + 1;
+            const std::string head = trim_copy(src.substr(st[i].start, h.pos - st[i].start));
+            const std::string tail = trim_copy(src.substr(h.close + 1, st[i].end - h.close - 1));
+            const char* expected = i == 0 ? "R3i.x = floatBitsToInt(" : "R0i.x = floatBitsToInt(";
+            if (head != expected || tail != ");") return 0;
+            if (st[i].args.rfind(unitPrefix, 0) != 0) return 0;
+            st[i].q = st[i].args.substr(unitPrefix.size());
+            if (st[i].q.rfind("vec4(", 0) != 0) return 0;
+        }
     }
-    char texelLit[32], pixelsLit[32], strengthLit[32];
+    size_t markerPos = std::string::npos, mainBrace = std::string::npos;
+    if (crossfade) {
+        if (hits[0].pos >= hits[1].pos || st[0].end > st[1].start) return 0;
+        markerPos = src.find("predResult = (intBitsToFloat(R0i.w) == 0.0);");
+        mainBrace = src.find('{', entry);
+        if (markerPos == std::string::npos || mainBrace == std::string::npos) return 0;
+    }
+
+    char texelLit[32], pixelsLit[32], strengthLit[32], crossLit[32];
     std::snprintf(texelLit, sizeof texelLit, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
     std::snprintf(pixelsLit, sizeof pixelsLit, "%.10g", double(texel > 0.0f ? 1.0f / texel : 1024.0f));
     std::snprintf(strengthLit, sizeof strengthLit, "%.2f", double(config.strength));
-    char body[4608];
-    std::snprintf(body, sizeof body,
+    std::snprintf(crossLit, sizeof crossLit, "%.4g", double(crossfade_fraction));
+
+    if (!crossfade) {
+        // Replace back to front: the replacement is longer than the original.
+        for (size_t i = hits.size(); i-- > 0;) {
+            const Hit& h = hits[i];
+            src.replace(h.pos, h.close + 1 - h.pos, "wwhdShadowWide(" + st[i].args + ", " + baseUv + ")");
+        }
+    } else {
+        std::string alt;
+        alt.reserve(2048);
+        alt += "vec4 wwhd_q1 = " + st[0].q + ";\n";
+        alt += "vec4 wwhd_q2 = " + st[1].q + ";\n";
+        alt += "vec2 wwhdBase = " + std::string(baseUv) + ";\n";
+        const std::string q1 = "vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))";
+        const std::string q2 = "vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))";
+        alt += "float wwhd_s1 = wwhdShadowWide(textureUnitPS" + unit + ", " + q1 + ", " + baseUv + ");\n";
+        alt += "float wwhd_s2 = wwhdShadowWide(textureUnitPS" + unit + ", " + q2 + ", " + baseUv + ");\n";
+        alt += "float wwhdMix = 0.8 * wwhd_s1 + 0.2 * wwhd_s2;\n";
+        alt += "int wwhdLayer = int(roundEven(intBitsToFloat(R3i.z)));\n";
+        alt += "vec4 wwhdProj0 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8], uf_remappedPS[9]);\n";
+        alt += "vec4 wwhdProj1 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12], uf_remappedPS[13]);\n";
+        alt += "vec2 wwhdDx0 = dFdx(wwhdProj0.xy);\n";
+        alt += "vec2 wwhdDy0 = dFdy(wwhdProj0.xy);\n";
+        alt += "vec2 wwhdDx1 = dFdx(wwhdProj1.xy);\n";
+        alt += "vec2 wwhdDy1 = dFdy(wwhdProj1.xy);\n";
+        alt += "float wwhdT1 = intBitsToFloat(uf_remappedPS[1].x);\n";
+        alt += "float wwhdT2 = intBitsToFloat(uf_remappedPS[2].x);\n";
+        alt += "float wwhdT3 = intBitsToFloat(uf_remappedPS[3].x);\n";
+        alt += "float wwhdT = min(wwhdT1, min(wwhdT2, wwhdT3));\n";
+        alt += "float wwhdDepth = -intBitsToFloat(R2i.z);\n";
+        alt += std::string("float wwhdHalf = max(2.0, ") + crossLit + " * wwhdT);\n";
+        alt += "float wwhdW = clamp((wwhdDepth - (wwhdT - wwhdHalf)) / (2.0 * wwhdHalf), 0.0, 1.0);\n";
+        alt += "wwhdW = wwhdW * wwhdW * (3.0 - 2.0 * wwhdW);\n";
+        alt += "if (wwhdT > 0.0 && (wwhdLayer == 0 || wwhdLayer == 1) && "
+               "((wwhdLayer == 0 && wwhdW > 0.0) || (wwhdLayer == 1 && wwhdW < 1.0))) {\n";
+        alt += "    vec4 wwhdAlt = (wwhdLayer == 0) ? wwhdProj1 : wwhdProj0;\n";
+        alt += "    vec2 wwhdAltBase = wwhdAlt.xy;\n";
+        alt += "    vec2 wwhdAltDx = (wwhdLayer == 0) ? wwhdDx1 : wwhdDx0;\n";
+        alt += "    vec2 wwhdAltDy = (wwhdLayer == 0) ? wwhdDy1 : wwhdDy0;\n";
+        alt += "    float wwhdAltLayer = (wwhdLayer == 0) ? 1.0 : 0.0;\n";
+        alt += "    vec2 wwhdOff1 = wwhd_q1.xy - wwhdBase;\n";
+        alt += "    vec2 wwhdOff2 = wwhd_q2.xy - wwhdBase;\n";
+        alt += "    vec4 wwhdAltQ1 = vec4(wwhdAltBase + wwhdOff1, wwhdAltLayer, wwhdAlt.z);\n";
+        alt += "    vec4 wwhdAltQ2 = vec4(wwhdAltBase + wwhdOff2, wwhdAltLayer, wwhdAlt.z);\n";
+        alt += "    float wwhdAltS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ1, wwhdAltDx, wwhdAltDy);\n";
+        alt += "    float wwhdAltS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ2, wwhdAltDx, wwhdAltDy);\n";
+        alt += "    float wwhdAltMix = 0.8 * wwhdAltS1 + 0.2 * wwhdAltS2;\n";
+        alt += "    float wwhdBlend = (wwhdLayer == 0) ? wwhdW : (1.0 - wwhdW);\n";
+        alt += "    wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);\n";
+        alt += "}\n";
+        alt += "R3i.x = floatBitsToInt(wwhdMix);\n";
+        alt += "R0i.x = floatBitsToInt(wwhdMix);\n";
+        src.replace(st[0].start, st[1].end - st[0].start, alt);
+        src.insert(markerPos, "wwhdShadowP = vec4(intBitsToFloat(R0i.x), intBitsToFloat(R0i.y), intBitsToFloat(R0i.z), 1.0);\n");
+        src.insert(mainBrace + 1, "\nvec4 wwhdShadowP = vec4(0.0);\n");
+    }
+
+    char body[8192];
+    int n = 0;
+    const char* projectHelper =
+        "vec4 wwhdShadowProject(vec4 p, ivec4 r0, ivec4 r1, ivec4 r2, ivec4 r3) {\n"
+        "    vec4 m0 = vec4(intBitsToFloat(r0.x), intBitsToFloat(r0.y), intBitsToFloat(r0.z), intBitsToFloat(r0.w));\n"
+        "    vec4 m1 = vec4(intBitsToFloat(r1.x), intBitsToFloat(r1.y), intBitsToFloat(r1.z), intBitsToFloat(r1.w));\n"
+        "    vec4 m2 = vec4(intBitsToFloat(r2.x), intBitsToFloat(r2.y), intBitsToFloat(r2.z), intBitsToFloat(r2.w));\n"
+        "    vec4 m3 = vec4(intBitsToFloat(r3.x), intBitsToFloat(r3.y), intBitsToFloat(r3.z), intBitsToFloat(r3.w));\n"
+        "    float x = dot(p, m0), y = dot(p, m1), z = dot(p, m2), w = dot(p, m3);\n"
+        "    float inv = 1.0 / w;\n"
+        "    return vec4(x * inv, y * inv, clamp(z * inv, 0.0, 1.0), 0.0);\n"
+        "}\n";
+    if (crossfade) {
+        n += std::snprintf(body + n, sizeof body - size_t(n), "%s", projectHelper);
+    }
+    n += std::snprintf(body + n, sizeof body - size_t(n),
         "// the sun shadow lookup filtered by the receiver pixel's footprint (runtime/src/gfx/area_sample.h)\n"
-        "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv) {\n"
+        "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY) {\n"
         "    const float ts = %s;\n"
         "    const float texels = %s;\n"
         "    const int taps = %d;\n"
         "    const int minorTaps = %d;\n"
         "    const float strength = %s;\n"
-        "    vec2 dx = dFdx(baseUv) * texels;\n"
-        "    vec2 dy = dFdy(baseUv) * texels;\n"
+        "    vec2 dx = dUvX * texels;\n"
+        "    vec2 dy = dUvY * texels;\n"
         "    float limit = float(taps) + 1.0;\n"
         "    float lx = length(dx), ly = length(dy);\n"
         "    if (lx > limit) dx *= limit / lx;\n"
@@ -918,6 +1037,12 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "        sum += texture(t, vec4(q, p.zw));\n"
         "    }\n"
         "    return sum / float(taps);\n"
+        "}\n"
+        "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv) {\n"
+        "    return wwhdShadowKernel(t, p, dFdx(baseUv), dFdy(baseUv));\n"
+        "}\n"
+        "float wwhdShadowWideD(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY) {\n"
+        "    return wwhdShadowKernel(t, p, dUvX, dUvY);\n"
         "}\n",
         texelLit, pixelsLit, taps, minorTaps, strengthLit);
     src.insert(entry, body);

@@ -419,13 +419,16 @@ void test_shadow_filter_rewrite() {
     std::string src = mask;
     assert(rewrite_shadow_area(src, 1.0f / 1024.0f, low) == 2);
     assert(src.find("float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv)") < src.find("void main("));
+    assert(src.find("float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY)") < src.find("void main("));
     assert(src.find("const float texels = 1024;") != std::string::npos);
     assert(src.find("const int taps = 8;") != std::string::npos);
     assert(src.find("const int minorTaps = 2;") != std::string::npos);
     assert(src.find("const float strength = 1.00;") != std::string::npos);
-    assert(src.find("dFdx(baseUv) * texels") != std::string::npos && src.find("dFdy(baseUv) * texels") != std::string::npos);
+    assert(src.find("vec2 dx = dUvX * texels;") != std::string::npos && src.find("vec2 dy = dUvY * texels;") != std::string::npos);
+    assert(src.find("return wwhdShadowKernel(t, p, dFdx(baseUv), dFdy(baseUv));") != std::string::npos);
     assert(src.find("wwhdShadowWide(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w)), vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))") != std::string::npos);
     assert(src.find("texture(textureUnitPS1") == std::string::npos);
+    assert(src.find("wwhdShadowWideD") != std::string::npos && src.find("wwhdShadowProject") == std::string::npos);
 
     // The normal-offset-removed variant is the same lookup shape and also rewrites.
     std::string noNormal = mask;
@@ -441,6 +444,51 @@ void test_shadow_filter_rewrite() {
                    "intBitsToFloat(R999i.z)");
     const std::string before = noBase;
     assert(rewrite_shadow_area(noBase, 1.0f / 1024.0f, low) == 0 && noBase == before);
+
+    // Near/middle crossfade rewrite: requires the exact mask statement/marker shape and leaves the
+    // existing output algebra (both compare slots get the mixed value) intact.
+    const std::string crossMask =
+        "uniform sampler2DArrayShadow textureUnitPS1;\n"
+        "void main() {\n"
+        "ivec4 R0i = ivec4(0); ivec4 R1i = ivec4(0); ivec4 R2i = ivec4(0); ivec4 R3i = ivec4(0); ivec4 R127i = ivec4(0);\n"
+        "R0i.x = floatBitsToInt(intBitsToFloat(R127i.z) + intBitsToFloat(R127i.w));\n"
+        "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));\n"
+        "predResult = (intBitsToFloat(R0i.w) == 0.0);\n"
+        "R3i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))));\n"
+        "R0i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))));\n"
+        "}\n";
+    std::string cross = crossMask;
+    assert(rewrite_shadow_area(cross, 1.0f / 1024.0f, low, kShadowCrossfadeBand) == 2);
+    assert(cross.find("vec4 wwhdShadowP = vec4(0.0);") != std::string::npos);
+    assert(cross.find("wwhdShadowP = vec4(intBitsToFloat(R0i.x), intBitsToFloat(R0i.y), intBitsToFloat(R0i.z), 1.0);") <
+           cross.find("wwhdShadowProject(wwhdShadowP, uf_remappedPS[6]"));
+    assert(cross.find("vec4 wwhdShadowProject(vec4 p, ivec4 r0, ivec4 r1, ivec4 r2, ivec4 r3)") < cross.find("void main("));
+    assert(cross.find("float wwhdShadowWideD(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY)") < cross.find("void main("));
+    assert(cross.find("wwhdShadowProject(wwhdShadowP, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12], uf_remappedPS[13])") !=
+           std::string::npos);
+    assert(cross.find("float wwhdT1 = intBitsToFloat(uf_remappedPS[1].x);") != std::string::npos);
+    assert(cross.find("float wwhdT2 = intBitsToFloat(uf_remappedPS[2].x);") != std::string::npos);
+    assert(cross.find("float wwhdT3 = intBitsToFloat(uf_remappedPS[3].x);") != std::string::npos);
+    assert(cross.find("float wwhdT = min(wwhdT1, min(wwhdT2, wwhdT3));") != std::string::npos);
+    assert(cross.find("float wwhdHalf = max(2.0, 0.1 * wwhdT);") != std::string::npos);
+    assert(cross.find("wwhdShadowWideD(textureUnitPS1, wwhdAltQ1, wwhdAltDx, wwhdAltDy)") != std::string::npos);
+    assert(cross.find("wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);") != std::string::npos);
+    assert(cross.find("R3i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
+    assert(cross.find("R0i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
+    assert(cross.find("texture(textureUnitPS1") == std::string::npos);
+    // Crossfade fails closed without its marker or exact assignment statements.
+    std::string noMarker = crossMask;
+    noMarker.erase(noMarker.find("predResult = (intBitsToFloat(R0i.w) == 0.0);\n"),
+                   std::strlen("predResult = (intBitsToFloat(R0i.w) == 0.0);\n"));
+    const std::string noMarkerBefore = noMarker;
+    assert(rewrite_shadow_area(noMarker, 1.0f / 1024.0f, low, kShadowCrossfadeBand) == 0);
+    assert(noMarker == noMarkerBefore);
+    std::string wrongStmt = crossMask;
+    wrongStmt.replace(wrongStmt.find("R3i.x = floatBitsToInt("), std::strlen("R3i.x = floatBitsToInt("),
+                      "R4i.x = floatBitsToInt(");
+    const std::string wrongStmtBefore = wrongStmt;
+    assert(rewrite_shadow_area(wrongStmt, 1.0f / 1024.0f, low, kShadowCrossfadeBand) == 0);
+    assert(wrongStmt == wrongStmtBefore);
 }
 
 void test_ao_contact() {

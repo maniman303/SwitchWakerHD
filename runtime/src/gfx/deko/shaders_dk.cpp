@@ -102,10 +102,11 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 12;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 23;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
+                                        // 13: sun shadow near/middle crossfade (area_sample.h) in the mask source
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1356,9 +1357,12 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     (void)coreHash;  // (this fork, #37) the draw path's broad hash: variant_core keys the variant
     auto keyFor = [&](uint32_t units, uint32_t exports) {
         // The sun mask's source depends on the shadow map width (the built-in footprint filter bakes
-        // its texel size).
+        // its texel size) and on the consistent-shadow-detail option (near/middle crossfade source).
         uint64_t mask = 0;
-        if (!vertex && size == 2112) mask = 0x9E3779B97F4A7C15ull * uint64_t(std::max(1, render::shadow_map_pixels()));
+        if (!vertex && size == 2112) {
+            mask = 0x9E3779B97F4A7C15ull * uint64_t(std::max(1, render::shadow_map_pixels()));
+            if (render::shadow_uniform()) mask ^= 0xD1B54A32D192ED03ull;
+        }
         return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
                 (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
                 uint64_t(unfetched) * 0x9E3779B97F4A7C15ull) ^
@@ -1444,15 +1448,19 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // not per session).
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
-        // The sun mask's built-in footprint filter bakes the map width and rewrite config
-        // (gfx/area_sample.h; docs/shadow-system.md).
+        // The sun mask's built-in footprint filter bakes the map width and rewrite config, and the
+        // near/middle crossfade rewrite blends the two cascade lookups when the Picture tab's
+        // "Consistent shadow detail" option is on (gfx/area_sample.h;
+        // docs/shadow-near-middle-implementation.md).
         if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) {
             const int mapPixels = std::max(1, render::shadow_map_pixels());
             const auto filter = gfx::area_sample::shadow_filter_config(mapPixels);
-            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(mapPixels), filter);
+            const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
+            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(mapPixels), filter, crossfade);
             LOG("[shadow-filter] sun mask built-in footprint filter: %d taps x %d minor rows, %.2fx, map %d, "
-                "%d calls rewritten, %zu bytes",
-                filter.taps, filter.minorTaps, double(filter.strength), mapPixels, filtered, glsl.size());
+                "%d calls rewritten, crossfade %s, %zu bytes",
+                filter.taps, filter.minorTaps, double(filter.strength), mapPixels, filtered,
+                crossfade > 0.0f ? "10%" : "off", glsl.size());
         }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)

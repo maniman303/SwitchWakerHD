@@ -49,6 +49,8 @@
 #include "interp_slots.h"
 #include "interp_trail.h"
 #include "gfx/renderer.h"
+#include "gfx/shadow_crop.h"
+#include "gfx/shadow_bias.h"
 #include "mods/mods.h"
 #include "runtime.h"
 #include "frame_profile.h"
@@ -3518,19 +3520,47 @@ namespace interp_fx {
 bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 }
 
-// agl::shadow::configureProjection (027C8270) mode 2 snaps its crop origin by geometry::quantizeDown
-// (027C81E8) to `dimensions->mWidth / 2` steps in clip space. The game passes its 1024-texel
-// resolution, while the deko renderer draws the map at render::shadow_map_pixels() (the Shadow maps
-// scale: 512 at 0.5x, 1024 at 1x, 2048 at 2x). When the ratio is not an integer the snap is a
-// fractional host texel, so the map's world texel grid changes phase every time the crop centre moves
-// across a step: the walking-speed waves of docs/shadow-middle-pass-plan.md section 8). The call
-// gets the actual map width/height instead, so the snap is one host texel; at the game's 1024 map the
-// substitution is a no-op. Restored after the call. The game's crop side itself is left alone (the old
-// Continuous tight-crop hold was removed with the non-default Shadow details modes).
+// agl::shadow::configureProjection (027C8270): the mode-2 cropped cascades (middle/actor).
+// Two always-on Default fixes are applied here:
+//
+// 1. Host map-texel origin snap: the game passes its 1024-texel resolution, while deko draws the
+//    map at render::shadow_map_pixels() (Shadow maps 0.5x/1x/2x). The game snaps the crop origin
+//    with geometry::quantizeDown(translate, dimensions->mWidth / 2); substituting the actual host
+//    dimensions makes the snap one host texel instead of a fractional phase that changes as the
+//    crop centre moves. At the game's 1024 map it is a no-op. Restored after the call.
+//
+// 2. Tight crop side + windowed hold (gfx/shadow_crop.h, Picture tab option "Consistent shadow
+//    detail", on by default): the game sizes the mode-2 square from mWorkspace.mDiameter, the 3D
+//    diagonal of the camera frustum slice. The light's projected 2D footprint is smaller; using it
+//    (with a 1.06 coverage margin for the mask's dither and normal offset) gives the middle cascade
+//    denser texels at no GPU cost. The side is held per ShadowContext on a 16-step ladder with a
+//    45-step window and 12-step shrink deadband, never below the frame's need, so camera rotation
+//    does not resize/re-rasterise the map every frame. The game's value is restored after the call
+//    for every other reader of the workspace (cull job included; it calls this hook too). When the
+//    option is off the game's own per-frame side is left untouched (origin snap still applies).
 extern "C" void __attribute__((weak)) f_027C8270_orig(Cpu*);  // weak: a gen translated without the hook links too
 namespace {
-constexpr uint32_t kShadowCtxDiameter = 0x10C;  // ShadowContext::mWorkspace.mDiameter (diagnostic only)
-constexpr uint32_t kShadowCtxCrop = 0x5A0;      // ShadowContext::mCropEnabled
+constexpr uint32_t kShadowCtxDiameter = 0x10C;    // ShadowContext::mWorkspace.mDiameter
+constexpr uint32_t kShadowCtxCrop = 0x5A0;        // ShadowContext::mCropEnabled
+constexpr uint32_t kShadowCtxMaxDepth = 0x130;   // ShadowContext::mMaximumDepth (log only)
+constexpr uint32_t kShadowCtxCorners = 0xAC;      // ShadowContext::mWorkspace.mCorners (8 x float3)
+constexpr uint32_t kShadowCtxTransform = 0x134;  // ShadowContext::mTransform (light 3x4 affine)
+constexpr uint32_t kShadowCtxProjection = 0x164; // ShadowContext::mProjection (4x4 with divide)
+constexpr float kShadowCropMargin = 1.06f;       // 3% a side for the mask's dither/normal offset
+std::mutex g_crop_lock;
+std::unordered_map<uint32_t, render::ShadowCropState> g_crop_state;  // ShadowContext -> held side
+
+float crop_tight_side(uint32_t ctx, float game) {
+    float corners[8][3] = {};
+    float transform[12] = {};
+    float projection[16] = {};
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 3; j++) corners[i][j] = (float)ldf32(ctx + kShadowCtxCorners + uint32_t(i * 12 + j * 4));
+    for (int i = 0; i < 12; i++) transform[i] = (float)ldf32(ctx + kShadowCtxTransform + uint32_t(i * 4));
+    for (int i = 0; i < 16; i++) projection[i] = (float)ldf32(ctx + kShadowCtxProjection + uint32_t(i * 4));
+    const float tight = render::shadow_crop_tight_side(corners, transform, projection, kShadowCropMargin);
+    return tight > 0.0f && std::isfinite(tight) && tight < game ? tight : game;
+}
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
     const uint32_t ctx = c->r[3], mode = c->r[5];
@@ -3560,12 +3590,33 @@ extern "C" void hook_027C8270(Cpu* c) {
         }
     }
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
+    float need = game, use = game, heldBefore = game;
+    bool changed = false, diameterSet = false;
+    if (std::isfinite(game) && game > 0.0f && render::shadow_uniform()) {
+        need = crop_tight_side(ctx, game);
+        if (!(need > 0.0f) || !std::isfinite(need)) need = game;
+        std::lock_guard<std::mutex> lock(g_crop_lock);
+        if (g_crop_state.size() > 16) g_crop_state.clear();
+        render::ShadowCropState& state = g_crop_state[ctx];
+        const float before = state.held;
+        use = render::shadow_crop_apply(state, need, interp::logic_steps());
+        heldBefore = before > 0.0f ? before : need;
+        changed = state.held != before;
+        if (!(use >= need) || !std::isfinite(use)) use = need;  // never below the slice's footprint
+        stf32(ctx + kShadowCtxDiameter, use);
+        diameterSet = true;
+    }
     f_027C8270_orig(c);
-    shadow_trace::note_projection(ctx, mode, game, game, game, false, true, (int32_t)dimW, (int32_t)dimH);
+    shadow_trace::note_projection(ctx, mode, game, need, use, false, true, (int32_t)dimW, (int32_t)dimH);
     if (dimFixed) {
         st32(dims, dimW);
         st32(dims + 4, dimH);
     }
+    if (diameterSet) stf32(ctx + kShadowCtxDiameter, game);  // every other reader gets the game's side
+    if (changed)
+        LOG("[shadow-crop] %08X crop side %.1f -> %.1f (game %.1f, tight %.1f, band far %.1f)", ctx,
+            double(heldBefore), double(use), double(game), double(need),
+            double((float)ldf32(ctx + kShadowCtxMaxDepth)));
 }
 
 // The near cascade's (cascade 0, mode 1) crop was held here for a while (its footprint turns with the camera,
@@ -3594,10 +3645,52 @@ extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
     if (f_027F1088_orig) f_027F1088_orig(c);
 }
 
+namespace {
+// Scale the middle cascade's normalized-depth polygon offset so its world-space caster bias
+// matches the near cascade's (gfx/shadow_bias.h). The context projections give:
+//   constant world reach  proportional to light-space depth span = 2 / |cp[10]|,
+//   slope world reach     proportional to projected texel size = 2 / sqrt(cp[0]*cp[5])
+// per cascade, since all cascades use the same map resolution. The near cascade (slice 0) is the
+// reference; slice 1 (middle) is scaled and slice 2/far stays the game's. Only the shadow-map draws
+// are affected (draw.cpp reads the thread-local scale while recording a shadow-target draw).
+void update_shadow_bias_scales(uint32_t layer) {
+    if (!render::shadow_uniform()) {
+        render::reset_shadow_bias_scales();
+        return;
+    }
+    render::set_shadow_bias_scale(1, 1.0f, 1.0f);
+    if (layer < 0x10000000u || layer >= 0x50000000u - 0x1BE4u) return;
+    const uint32_t surface = layer + 0x610;  // hdLayerShadow_c::mSurface
+    const uint32_t views = ld32(surface + 0x2C0);  // mpViews
+    const uint32_t capacity = ld32(surface + 0x2BC);
+    if (capacity < 2 || views < 0x10000000u || views >= 0x50000000u - 0x5B4u * 2) return;
+    struct Metric { float span = 0.0f, texel = 0.0f; bool ok = false; };
+    auto metric = [&](uint32_t index) {
+        const uint32_t ctx = views + index * 0x5B4u;
+        if (ctx < 0x10000000u || ctx >= 0x50000000u - 0x2ACu) return Metric{};
+        const float cp00 = (float)ldf32(ctx + 0x284 + 0 * 4);
+        const float cp11 = (float)ldf32(ctx + 0x284 + 5 * 4);
+        const float cp22 = (float)ldf32(ctx + 0x284 + 10 * 4);
+        const float as = std::fabs(cp00 * cp11), az = std::fabs(cp22);
+        if (!(as > 1e-18f) || !(az > 1e-12f) || !std::isfinite(as) || !std::isfinite(az)) return Metric{};
+        return Metric{1.0f / az, 1.0f / std::sqrt(as), true};
+    };
+    const Metric near = metric(0), middle = metric(1);
+    if (!near.ok || !middle.ok) return;
+    float units = near.span / middle.span;
+    float slope = near.texel / middle.texel;
+    if (!(units > 0.0f) || !(slope > 0.0f) || !std::isfinite(units) || !std::isfinite(slope)) return;
+    units = std::clamp(units, 0.02f, 4.0f);
+    slope = std::clamp(slope, 0.02f, 4.0f);
+    render::set_shadow_bias_scale(1, units, slope);
+}
+}  // namespace
+
 extern "C" void f_02736C10_orig(Cpu*);
 extern "C" void hook_02736C10(Cpu* c) {
     stabilize_far_cascades();
     const uint32_t layer = c->r[3];
+    update_shadow_bias_scales(layer);
     const uint32_t info = c->r[4];
     const uint32_t pass = (info >= 0x10000000 && info < 0x50000000 - 4) ? ld32(info) : ~0u;
     // A build/gen translated before this hook was listed has no 027C8270 original: the map texel snap

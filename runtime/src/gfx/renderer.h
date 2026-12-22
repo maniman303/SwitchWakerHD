@@ -203,6 +203,11 @@ void set_grass_distance(int distance);
 // cascade projection's texel grid.
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);
+// Consistent shadow detail (Picture tab option, on by default): tight held mode-2 crop and the
+// near/middle mask crossfade (gfx/shadow_crop.h, gfx/area_sample.h). Off is the game's hard
+// handoff with the live crop side. Any thread; shader variants are invalidated on change.
+bool shadow_uniform();
+void set_shadow_uniform(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();
