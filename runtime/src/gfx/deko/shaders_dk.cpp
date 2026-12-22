@@ -102,7 +102,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 25;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 26;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)

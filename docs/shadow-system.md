@@ -392,7 +392,7 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
   `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
   (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
-  25; bump it if the generated helper source changes.
+  26; bump it if the generated helper source changes.
 - **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
   around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
   projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
@@ -419,6 +419,12 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   cascades' `mCroppedProjection` (near slice 0 is the reference; far slice 2 stays the game's).
   Option off resets the scales to 1 (the game's normalized bias). This is gated by the same
   option as the tight crop and crossfade.
+- **Alternate-cascade range guard:** `wwhdShadowProject` returns raw `(u, v, z, w)`; before the
+  crossfade samples the alternate cascade it requires `w > 0`, UV inside `[0,1]` and raw z inside
+  `[0,1]`. Outside that range the alternate compare would hit the shadow-map border and return lit,
+  diluting a real shadow into a light line along the split (the slope/angle missing line); the
+  blend is multiplied by 0 there, keeping the primary cascade. Inside the range the crossfade still
+  blends normally. `kTransVersion` 26.
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
   1024, 2 calls rewritten, crossfade 10%, NNNN bytes`.

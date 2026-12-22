@@ -396,3 +396,23 @@ self-shadowing is suppressed while the fine near cascade resolves it.
   the console (startup/gameplay log clean, 0 failed shaders). Visual confirmation of the
   wall/bush self-shadow consistency is still a player check; if middle acne/peter-panning
   appears, calibrate the target ratio between near and middle rather than reverting the option.
+
+## 8. Follow-up: missing shadow line on slopes at the near/middle split (2026-12-23)
+
+**Symptom:** under certain camera angles, on slopes, a blurred line of missing shadow appeared
+along the near/middle split; moving the camera up/down made it disappear.
+
+**Cause:** in the crossfade band, the alternate cascade's receiver projection can fall outside that
+cascade's valid crop rectangle or light-space depth range (especially the tighter near rectangle
+for a middle-side pixel, or the middle slice's near plane for a near-side pixel). `wwhdShadowProject`
+previously clamped z, and the shadow sampler's border returns the lit compare result, so blending
+that out-of-range lit sample with a real dark shadow diluted the shadow into a light strip along
+the split. The shape/depth of that strip changes with light/camera angle, matching the
+angle-dependent line.
+
+**Fix:** `wwhdShadowProject` now returns raw `(u, v, z, w)`; the alternate lookup computes
+`wwhdAltIn = (w>0 && u,v,z all in [0,1]) ? 1 : 0`, clamps its sample coordinates for safe
+addressing, and multiplies the crossfade blend by `wwhdAltIn`. Out-of-range alternate projections
+keep the primary cascade instead of sampling border-lit; in-range cases still crossfade. The host
+mask test and NRO build pass; `kTransVersion` 26 forces fresh mask translation. Deployed to the
+console on 2026-12-23 (`[shadow-filter] ... crossfade 10%, 26725 bytes`, 0 failed shaders).

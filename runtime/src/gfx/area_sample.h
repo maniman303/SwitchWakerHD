@@ -942,18 +942,22 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         alt += "if (wwhdT > 0.0 && (wwhdLayer == 0 || wwhdLayer == 1) && "
                "((wwhdLayer == 0 && wwhdW > 0.0) || (wwhdLayer == 1 && wwhdW < 1.0))) {\n";
         alt += "    vec4 wwhdAlt = (wwhdLayer == 0) ? wwhdProj1 : wwhdProj0;\n";
-        alt += "    vec2 wwhdAltBase = wwhdAlt.xy;\n";
+        alt += "    float wwhdAltIn = (wwhdAlt.w > 0.0 && wwhdAlt.x >= 0.0 && wwhdAlt.x <= 1.0 &&\n";
+        alt += "                       wwhdAlt.y >= 0.0 && wwhdAlt.y <= 1.0 && wwhdAlt.z >= 0.0 && wwhdAlt.z <= 1.0) ? 1.0 : 0.0;\n";
+        alt += "    vec2 wwhdAltBase = clamp(wwhdAlt.xy, 0.0, 1.0);\n";
+        alt += "    float wwhdAltZ = clamp(wwhdAlt.z, 0.0, 1.0);\n";
         alt += "    vec2 wwhdAltDx = (wwhdLayer == 0) ? wwhdDx1 : wwhdDx0;\n";
         alt += "    vec2 wwhdAltDy = (wwhdLayer == 0) ? wwhdDy1 : wwhdDy0;\n";
         alt += "    float wwhdAltLayer = (wwhdLayer == 0) ? 1.0 : 0.0;\n";
         alt += "    vec2 wwhdOff1 = wwhd_q1.xy - wwhdBase;\n";
         alt += "    vec2 wwhdOff2 = wwhd_q2.xy - wwhdBase;\n";
-        alt += "    vec4 wwhdAltQ1 = vec4(wwhdAltBase + wwhdOff1, wwhdAltLayer, wwhdAlt.z);\n";
-        alt += "    vec4 wwhdAltQ2 = vec4(wwhdAltBase + wwhdOff2, wwhdAltLayer, wwhdAlt.z);\n";
+        alt += "    vec4 wwhdAltQ1 = vec4(wwhdAltBase + wwhdOff1, wwhdAltLayer, wwhdAltZ);\n";
+        alt += "    vec4 wwhdAltQ2 = vec4(wwhdAltBase + wwhdOff2, wwhdAltLayer, wwhdAltZ);\n";
         alt += "    float wwhdAltS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ1, wwhdAltDx, wwhdAltDy);\n";
         alt += "    float wwhdAltS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ2, wwhdAltDx, wwhdAltDy);\n";
         alt += "    float wwhdAltMix = 0.8 * wwhdAltS1 + 0.2 * wwhdAltS2;\n";
         alt += "    float wwhdBlend = (wwhdLayer == 0) ? wwhdW : (1.0 - wwhdW);\n";
+        alt += "    wwhdBlend *= wwhdAltIn;  // the alternate map is invalid outside its crop/depth range: keep the primary\n";
         alt += "    wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);\n";
         alt += "}\n";
         alt += "R3i.x = floatBitsToInt(wwhdMix);\n";
@@ -973,7 +977,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    vec4 m3 = vec4(intBitsToFloat(r3.x), intBitsToFloat(r3.y), intBitsToFloat(r3.z), intBitsToFloat(r3.w));\n"
         "    float x = dot(p, m0), y = dot(p, m1), z = dot(p, m2), w = dot(p, m3);\n"
         "    float inv = 1.0 / w;\n"
-        "    return vec4(x * inv, y * inv, clamp(z * inv, 0.0, 1.0), 0.0);\n"
+        "    return vec4(x * inv, y * inv, z * inv, w);\n"
         "}\n";
     if (crossfade) {
         n += std::snprintf(body + n, sizeof body - size_t(n), "%s", projectHelper);
