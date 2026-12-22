@@ -77,8 +77,10 @@ removes the near pass and covers the near and middle lengths with one world pass
 `switchShadowDistance` out of the comparison's settings.ini, or use `raw shadowdistance default` in a toggle;
 the perf recorder logs it as part of the boot conditions.
 
-Picture tab > Shadow filtering adds compares to the sun shadow mask (4, 9, 16, 25 or 36 a pixel instead of
-the game's 2). It is **off by default**, so a fresh settings.ini needs nothing; if the card has
+Picture tab > Shadow filtering makes the sun shadow mask integrate the pixel's footprint with overlapping
+compares (8/12/16/20/24 taps along the major axis, 2/2/2/3/3 rows whenever the minor footprint exceeds
+2 texels, strength 1.00/1.25/1.50/1.75/2.00x; a 2-texel-or-smaller footprint stays at the game's single
+compare). It is **off by default**, so a fresh settings.ini needs nothing; if the card has
 `switchShadowFiltering` set, leave it out of the comparison (or `raw shadowfilter 0`).
 
 ## Rules for agents

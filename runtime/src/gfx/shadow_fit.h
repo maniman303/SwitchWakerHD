@@ -61,7 +61,13 @@ inline int shadow_fit_from_name(const char* value) {
 
 struct ShadowFitParams {
     float stepsPerOctave = 16.0f;  // the ladder: 16 steps a doubling, at most +4.4 % each
-    float shrinkSteps = 2.0f;      // shrink only once the peak's ladder is this many steps below the held side
+    // Shrink only once the peak's ladder is this many steps below the held side. 12 steps = the held side is
+    // more than ~41 % above the peak (factor 2^(-12/16) = 0.59). The tight footprint is the slice's extent on
+    // the light's two axes; as the camera turns around the sun that extent varies by up to ~sqrt(2) (29 % down,
+    // e.g. Continuous+ log: need 10265..7804 at a constant 4395 band). A 2-step (8 %) deadband resized the map
+    // back and forth every time the camera turned (61 [shadow-fit] lines in one session); 12 keeps it held
+    // through a turn and still returns to a coarser density after a real layout/band drop (docs/shadow-middle-pass-plan.md section 8.5a).
+    float shrinkSteps = 12.0f;
     uint64_t windowSteps = 45;     // the peak's window, in 30 Hz logic steps (1.5 s); 0 = the instantaneous value
 };
 

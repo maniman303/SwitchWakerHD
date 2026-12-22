@@ -17,8 +17,9 @@ part: cascade 0's projection is provably static while walking, while cascades 1/
 frame. A **split hold** (a normal stage's layout pinned to 30 / 1000 / 3425 / 14000) was tried and is
 **removed**: it stopped the resizing but spread the fixed map over a larger slice than the game's own
 camera-following layout, and on the console the shadows got visibly worse with it. What fixes the boil is
-the mask's filtered lookup, the Picture tab's **Shadow filtering** setting (0 off, the default; 1-5 a
-4-to-12-texel box, higher = smoother and slower), see section 7 / `shadow-sampling-breakdown.md` 5 B0. The
+the mask's filtered lookup, the Picture tab's **Shadow filtering** setting (0 off, the default; 1-5 the
+footprint-aware anisotropic filter's taps 8/12/16/20/24 with strength 1.00/1.25/1.50/1.75/2.00; implemented
+2026-12-22, see `docs/shadow-sampling-breakdown.md` 5 B0 and section 8). The
 findings, everything tried and the remaining possibilities are in
 [docs/shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 

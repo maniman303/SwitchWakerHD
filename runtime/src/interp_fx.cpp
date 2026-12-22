@@ -53,6 +53,7 @@
 #include "mods/mods.h"
 #include "runtime.h"
 #include "frame_profile.h"
+#include "shadow_trace.h"
 #ifdef WWHD_DECOMP_FAST
 #include "cheapib/cheapib_s2.h"  // (stage 2: material animations noted on the logic pass)
 #endif
@@ -3543,6 +3544,15 @@ bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 // but 0, which is the setting's default): with the game's own lookup the game's own crop stays, so a fresh
 // install's picture is exactly the game's. Off resets the state, so switching the filtering back on starts
 // from the frame's own side.
+//
+// The same call's mode-2 crop origin is snapped by geometry::quantizeDown (027C81E8) to `dimensions->mWidth /
+// 2` steps in clip space. The game passes its 1024-texel resolution, while the deko renderer draws the map at
+// render::shadow_map_pixels() (Shadow maps 0.5x/1x/2x times the Shadow details factor: 512 at Fast, 3584 at
+// Continuous, 4608 at Continuous+, etc.). When the ratio is not an integer the snap is a fractional host texel
+// (half a texel at 0.5x or 3.5x), so the map's world texel grid changes phase every time the crop centre moves
+// across a step: the walking-speed waves of docs/shadow-middle-pass-plan.md section 8). The call gets the actual map
+// width/height instead, so the snap is one host texel; at the game's 1024 map the substitution is a no-op
+// (dims == 1024 == shadow_map_pixels()), so a fresh install is untouched. Restored after the call.
 extern "C" void __attribute__((weak)) f_027C8270_orig(Cpu*);  // weak: a gen translated without the hook links too
 namespace {
 constexpr uint32_t kShadowCtxDiameter = 0x10C;     // ShadowContext::mWorkspace.mDiameter
@@ -3577,10 +3587,42 @@ float tight_side(uint32_t ctx, float game) {
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
     const uint32_t ctx = c->r[3], mode = c->r[5];
+    const uint32_t dims = c->r[6];  // ProjectionDimensions_l* (collectProjectedBounds' stack copy)
+    uint32_t dimW = 0, dimH = 0;
+    if (dims >= 0x10000000 && dims < 0x50000000 - 8) {
+        dimW = ld32(dims);
+        dimH = ld32(dims + 4);
+    }
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
+        if (f_027C8270_orig && ctx >= 0x10000000 && ctx < 0x50000000)
+            shadow_trace::note_projection(ctx, mode, 0.0f, 0.0f, 0.0f, false, false, (int32_t)dimW, (int32_t)dimH);
         return;
     }
+    // The mode-2 origin's quantizeDown subdivisions are the dimensions this call receives (the guest's 1024),
+    // not the port's actual scaled shadow map: give it the actual host size so the snap is a whole host texel
+    // in every Shadow maps / Shadow details layout (docs/shadow-middle-pass-plan.md section 8). At the game's own
+    // 1024 map this is a no-op, so the default picture is unchanged; it is a map-scale correctness fix, not
+    // a look option, so it does not depend on Shadow filtering.
+    const int mapPixels = render::shadow_map_pixels();
+    bool dimFixed = false;
+    if (mapPixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
+        if (dimW > 0 && dimH > 0 && dimW <= 0x10000 && dimH <= 0x10000 &&
+            (dimW != uint32_t(mapPixels) || dimH != uint32_t(mapPixels))) {
+            static std::atomic<int> logged{-1};
+            if (logged.exchange(mapPixels) != mapPixels)
+                LOG("[shadow-fit] map quantize %u x %u -> %d px (host shadow map texel grid)", dimW, dimH, mapPixels);
+            st32(dims, uint32_t(mapPixels));
+            st32(dims + 4, uint32_t(mapPixels));
+            dimFixed = true;
+        }
+    }
+    auto restoreDim = [&] {
+        if (dimFixed) {
+            st32(dims, dimW);
+            st32(dims + 4, dimH);
+        }
+    };
     // The effective mode: the merged cascade (cascade 1) of Continuous and Continuous+ is the slice's
     // footprint, unconditionally (the player chose one of them; this is the crop that spends the maps
     // on the slice, not on the far-plane square). The actor cascade and the other distances keep the
@@ -3605,8 +3647,10 @@ extern "C" void hook_027C8270(Cpu* c) {
         use = render::shadow_fit_apply(state, need, interp::logic_steps(), fit);
         changed = state.held != before;
     }
-    if (fit == render::kShadowFitOff) {  // the game's own crop: nothing written, the state reset above
+    if (fit == render::kShadowFitOff) {  // the game's own crop side: only the actual map texel step above
         f_027C8270_orig(c);
+        shadow_trace::note_projection(ctx, mode, game, need, need, low_middle, true, (int32_t)dimW, (int32_t)dimH);
+        restoreDim();
         return;
     }
     if (!(use >= need) || !std::isfinite(use)) use = need;  // never below what the slice needs
@@ -3620,6 +3664,8 @@ extern "C" void hook_027C8270(Cpu* c) {
     stf32(ctx + kShadowCtxDiameter, use);
     f_027C8270_orig(c);
     stf32(ctx + kShadowCtxDiameter, game);
+    shadow_trace::note_projection(ctx, mode, game, need, use, low_middle, true, (int32_t)dimW, (int32_t)dimH);
+    restoreDim();
     if (changed)
         LOG("[shadow-fit] %08X crop side %.1f -> %.1f (game %.1f, band far %.1f, %+.1f%%)", ctx, double(need),
             double(use), double(game), double((float)ldf32(ctx + kShadowCtxMaxDepth)),
@@ -3661,6 +3707,9 @@ extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
 extern "C" void f_02736C10_orig(Cpu*);
 extern "C" void hook_02736C10(Cpu* c) {
     stabilize_far_cascades();
+    const uint32_t layer = c->r[3];
+    const uint32_t info = c->r[4];
+    const uint32_t pass = (info >= 0x10000000 && info < 0x50000000 - 4) ? ld32(info) : ~0u;
     // A build/gen translated before this hook was listed has no 027C8270 original: the fit hold cannot run.
     // Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt; make_sd.py
     // translates with it).
@@ -3685,6 +3734,7 @@ extern "C" void hook_02736C10(Cpu* c) {
     g_shadow_split_valid = false;
     for (const auto& [a, v] : g_split_put_back) st32(a, v);
     g_split_put_back.clear();
+    if (pass == 0) shadow_trace::note_pass(layer);
 }
 extern "C" void f_027987BC_orig(Cpu*);
 extern "C" void hook_027987BC(Cpu* c) {

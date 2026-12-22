@@ -225,19 +225,22 @@ bool shadow_fit_active();
 // cascade projection's texel grid, and what Shadow filtering turns into a texel step (gfx/area_sample.h).
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);
-// Shadow filtering (the Picture tab; docs/shadow-sampling-breakdown.md, 5 B0): how wide a box the sun
-// shadow mask reads at each pixel, so a thin caster (a leaf, a blade of grass) fades over several texels
-// instead of flipping on and off - the boil on thin shadows. The value is the number of compares per axis,
-// two texels apart; with the map's 2x2 hardware compare the box they cover is 2 x taps texels wide, and
-// every level is one tap wider than the one below:
+// Shadow filtering (the Picture tab; docs/shadow-sampling-breakdown.md 5 B0 / 8): a footprint-aware lookup
+// around each sun-shadow receiver sample. Close/magnified pixels (footprint <= 2 host texels) use the
+// game's single 2x2 compare; grazing/edge-on pixels overlap PCF taps spaced at most 1 host texel along the
+// footprint's major axis. Support width W = 2 + strength*(footprint - 2) texels (continuous at 2), with a
+// fixed tap count per level; when the minor footprint exceeds 2 texels, fixed rows along the perpendicular
+// eigenvector repeat the line. Per level (taps along major, rows along minor, footprint strength, max
+// support):
 //   0  off      the game's own two point compares (fastest; the default)
-//   1  2 taps   a  4-texel box,   4 compares a pixel (Low)
-//   2  3 taps   a  6-texel box,   9 compares a pixel (Medium)
-//   3  4 taps   an 8-texel box,  16 compares a pixel (High)
-//   4  5 taps   a 10-texel box,  25 compares a pixel (Very high)
-//   5  6 taps   a 12-texel box,  36 compares a pixel (Extreme, the softest and the most GPU time)
-// The mask is a shader variant per value, so a change re-translates it once; one other variant stays
-// cached, so flipping back is instant. Saved as switchShadowFiltering.
+//   1   8 taps, 2 rows, 1.00x  max 9 texels  (Low)
+//   2  12 taps, 2 rows, 1.25x  max 13 texels (Medium)
+//   3  16 taps, 2 rows, 1.50x  max 17 texels (High)
+//   4  20 taps, 3 rows, 1.75x  max 21 texels (Very high)
+//   5  24 taps, 3 rows, 2.00x  max 25 texels (Extreme, the softest and the most GPU time)
+// The spacing caps at 1 texel and the support at (taps + 1) texels; larger footprints are the documented
+// residual for a LOD/prefilter fallback. The mask is a shader variant per level, so a change re-translates
+// it once; one other variant stays cached, so flipping back is instant. Saved as switchShadowFiltering.
 constexpr int kShadowFilteringMax = 5;
 int shadow_filtering();
 void set_shadow_filtering(int level);

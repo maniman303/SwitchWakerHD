@@ -328,8 +328,9 @@ void tab_picture() {
         }
     }
     {
-        // shadow filtering: how many compares the sun shadow mask makes per pixel, two texels apart on each
-        // axis, one tap wider per level (0 = the game's own lookup); saved as switchShadowFiltering
+        // shadow filtering: footprint-aware overlapping taps along the major axis (<= 1 texel spacing, width
+        // scales with footprint and level strength), with minor-axis rows when that axis exceeds 2 texels
+        // (0 = the game's own lookup); saved as switchShadowFiltering
         const int cur = gfxsw::shadow_filtering();
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tx.shadowFilteringLabel);

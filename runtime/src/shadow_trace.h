@@ -1,0 +1,22 @@
+// Diagnostic trace for the sun-shadow investigation (docs/shadow-far-edge-waves.md).
+// Off by default. `raw shadowtrace on|off|mark TEXT` writes rows to the log:
+//   S  once per shadow pass: layer/cascade bands, fade ranges and the shadow light/sun vectors
+//   V  the same pass: Link's position/motion/angles, both camera views and the shadow-camera height fields
+//   B  once per configureProjection call: game/need/used crop side, crop origin/span, depths, host map
+//      width and the cropped projection matrix
+//   M  once per shadow pass: each cascade's view mode and the uploaded 4x4 shadow matrix
+// Nothing changes the picture; when off this is one atomic load per hooked call.
+#pragma once
+#include <cstdint>
+
+namespace shadow_trace {
+bool active();
+void start();
+void stop();
+void mark(const char* text);
+// hook_027C8270 after configureProjection returns: the context has the written projection/crop fields.
+void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam, float usedDiam, bool lowMiddle,
+                     bool cropEnabled, int32_t width, int32_t height);
+// hook_02736C10 (drawShadowPass) returned for `layer`
+void note_pass(uint32_t layer);
+}  // namespace shadow_trace

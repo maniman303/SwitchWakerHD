@@ -1,5 +1,13 @@
 # Stabilising the middle-pass sun shadows (research)
 
+> Follow-up 2026-12-22: the residual walking-speed waves were the mode-2 crop origin's quantizeDown
+> lattice mismatching the port's host shadow-map scale; root cause, fixes (host-texel origin snap and the
+> 12-step crop-side deadband) and verification are in section 8 below. The far-edge trace in
+> [shadow-far-edge-waves.md](shadow-far-edge-waves.md) measured lower receivers at grazing angles need
+> 4.21 host texels/px vs a 2.19 good-angle footprint. The first footprint filter was replaced by the v2
+> overlapping-tap filter in [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) 5 B0 (and the
+> original-code review there in section 8).
+
 Status: **4 A and B implemented** (2026-12-03); the crop side's Dev row is **Off / Quantize / Tight** (the
 `hold` diagnostic was removed with the other test levers, 2026-12-03) and the startup value is
 **`quantize`** (`g_shadowFit` in `renderer.cpp`; `tight`, the slice's footprint held, is the denser
@@ -233,8 +241,10 @@ Implementation (**in the tree**, 2026-12-03):
   `shadow_fit_apply(state, need, logicStep, mode, params)`, `shadow_fit_ladder` and
   `shadow_fit_tight_side(corners, transform, projection, margin)`, the three values
   (`off` / `quantize` / `tight`) and their names. The shipped parameters: **45 logic steps** (1.5 s)
-  window, **16 steps a doubling** (at most +4.4 %), shrink only once the peak's ladder is **2 steps**
-  (8.3 %) below the held side. Tests in `runtime/tools/shadow_fit_test.cpp` + CMakeLists
+  window, **16 steps a doubling** (at most +4.4 %), shrink only once the peak's ladder is **12 steps**
+  (41 %) below the held side (originally 2 steps / 8.3 %, raised 2026-12-21: the tight footprint varies
+  ~25-30 % as the camera turns around the sun, so 2 steps churned the map every walk; see
+  [section 8](#8-follow-up-2026-12-22-host-texel-origin-lattice-and-crop-side-deadband)). Tests in `runtime/tools/shadow_fit_test.cpp` + CMakeLists
   (`ctest -R shadow_fit`): never below the need (over a random walk of the band), ladder membership and
   monotonicity, the wobble inside a step, growth past the held side at once, the shrink only past the
   deadband, a big jump, a step going backwards, `windowSteps 0`, the tight side's geometry (a frustum slab,
@@ -448,3 +458,258 @@ pay its draw cost for the coarsest map. That is the fallback if A+B do not get t
 | `mMatrixMode` value / `mCropEnabled` | `ctx+0x7C` / `ctx+0x5A0` |
 | `mMinimumDepth` / `mMaximumDepth` (the band the workspace was filled for) | `ctx+0x120` / `ctx+0x130` |
 | `hdShadowCamera_l::mHeight` / `mHeightOffset` | `+0x280` / `+0x7CC` |
+
+## 8. Follow-up 2026-12-22: host-texel origin lattice and crop-side deadband
+
+The two fixes between the 2026-12-03 hold and the 2026-12-22 far-edge trace are recorded here (merged
+from the former standalone quantization-lattice page).
+
+### 8.1 The new observation and what it points at
+
+The earlier work measured two things on the middle/actor cascades (cascades 1/2, mode-2 cropped projection):
+
+- their square crop side `mWorkspace.mDiameter` changes every frame with the camera's boom/height (`scale`
+  drift of up to ~1.9x a second while walking), while the near cascade's mode-1 projection is static;
+- the port's fix holds the crop side (`gfx/shadow_fit.h`, hook `027C8270`) and widens the mask lookup
+  (**Shadow filtering**); both are active only while Shadow filtering is on.
+
+The new observation is that the residual "boiling" on the middle shadows is **as fast as Link's walk/run speed**:
+walk very slowly and the waves move slowly; run and they speed up. It looks as if the player's position is a
+seed for the shadow shape.
+
+That is the signature of a **texel-grid phase** that changes as the camera moves through the world, not of a
+moving caster or of the mask's per-pixel dither:
+
+- the crop projection maps a square of side `width` onto the map's `N` texels;
+- mode 2 snaps the crop origin with `geometry::quantizeDown` (`0x027C81E8`), whose step is
+  `2 / dimensions->mWidth` in clip units (it receives `dimensions->mWidth / 2` as `subdivisions`);
+- in the game's own world the map is 1024 texels and `dimensions->mWidth == 1024`, so the snap is one texel;
+- the **port renders the map at a different host size** (Shadow maps 0.5x/1x/2x times the Shadow details factor),
+  while **the guest's `dimensions->mWidth` stays 1024**. The snap is therefore still 1/1024 of the crop, which is
+  `N_host / 1024` host texels.
+
+If `N_host / 1024` is an integer, stepping the snapped translation moves the map window by a whole number of
+host texels and the world-anchored grid keeps its phase. If it is **fractional** — the default Fast map
+(`N_host = 512`, ratio 0.5), Continuous (`3584`, ratio 3.5), Continuous+ (`4608`, ratio 4.5), or any other
+non-integer product — each step of the crop centre shifts the map's world grid by a fraction of a host texel
+(0.5 texel for 0.5x, 3.5x and 4.5x; 0.75 for 1.75x; etc.).
+
+The crop centre comes from the camera frustum slice's projected bounds (`ShadowBoundsCollection.cpp`,
+`collectProjectedBounds` -> `configureProjection`). The camera follows Link, so its light-space centre moves
+across the world at Link's speed. Every time it crosses one `width / 1024` step, the shadow map is rasterised
+and sampled on a grid whose phase has shifted by that fraction of a texel. The shadow edge is re-quantised on
+the new grid; the visible ripple therefore travels/scales with Link's movement, and standing still or turning
+in place through a rigid frustum slice does not move the centre the same way (the old scale-only symptom was
+also invariant under rotation: the diameter of a rigid frustum slice does not change while turning).
+
+Independent corroboration already in the notes: [perf-test.md](perf-test.md) describes the player's **Shadow maps
+> Fast** (`0.5x`) as `+5-7% fps ... wavier shadow edges`, and the player's demanding-scene settings in
+[30fps-demanding-scene.md](30fps-demanding-scene.md) are "shadow fast on, filtering 1". At 0.5x the mismatch is
+at its worst: the game snaps in **half-texel** increments. The Shadow filtering filter (`gfx/area_sample.h`,
+footprint-aware since 2026-12-22) softens the binary flips but cannot keep the map's grid from moving; the crop-side hold (`shadow_fit.h`) keeps the
+*size* still but does not touch the snap lattice. That is why the earlier fix "doesn't really work" in that
+layout in particular.
+
+### 8.2 The exact code chain
+
+| Step | Where | What it does |
+|---|---|---|
+| guest shadow resolution | `decomp/wwhd_src/hd/hd_layer_shadow.cpp:200-202` | `layer->mResolution = 1024 x 1024` (constant; the port never changes guest memory) |
+| port shadow map scale | `runtime/src/gfx/deko/surfaces.cpp` `wanted_scale` / `is_shadow_map` | allocates/renders the shadow map at `1024 * want` host pixels (512 Fast, 1024 Default, 3584 Continuous, 4096 Detailed, 4608 Continuous+, times the player scale); calls `render::set_shadow_map_pixels(pixels)` |
+| viewport scaling | `runtime/src/gfx/deko/draw.cpp` target scaling | scales the guest viewport/scissor so the guest's 1024 clip space covers the `N_host` image |
+| dimensions passed to crop setup | `decomp/wwhd_src/agl/ShadowBoundsCollection.cpp:24-88` (`collectProjectedBounds`) | passes `width,height` from the guest resolution (1024) into `configureProjection` as `ProjectionDimensions_l` (stack local) |
+| mode-2 crop | `decomp/wwhd_src/agl/ShadowProjection.cpp:50-78, 107-109` | `radius = mDiameter/2`, `width = height = mDiameter`, `halfWidth = dimensions->mWidth * 0.5`; `translateX/Y` snapped by `geometry::quantizeDown(translate, halfWidth)` |
+| snap lattice | `decomp/wwhd_src/agl/GeometryMath.cpp:16-24` (`027C81E8`) | `quantizeDown(value, subdiv)` returns `floor(value * subdiv) / subdiv` in f32; with `subdiv = halfWidth = 1024/2 = 512`, one step is `2/1024` clip = `N_host / 1024` host texels |
+| port hold | `runtime/src/interp_fx.cpp` `hook_027C8270` + `gfx/shadow_fit.h` | holds `mDiameter` (crop side), changing x/y scale only; **does not change `dimensions`** |
+| mask lookup | `runtime/src/gfx/deko/shaders_dk.cpp:1460-1461`, `gfx/area_sample.h` | bakes the **host** texel `1/render::shadow_map_pixels()` into the wider compare box; uses the game's `mSecondProjection` |
+
+#### 8.2.1 Lattice table (`Shadow details` x player `Shadow maps`)
+
+`N_host = 1024 * modeFactor * playerScale` (capped 4x, or 4.5x for Continuous+); the game's snap step is
+`N_host / 1024` host texels:
+
+| Shadow details | factor | maps 0.5x | maps 1x | maps 2x |
+|---|---:|---:|---:|---:|
+| Default | 1.0 | 512 (**0.5**, bad) | 1024 (1, ok) | 2048 (2, ok) |
+| Continuous | 3.5 | 1792 (**1.75**, bad) | 3584 (**3.5**, bad) | 4096 (4, ok) |
+| Continuous+ | 4.5 | 2304 (**2.25**, bad) | 4608 (**4.5**, bad) | 4608 (4.5, bad - cap) |
+| Detailed | 4.0 | 2048 (2, ok) | 4096 (4, ok) | 4096 (4, ok) |
+
+(Bold ratios are fractional; every fractional ratio re-phases the map grid whenever the crop centre moves.
+0.5x Default is the player's "Fast" case noted as "wavier shadow edges" in `perf-test.md`; Continuous and
+Continuous+ at 1x are the other large cases.)
+
+### 8.3 Why the previous fix's other parts still make sense
+
+- Holding `mDiameter` removes the per-frame **scale** change (the breakdown's measured drift); keep it.
+- The widened lookup (`Shadow filtering`) removes the binary 2x2 PCF flip on a stable grid; keep it.
+- What was missing is the **origin snap is only a whole *host* texel when the guest dimensions equal the host
+  map width**. With a guest 1024 map drawn into 512/3584/4608 host pixels, the game's origin snap is a
+  half/three-and-a-half/four-and-a-half host texel step. On the original console `N_host == 1024`, so the
+  game's own snap was exact; the port's shadow-map scaling introduced the mismatch.
+
+### 8.4 Other candidates checked (and why they are secondary)
+
+These are real effects at large coordinates and remain worth a check if any residual ripple survives the fix,
+but their magnitudes do not explain the waves:
+
+1. **Sun direction recomputed from camera-relative sun positions** (`d_kankyo_3.cpp` `setLightPosHD` /
+   `setSunPos`; `hd_layer_shadow.cpp` `getShadowDirection`). World coordinates reach about -180000/-200000
+   (sea center values in `d_camera_bg.cpp`, island coordinates in `docs/world-objects.md`), so
+   `fl(camEye + sunOffset) - camEye` loses up to one `f32` ULP of the camera coordinate. With a sun offset of
+   ~80000 units, that is at most ~2e-7 rad, far below a texel on casters hundreds of units tall. It is a
+   constant tiny bias, not a walking-speed re-grid.
+2. **Crop depth range and normalized caster polygon offset** (`ShadowProjection.cpp` correction z row; caster
+   offset `layer->mFadeDistance/mDistance` 3/80 in `hd_layer_shadow.cpp:719-722`). The crop's light-space z
+   bounds follow the cascade band, which still changes with the camera's boom/height while walking; the
+   normalized depth bias's world reach and D16 depth quantisation follow that depth range. This can leave a
+   slower band-driven drift in shadow length/self-shadowing after the grid is stable, but it is not tied to the
+   map's x/y lattice phase and does not produce the player-speed waves described above. It is the next thing to
+   measure with the depth row and bias in the log if needed.
+3. **Mask combined matrix / receiver world position cancellation** (`ShadowUniformUpdate.cpp`
+   `mCombined = shadowMatrix * inverseView` in f32, `area_sample.h` receiver reconstruction). The cancelling
+   products are on the order of tens, giving ~1e-6 UV (~0.01 texel at 4096) — not enough for a visible boil;
+   BlueWake's finite-far-plane issue would be a broad mid-distance bias, not a moving ripple.
+4. **Caster animation / wind sway / dither**: already ruled out by the earlier tests (freezing sway changed
+   nothing; the mask dither is screen-fixed).
+5. **Crop origin quantization in the *map window* only** (whole texels at 1x): at an integer host/guest ratio the
+   window steps by whole host texels, so a static caster's rasterisation stays world-anchored; that is why the
+   earlier grid measurement at 1x reported whole-texel steps and why the 1x fix looked plausible.
+
+### 8.5 Fix (implemented)
+
+`runtime/src/interp_fx.cpp` `hook_027C8270`:
+
+- reads `ProjectionDimensions_l* dimensions = c->r[6]` (the stack copy `collectProjectedBounds` passes);
+- whenever the pointer/dimensions are sane and the host map width differs from the guest dimensions (i.e. at any
+  non-1x host shadow-map scale), temporarily writes `render::shadow_map_pixels()` into `dimensions->mWidth` and
+  `mHeight` for the call and restores the guest values immediately after;
+- `configureProjection` uses those dimensions only for `halfWidth/halfHeight` in the mode-2 `quantizeDown`
+  calls (verified in `ShadowProjection.cpp` lines 41-43 and 107-109), so this changes only the snap step:
+  `N_host` subdivisions of the map instead of the guest's 1024 -> **one host texel** in every mode;
+- logs once per host map size when the substitution changes the dimensions:
+  `[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)`;
+- the crop-side hold (`mDiameter` windowed peak/ladder) and the mask lookup box are unchanged.
+
+Gate: this grid fix is **unconditional for scaled maps** (not gated on Shadow filtering), because it corrects a
+map-resolution mismatch rather than changing the look. At the game's own 1024 map (`shadow_map_pixels() == 1024`)
+it is a no-op (dimensions equal, no stores, no log), so a fresh install's picture is byte-for-byte unchanged.
+With filtering off at a scaled map it fixes this contribution while the old width-drift boil from the unheld
+crop side remains until filtering is turned on (the hold is still gated as before).
+
+Properties:
+
+- Fixes the fractional host ratios (0.5x Fast, 1.75x, 2.25x, 3.5x Continuous, 4.5x Continuous+) by making the
+  grid world-fixed again.
+- At integer ratios (Default 1x/2x, Detailed 0.5x/1x/2x) the snap becomes one host texel instead of 2/4 texels
+  (finer centring; still world-fixed, max edge shift <=1 texel). The held side and mask projection still match.
+- With Shadow filtering off at Default 1x the hook calls the original untouched (no `[shadow-fit]` line),
+  preserving the fresh-install game picture and the A/B. At a scaled map the one `map quantize` line records the
+  correction.
+- `shadow_fit` Dev row `Off` with filtering on still gets the correct map-texel snap (the row controls the
+  crop-side hold, not the map resolution), so the row's "game's own per-frame side" means the game's own size
+  evolution on the actual map texel grid.
+
+Limits / not done here:
+
+- The Vulkan/Metal/GL renderers have their own shadow-map scale path (`WWHD_SHADOW_SCALE`, internal resolution);
+  `render::shadow_map_pixels()` is set by the deko backend only. On those renderers this hook is a no-op until
+  they also expose their actual shadow map width (fractional scales there can have the same bug, e.g. 0.5x or
+  dynamic resolution).
+- First console result (2026-12-21, EU, Continuous+, maps 1x, filtering 1): line
+  `[shadow-fit] map quantize 1024 x 1024 -> 4608 px (host shadow map texel grid)` at line 299 of the session log;
+  near shadows improved a lot, far shadows in the same pass improved only a little (section 8.5a).
+
+### 8.5a The second console finding: the tight crop side was still being resized during play
+
+The session log (`build/console-session.log`, copied with `wwhd_debug.py lastlog`) had **61**
+`[shadow-fit] ... crop side A -> B` lines. In the Continuous+ merged cascade (`3B5A71CC`) the `game` diagonal was
+constant at **10351.7** with `band far 4395.0`, yet the held side kept changing: e.g.
+`10237.6 -> 10623.7`, then `9805.9 -> 10173.3` and down/up through `8933 -> 9329 -> 9742 -> 10173 -> 10623`
+repeatedly (lines 480-1122). Why:
+
+- Continuous and Continuous+ force the **tight** footprint side (`low_middle` -> `kShadowFitTight`), not the
+  game's diagonal. The tight side is `max(extentX, extentY)` of the frustum slice in the light's two axes.
+  Turning the camera around the sun rotates the slice in light space, so the footprint extent changes with camera
+  yaw/pitch while `mDiameter` (a rigid diagonal) stays 10351.7. The log's `need` values span ~7804..10265
+  (**±~30 %**) in one scene.
+- `ShadowFitParams` had `shrinkSteps = 2` (8.3 % deadband) and a 1.5 s peak window. After the camera turned to a
+  smaller footprint for ~1.5 s the held side shrank one ladder step; turning back grew it at once. Each change
+  re-rasterises the **whole** 4608 map at a new world texel size: a 4 % side change moves texel centres by up to
+  ~90 texels at the crop edge, which re-quantises every shadow edge. The crop centre follows the slice centre
+  near the view/player, so the scale change is smallest near the player and largest at the map's edges / far
+  shadows -- matching "near is MUCH better, far shadows in the same pass still wave".
+
+Fix (in the tree, 2026-12-21, `runtime/src/gfx/shadow_fit.h`):
+
+- `ShadowFitParams::shrinkSteps` **2 -> 12** (deadband factor `2^(-12/16) = 0.594`, i.e. the held side must be
+  >~41 % above the peak ladder for 1.5 s before shrinking). Camera-yaw footprint variation is bounded by the
+  slice's own shape: for a square-sided footprint the max bounding extent can only vary by up to sqrt(2) (29 %
+  down; observed ~25 % in the log), so it never triggers the 12-step deadband. A real layout/band change still
+  drops the peak below 59 % of the held side and shrinks after the window.
+- `windowSteps` stays 45 (1.5 s); growth is still immediate when `need > held`, and a real band increase still
+  grows at once (never below the slice's need).
+- New test in `runtime/tools/shadow_fit_test.cpp` (the observed Continuous+ `7804..10265` yaw oscillation over
+  5 cycles causes **0 resizes** after settling; a drop to 4000 still shrinks after the window).
+- No new log line; `[shadow-fit]` crop-side lines should become rare (only initial growth or a >41 % layout
+  drop), and the map should stop re-rasterising while turning/walking within a stage.
+- Log evidence to compare on the next console check: 61 crop-side lines in the Continuous+ session -> only a
+  handful on entering a stage (initial growth per size), none during a straight walk/turn within the stage.
+  If the far-edge waves persist with **zero** crop-side lines during the walk, the remaining cause is
+  receiver/sampling rather than the map grid: next check section 4's depth-row/bias and the mask lookup /
+  footprint minification (section 4 items), not more hold changes.
+
+### 8.6 Verification plan
+
+1. **Console/Eden, player's Fast layout**: Shadow maps **Fast (0.5x)**, Shadow filtering **on** (start with Low
+   or Medium), Shadow details **Default**. Walk slowly, then run, past the same trees/grass at middle distance:
+   the waves should no longer speed up with Link; the `[shadow-fit] map quantize 1024 x 1024 -> 512 px` line
+   must appear once at startup/after a map-size change.
+2. Repeat with **Shadow details Continuous** at maps 1x (`1024 -> 3584`), and Continuous+ 1x (`-> 4608`): the
+   same walk should be clean. At Default maps 1x (`1024 -> 1024`) there must be no log line and no change.
+3. Turn the camera in place at Fast 0.5x: this is the strict test that the lattice phase (not Link's scripted
+   movement) was the cause; the old hold-only build should show repositioning here too at 0.5x while the fixed
+   build must not.
+4. **Shadow filtering off**: at Default maps 1x there is no `[shadow-fit]` line and no map change (the
+   fresh-install picture stays the game's). At a scaled map (e.g. Fast 0.5x) the `map quantize` line appears and
+   the grid contribution is fixed even with filtering off; the unheld crop-size boil remains until filtering is
+   on, as designed.
+5. **No coverage change**: crop edges / seams / screen-edge casters at `quantize` and `tight`, and the actor
+   cascade (2), must match the previous build up to the one-texel centring shift; map texel size/density is
+   unchanged (`mDiameter` still the same held side).
+6. **Perf**: this only changes `ProjectionDimensions_l` for `quantizeDown` (two stores); no GPU or draw change.
+   No `perf_test.py` run is needed for this alone; a normal shadow pass check is enough.
+7. If any residual ripple remains after the grid fix, instrument the **depth row** (`mCroppedProjection`
+   `+0x284` rows 2) and the caster bias reach against the band (`mMaximumDepth - mMinimumDepth`), and the
+   `mCombined` intermediate magnitudes; those are the secondary candidates in section 4.
+8. The second session answered the crop-side check (none during play) and left the far-shadow residue.
+   [shadow-far-edge-waves.md](shadow-far-edge-waves.md) tested the minification/filter-width hypothesis:
+   `raw shadowfilter 5` reduced far waves only by making everything too soft and still left grazing/sideways
+   residuals; adaptive 2- and 1-host-texel-spacing taps still waved (the 1-texel version also wrecked the frame
+   rate) and were removed. The follow-up is now the height/camera/bump clue and the `raw shadowtrace` data
+   capture, not another filter change.
+
+### 8.7 Files
+
+- `runtime/src/interp_fx.cpp` — `hook_027C8270`: substitute actual host map dimensions in
+  `ProjectionDimensions_l` for mode-2 crop setup; one-time `[shadow-fit] map quantize` log; comments.
+- `runtime/src/gfx/shadow_fit.h` — `ShadowFitParams::shrinkSteps` 2 -> 12 (the tight crop side's deadband;
+  stops camera-yaw resize churn, section 8.5a); comment.
+- `runtime/tools/shadow_fit_test.cpp` — yaw-oscillation hold test + >41 % drop shrink check.
+- `docs/shadow-middle-pass-plan.md` — this section 8 (merged from the former standalone lattice page).
+- Not edited: `decomp/` (never), `mods/ZeldaWWHDMods/` (never), existing shadow docs; this page links and
+  supersedes their "middle pass still boils" open item with the grid-phase explanation.
+
+## Appendix: section 8 addresses and offsets
+
+| Item | Address / offset |
+|---|---|
+| `agl::shadow::configureProjection` (mode, r6 = `ProjectionDimensions_l*`) | `0x027C8270` |
+| `geometry::quantizeDown` | `0x027C81E8` |
+| `hdLayerShadow_c::drawShadowPass` (shadow resolution / ranges) | `0x02736C10` |
+| `hdLayerShadow_c::mResolution` | `layer + 0x1BDC` (initialized 1024 x 1024 at `initializeLayerShadow`) |
+| `ShadowContext::mCroppedProjection` / `mSecondProjection` | `ctx + 0x284` / `ctx + 0x2C4` |
+| `ShadowContext::mWorkspace.mDiameter` | `ctx + 0x10C` |
+| `ProjectionDimensions_l` (`mWidth`, `mHeight`) | `r6 + 0` / `r6 + 4` |
+| `ShadowMap` host scale / pixel width | `runtime/src/gfx/deko/surfaces.cpp` `wanted_scale`; `render::shadow_map_pixels()` |
+| `Shadow filtering` / `shadow_fit` | `gfx/renderer.{h,cpp}`, `interp_fx.cpp` `hook_027C8270`, `gfx/shadow_fit.h` |

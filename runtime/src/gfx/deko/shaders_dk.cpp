@@ -102,7 +102,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 10;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 12;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 4, 5: the sun shadow mask's footprint-scaled lookups (a no-op near, an
                                         //      undersampler far - both failed, gfx/area_sample.h)
@@ -113,6 +113,10 @@ constexpr uint32_t kTransVersion = 10;  // (this fork, #37) 2: exact keys (varia
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 10: the levels' spacing again (2, 3, 4, 5, 6 taps = 4, 6, 8, 10, 12
                                         //     texels; Extreme added), so the old records must not answer for it
+                                        // 11: footprint-aware anisotropic line lookup (area_sample.h; the base
+                                        //     UV is passed to wwhdShadowWide; max taps per level 12..32)
+                                        // 12: overlapping-tap v2 filter (<=1-texel spacing, continuous footprint
+                                        //     support x level strength, eigenbasis minor rows; area_sample.h)
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1453,12 +1457,20 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     // not per session).
     if (areaFix.fix != gfx::area_sample::Fix::None) {
         const int rewritten = gfx::area_sample::rewrite(glsl, areaFix, /*msl=*/false, /*twin=*/false);
-        // the sun shadow mask: its lookup filtered over a box of shadow-map texels (area_sample.h, the
-        // thin-caster boil), one tap wider per Picture tab's Shadow filtering level (2..6 taps); its own
-        // identity, Fix::GatherRays, is unique to it
+        // the sun shadow mask: its lookup filtered over the receiver pixel's footprint (area_sample.h,
+        // overlapping footprint-aware taps); its own identity, Fix::GatherRays, is unique to it
         const int filtering = render::shadow_filtering();
-        if (areaFix.fix == gfx::area_sample::Fix::GatherRays && filtering > 0)
-            gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), filtering + 1);
+        if (areaFix.fix == gfx::area_sample::Fix::GatherRays) {
+            const gfx::area_sample::ShadowFilterConfig filter = gfx::area_sample::shadow_filter_config(filtering);
+            const size_t before = glsl.size();
+            const int shadowRewrites =
+                filtering > 0 ? gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(render::shadow_map_pixels()), filter) : 0;
+            if (filtering > 0)
+                LOG("[shadow-filter] sun mask: level %d %d taps x %d minor rows, %.2fx footprint, %d calls rewritten, "
+                    "%zu -> %zu bytes, GLSL %016llx",
+                    filtering, filter.taps, filter.minorTaps, double(filter.strength), shadowRewrites, before, glsl.size(),
+                    (unsigned long long)hash_bytes(glsl.data(), glsl.size(), 0x2222));
+        }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)
             LOG("[dk] pixel shader %08X (%u bytes): %d rewrite(s) (gfx/area_sample.h)", address, size, rewritten);

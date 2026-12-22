@@ -21,6 +21,7 @@
 #include "../gfx/shadow_distance.h"
 #include "../gfx/shadow_fit.h"
 #include "../gfx/switch_renderer.h"
+#include "../shadow_trace.h"
 #include "../gfx/deko/frame_pacing.h"
 #include "../gfx/deko/dk_shaders.h"
 #include "../game_clock.h"
@@ -480,6 +481,27 @@ debugsrv::Reply shadowfit(const debugsrv::Args& a) {
                                                     ? " (off)"
                                                     : " (inactive: Shadow filtering is off)"));
 }
+// "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
+// Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
+debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
+    if (a.empty() || a[0] == "status")
+        return debugsrv::ok(std::string("shadowtrace ") + (shadow_trace::active() ? "on" : "off"));
+    if (a[0] == "on") {
+        shadow_trace::start();
+        return debugsrv::ok("shadowtrace on");
+    }
+    if (a[0] == "off") {
+        shadow_trace::stop();
+        return debugsrv::ok("shadowtrace off");
+    }
+    if (a[0] == "mark") {
+        std::string text;
+        for (size_t i = 1; i < a.size(); i++) text += (i > 1 ? " " : "") + a[i];
+        shadow_trace::mark(text.c_str());
+        return debugsrv::ok("shadowtrace mark: " + text);
+    }
+    return debugsrv::err("shadowtrace [on|off|mark TEXT]");
+}
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
     return debugsrv::ok("aniso " + std::to_string(gfxsw::aniso_level()));
@@ -615,6 +637,7 @@ void start() {
     debugsrv::add_command("shadowdistance", "shadowdistance [default|continuous|continuousplus|detailed]   (test) the shadow cascades' details", shadowdistance);
     debugsrv::add_command("shadowfilter", "shadowfilter [0-5]     the Picture tab's Shadow filtering", shadowfilter);
     debugsrv::add_command("shadowfit", "shadowfit [off|quantize|tight]   (test) the middle/actor shadow crop's side", shadowfit);
+    debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT]  (diagnostic) sun-shadow trace to the log", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

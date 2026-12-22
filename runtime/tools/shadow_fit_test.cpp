@@ -138,13 +138,14 @@ int main() {
         assert(big >= 3000.0f && big > small);
     }
 
-    // ---- windowSteps 0: quantise the instantaneous value (no peak)
+    // ---- windowSteps 0: quantise each need with no peak; a rising need grows at once (the 12-step deadband
+    // still holds the side against small drops, covered by the deadband test below)
     {
         ShadowFitState s;
         ShadowFitParams p;
         p.windowSteps = 0;
         for (int i = 0; i < 50; i++) {
-            const float need = 2000.0f + 50.0f * float(i % 7);
+            const float need = 2000.0f + 75.0f * float(i);
             assert(shadow_fit_apply(s, need, 100 + i, kShadowFitQuantize, p) == shadow_fit_ladder(need, kSteps));
         }
     }
@@ -239,6 +240,36 @@ int main() {
         for (int i = 1; i < 40; i++) assert(shadow_fit_apply(s, 1000.0f, 100 + i, kShadowFitTight) == held);
         const float back = shadow_fit_apply(s, 900.0f, 200, kShadowFitQuantize);  // a mode change starts over
         assert(back >= 900.0f && on_ladder(back));
+    }
+
+    // ---- the tight footprint swings ~25 % as the camera turns around the sun (Continuous+ log: need
+    // 7804..10265 at a constant 4395 band). The 12-step deadband must hold the crop through the turn;
+    // only a real drop (>~41 %) may shrink it. See docs/shadow-middle-pass-plan.md section 8.5a.
+    {
+        ShadowFitState s;
+        ShadowFitParams p;
+        const float held = shadow_fit_apply(s, 10265.0f, 1000, kShadowFitTight, p);
+        assert(held >= 10265.0f && on_ladder(held));
+        int changes = 0;
+        for (uint64_t step = 1001; step < 1001 + 45 * 8; step++) {
+            const float phase = 6.2831853f * float((step - 1000) % 60) / 60.0f;  // 2 s yaw cycle
+            const float need = 7804.0f + 0.5f * (10265.0f - 7804.0f) * (1.0f + std::sin(phase));
+            const float out = shadow_fit_apply(s, need, step, kShadowFitTight, p);
+            assert(out >= need);
+            if (out != held) changes++;
+        }
+        assert(changes == 0);
+        // ~25 % below the held side is inside the 12-step deadband: it stays held through the window
+        float still = held;
+        for (uint64_t step = 1001 + 45 * 8; step < 1001 + 45 * 12; step++) {
+            still = shadow_fit_apply(s, 7500.0f, step, kShadowFitTight, p);
+            assert(still == held);
+        }
+        // a real drop (>41 % below held) shrinks after the peak window decays
+        float shrunk = still;
+        uint64_t step = 1001 + 45 * 12;
+        for (int i = 0; i < 2 * 45; i++) shrunk = shadow_fit_apply(s, 5500.0f, step + uint64_t(i), kShadowFitTight, p);
+        assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
     }
 
     // ---- names
