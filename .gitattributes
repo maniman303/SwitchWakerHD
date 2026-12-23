@@ -1,3 +1,4 @@
 # git archive (tools/switch/package_release.sh) writes the version and commit into the release zip
 # (cmake/BuildInfo.cmake reads them when there is no .git)
 cmake/version.txt export-subst
+tools/switch/perf_states/*.wwstate -text

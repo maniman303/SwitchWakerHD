@@ -6,15 +6,18 @@ single **Consistent shadow detail** checkbox (saved as `switchShadowUniform`; de
 that controls the near/middle mask crossfade and caster-bias scaling (and is also required for
 the stability improvements below). The Dev tab (behind **Show developer options**) has a single
 **Shadow stability improvements** checkbox (saved as `switchShadowStability`; default **on**)
-that gates the stability work from commits `79ad3cd` and `df12cfd` as one A/B switch: stable
-full-slice mode-2 crop geometry with side/depth-span holds and grid anchor, the near mode-1
-grid snap/depth hold, and the coarse-layer minimum filter box. Turning it off restores the
-previous live shadow crop/filter; the crossfade/bias from **Consistent shadow detail**, the
-split range guard (`baf1aa3`) and the older shadow fixes (host map-texel origin snap,
-far-cascade mode-2 projection, footprint-aware filter, 60 fps split/fade interpolation) stay
-as they are. Turning **Consistent shadow detail** off also disables the stability
-crop/depth/near changes and restores the game's hard near/middle handoff and its own live crop
-side (the origin snap and other older fixes stay on). All removed options (**Shadow
+that gates the shadow stability work as one A/B switch: static near-only 2x resolution (near
+2048, middle/far 1024 at Original; off restores all layers at the player's **Shadow maps**
+scale), the `79ad3cd`/`df12cfd` full-slice mode-2 crop geometry with side/depth-span holds and
+grid anchor, the near mode-1 grid snap/depth hold, and the coarse-layer minimum filter box.
+Turning it off restores the previous live shadow crop/filter and the pre-2x resolution; the
+crossfade/bias from **Consistent shadow detail**, the receiver-plane bias (also gated by
+**Consistent shadow detail**), the split range guard (`baf1aa3`) and the older shadow fixes
+(host map-texel origin snap, far-cascade mode-2 projection, footprint-aware filter, 60 fps
+split/fade interpolation) stay as they are. Turning **Consistent shadow detail** off also
+disables the stability crop/depth/near-grid changes (the static near-only 2x resolution is
+gated by the Dev stability switch alone) and restores the game's hard near/middle handoff and
+its own live crop side (the origin snap and other older fixes stay on). All removed options (**Shadow
 details** `Default` / `Continuous` / `Continuous+` / `Detailed`, `switchShadowDistance`,
 `raw shadowdistance`; **Shadow filtering** `switchShadowFiltering`, `raw shadowfilter`; Dev
 **Shadow fit** `shadowfit`; old **Shadow passes** / **High**) remain gone and their
@@ -544,10 +547,13 @@ Known limits of the filter (do not treat as fixed):
   cascade's texel (~0.45-0.91 world units) covers several screen pixels on the ground between
   Link and the camera, and the game's single 2x2 compare cannot reconstruct a sub-texel
   silhouette. The existing filter is inactive at `smax <= 2`, and the coarse-layer box does not
-  cover near. **Static near-only 2x** (recommended point 1) is implemented in the working tree:
-  Original now allocates a 2048 image and renders near at 2048 while middle/far stay 1024
-  (High remains all 2048; Fast near 1024/middle-far 512). The array clear is still full-image
-  and the camera-height trigger (point 2) is not implemented; see
+  cover near. **Static near-only 2x** (recommended point 1) is implemented and gated by the Dev
+  tab's **Shadow stability improvements** switch: with it on, Original allocates a 2048 image
+  and renders near at 2048 while middle/far stay 1024 (High remains all 2048; Fast near
+  1024/middle-far 512); with it off, all layers use the player's **Shadow maps** scale (the old
+  Original 1024/High 2048/Fast 512 behavior), and the `[shadow-map]` log reports the widths.
+  The array clear is still full-image and the camera-height trigger (point 2) is not
+  implemented; see
   [shadow-close-ground-blocky.md](shadow-close-ground-blocky.md) section 4a for the design,
   dynamic trigger/hysteresis and review of the other directions. A proposed per-pixel
   gradient blur on magnified near pixels and its trigger/dynamic-resolution interaction are
@@ -568,7 +574,7 @@ Known limits of the filter (do not treat as fixed):
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
 | Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates near/middle mask crossfade and caster-bias scaling, and is required for the stability crop/depth-span/near changes; toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
-| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 grid snap/depth hold, coarse-layer box floor); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants and clears the crop hold state; applies from the next shadow pass |
+| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates static near-only 2x resolution plus the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 grid snap/depth hold, coarse-layer box floor); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants, clears the crop hold state and rescales the shadow map (`[shadow-map]` log); applies from the next shadow pass |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowstability [0\|1]` | A/B: same as the Dev tab's Shadow stability improvements switch, not saved; reports on/off |
 | debug server `shadowuniform [0\|1]` | A/B: same as the Picture tab's Consistent shadow detail switch, not saved; reports on/off |

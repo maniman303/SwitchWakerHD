@@ -517,9 +517,11 @@ The first prototype is implemented in the working tree:
   `set_shadow_layer_pixels()` and `shadow_layer_scale(layer)`; `shadow_map_pixels()` remains
   the allocation/image width.
 - `surfaces.cpp::wanted_scale_uncached`: shadow maps use `base = min(playerScale, 2)`,
-  `near = min(2, base * 2)`, allocation `max(base, near)` = `near`. At Original (1x):
-  image 2048, near 2048, middle/far 1024; High (2x): all 2048; Fast (0.5x): image 1024,
-  near 1024, middle/far 512. It sets the three widths, logs
+  `near = shadow_stability() ? min(2, base * 2) : base`, allocation `max(base, near)`. At
+  Original (1x) with stability on: image 2048, near 2048, middle/far 1024; with stability off:
+  image 1024, all layers 1024. High (2x): all 2048; Fast (0.5x): near 1024, middle/far 512
+  when on (all 512 when off). The `wanted_scale` memo key includes the stability bit so
+  toggling the Dev switch rescales the shadow map and re-logs. It sets the three widths, logs
   `[shadow-map] shadow maps: near 2048, middle/far 1024, image 2048 (player 1.00x)` and
   invalidates shader variants when any width changes.
 - `deko/draw.cpp`: shadow-target draws use `render::shadow_layer_scale(depthSlice)` for the

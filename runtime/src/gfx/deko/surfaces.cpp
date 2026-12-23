@@ -797,14 +797,16 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale_uncached(const Surface* s) {
     if (is_shadow_map(s)) {
-        // Static near-only 2x (recommended point 1): middle/far render at the player's
-        // **Shadow maps** factor (0.5x/1x/2x), while the near cascade renders at up to 2x
-        // (Original 1x -> near 2048, middle/far 1024; High 2x -> all 2048; Fast 0.5x -> near
-        // 1024, middle/far 512). The array image is allocated at the largest layer scale; the
-        // draw path renders each slice at its effective scale and the mask samples the
-        // middle/far sub-rect through its UV ratio.
+        // Static near-only 2x (recommended point 1), gated by the Dev tab's **Shadow stability
+        // improvements** A/B switch: middle/far render at the player's **Shadow maps** factor
+        // (0.5x/1x/2x), while the near cascade renders at up to 2x (Original 1x -> near 2048,
+        // middle/far 1024; High 2x -> all 2048; Fast 0.5x -> near 1024, middle/far 512). With
+        // the switch off all layers use the player scale (the old behavior: Original 1024).
+        // The array image is allocated at the largest layer scale; the draw path renders each
+        // slice at its effective scale and the mask samples the middle/far sub-rect through its
+        // UV ratio.
         const float base = std::min(g_shadowFrame, 2.0f);
-        const float nearScale = std::min(2.0f, base * 2.0f);
+        const float nearScale = render::shadow_stability() ? std::min(2.0f, base * 2.0f) : base;
         const float alloc = std::max(base, nearScale);
         const int pixels = int(1024.0f * alloc + 0.5f);
         const int basePixels = int(1024.0f * base + 0.5f);
@@ -844,12 +846,13 @@ float wanted_scale(const Surface* s) {
         bool renderTarget, isDepth, hudFull, scalable, imgValid;
         uint32_t imgType, fmtImage;
         bool fmtCompressed;
+        bool shadowStability;
         bool operator==(const Key& o) const {
             return s == o.s && width == o.width && height == o.height && slices == o.slices && mips == o.mips &&
                    format == o.format && dim == o.dim && resBits == o.resBits && shadowBits == o.shadowBits &&
                    renderTarget == o.renderTarget && isDepth == o.isDepth &&
                    hudFull == o.hudFull && scalable == o.scalable && imgValid == o.imgValid && imgType == o.imgType &&
-                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed;
+                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed && shadowStability == o.shadowStability;
         }
     };
     struct Slot {
@@ -869,7 +872,7 @@ float wanted_scale(const Surface* s) {
     memcpy(&shadowBits, &g_shadowFrame, 4);
     const Key key{s, s->width, s->height, s->slices, s->mips, s->format, s->dim, resBits, shadowBits,
                   s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
-                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed};
+                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed, render::shadow_stability()};
     Slot& slot = cache[(uintptr_t(s) >> 4) & 255];
     if (slot.used && slot.key == key) return slot.value;
     const float v = wanted_scale_uncached(s);

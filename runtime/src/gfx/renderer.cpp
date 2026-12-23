@@ -87,8 +87,8 @@ float shadow_layer_scale(int layer) {
 std::atomic<bool> g_shadowUniform{true};
 bool shadow_uniform() { return g_shadowUniform.load(std::memory_order_relaxed); }
 void set_shadow_uniform(bool on) { g_shadowUniform.store(on, std::memory_order_relaxed); }
-// Shadow stability improvements (Dev tab A/B, on by default): stable crop/depth holds, near
-// grid snap and coarse-layer box filter.
+// Shadow stability improvements (Dev tab A/B, on by default): static near-only 2x, stable
+// crop/depth holds, near grid snap and coarse-layer box filter.
 std::atomic<bool> g_shadowStability{true};
 bool shadow_stability() { return g_shadowStability.load(std::memory_order_relaxed); }
 void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_order_relaxed); }
