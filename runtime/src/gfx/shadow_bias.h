@@ -7,8 +7,12 @@
 // and projected texel size (slope term); the middle map's texels/depth span are several times the
 // near map's, so middle casters are pushed several times farther along the light. That suppresses
 // middle self-shadowing/wall contact shadows while the near cascade keeps them, producing the
-// close-range self-shadow pop. The middle slice's deko depth-bias terms are scaled by the near/middle
-// span and texel ratios, so its world-space caster bias matches the near cascade.
+// close-range self-shadow pop. The middle slice's deko depth-bias terms are scaled by the
+// near/middle span and texel ratios, so its world-space caster bias matches the near cascade.
+// When the near map renders at a different effective width than 1024 (near-only 2x), the near
+// slice's slope scale is compensated by nearPixels/1024 and the middle scale matches that near
+// world reach, keeping the game's 1024-map world bias in both layers (without the compensation
+// the middle slope bias halved at Original and showed self-shadow acne on lit middle surfaces).
 //
 // The shadow-pass hook runs on the game thread and deko draw recording on the render thread, so the
 // handoff is atomics (the render thread is the only reader during a shadow pass).

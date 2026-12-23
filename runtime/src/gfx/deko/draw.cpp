@@ -38,6 +38,7 @@
 #include "dk_shaders.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
+#include "gfx/renderer.h"
 #include "gfx/switch_renderer.h"
 #include "gfx/shadow_bias.h"
 #include "gx2/gx2_cmd.h"
@@ -2711,9 +2712,15 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         return;
     }
     g_drawScale = target->scale;
-    if (depth && depth->scale != g_drawScale)
+    if (depth && is_shadow_target(depth)) {
+        // Per-slice effective shadow map scale: near may render at 2x inside a 2x image while
+        // middle/far render at the player's scale into the lower-left sub-rect (the mask scales
+        // their UV by the matching ratio).
+        g_drawScale = render::shadow_layer_scale(int(depthSlice));
+    } else if (depth && depth->scale != g_drawScale) {
         log_once(0x5CA1E000u ^ depth->addr, "[dk] draw with targets at different internal resolutions: %s",
                  trace_name(depth) + " at " + std::to_string(depth->scale) + ", color at " + std::to_string(g_drawScale));
+    }
     bool gamepadDraw = target != depth;  // (a draw without a color target is not classified)
     for (auto* c : colors)
         if (c && !gamepad_only(c)) gamepadDraw = false;
@@ -3142,8 +3149,10 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
                 units *= sc.units;
                 slope *= sc.slope;
                 if (sc.units != 1.0f || sc.slope != 1.0f) {
-                    static std::atomic<bool> logged{false};
-                    if (!logged.exchange(true))
+                    static std::atomic<uint32_t> loggedMask{0};
+                    const uint32_t bit = 1u << (unsigned(depthSlice) & 31u);
+                    if (!(loggedMask.load(std::memory_order_relaxed) & bit) &&
+                        !(loggedMask.fetch_or(bit, std::memory_order_relaxed) & bit))
                         LOG("[shadow-bias] applied to shadow slice %u: scale units %.3f, slope %.3f -> units %.3f, slope %.3f",
                             unsigned(depthSlice), double(sc.units), double(sc.slope), double(units), double(slope));
                 }

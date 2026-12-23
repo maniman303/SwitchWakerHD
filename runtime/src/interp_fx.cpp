@@ -3524,10 +3524,12 @@ bool in_shadow_pass() { return g_in_shadow_pass; }  // fog_pin.cpp
 // Two always-on Default fixes are applied here:
 //
 // 1. Host map-texel origin snap: the game passes its 1024-texel resolution, while deko draws the
-//    map at render::shadow_map_pixels() (Shadow maps 0.5x/1x/2x). The game snaps the crop origin
-//    with geometry::quantizeDown(translate, dimensions->mWidth / 2); substituting the actual host
-//    dimensions makes the snap one host texel instead of a fractional phase that changes as the
-//    crop centre moves. At the game's 1024 map it is a no-op. Restored after the call.
+//    middle/far maps at render::shadow_base_map_pixels() (Shadow maps 0.5x/1x/2x; near can be
+//    2048 in the same 2048 image at Original via static near-only 2x). The game snaps the crop
+//    origin with geometry::quantizeDown(translate, dimensions->mWidth / 2); substituting the
+//    actual effective host dimensions makes the snap one host texel instead of a fractional
+//    phase that changes as the crop centre moves. At the game's 1024 map it is a no-op.
+//    Restored after the call.
 //
 // 2. Stable full-slice crop geometry + windowed hold (gfx/shadow_crop.h, Picture tab option
 //    "Consistent shadow detail", on by default): the game sizes the mode-2 square from
@@ -3604,7 +3606,9 @@ extern "C" void hook_027C8270(Cpu* c) {
         dimW = ld32(dims);
         dimH = ld32(dims + 4);
     }
-    const int mapPixels = render::shadow_map_pixels();
+    const int allocPixels = render::shadow_map_pixels();
+    const int basePixels = render::shadow_base_map_pixels();
+    const int nearPixels = render::shadow_near_map_pixels();
     // Both sets of stability fixes (79ad3cd full-slice crop/hold and df12cfd depth hold / near
     // grid snap / diameter side) are gated by Consistent shadow detail and the Dev tab's
     // "Shadow stability improvements" A/B option.
@@ -3620,12 +3624,12 @@ extern "C" void hook_027C8270(Cpu* c) {
         // continuously while walking) and hold its light-space depth span.
         if (f_027C8270_orig && ctx >= 0x10000000 &&
             ctx < 0x50000000 - (kShadowCtxCroppedProjection + 0x40) &&
-            stability && mapPixels > 0 && !(dimW <= 1 && dimH <= 1)) {
+            stability && nearPixels > 0 && !(dimW <= 1 && dimH <= 1)) {
             float cp[16];
             for (int i = 0; i < 16; i++) cp[i] = (float)ldf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4));
             float snapped[16];
             for (int i = 0; i < 16; i++) snapped[i] = cp[i];
-            if (render::shadow_crop_snap_ortho_translation(snapped, float(mapPixels), float(mapPixels))) {
+            if (render::shadow_crop_snap_ortho_translation(snapped, float(nearPixels), float(nearPixels))) {
                 stf32(ctx + kShadowCtxCroppedProjection + 0 * 4, snapped[0]);
                 stf32(ctx + kShadowCtxCroppedProjection + 3 * 4, snapped[3]);
                 stf32(ctx + kShadowCtxCroppedProjection + 5 * 4, snapped[5]);
@@ -3661,22 +3665,22 @@ extern "C" void hook_027C8270(Cpu* c) {
         return;
     }
     bool dimFixed = false;
-    if (mapPixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
+    if (basePixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
         if (dimW > 0 && dimH > 0 && dimW <= 0x10000 && dimH <= 0x10000 &&
-            (dimW != uint32_t(mapPixels) || dimH != uint32_t(mapPixels))) {
+            (dimW != uint32_t(basePixels) || dimH != uint32_t(basePixels))) {
             static std::atomic<int> logged{-1};
-            if (logged.exchange(mapPixels) != mapPixels)
-                LOG("[shadow-fit] map quantize %u x %u -> %d px (host shadow map texel grid)", dimW, dimH, mapPixels);
-            st32(dims, uint32_t(mapPixels));
-            st32(dims + 4, uint32_t(mapPixels));
+            if (logged.exchange(basePixels) != basePixels)
+                LOG("[shadow-fit] map quantize %u x %u -> %d px (host shadow map texel grid)", dimW, dimH, basePixels);
+            st32(dims, uint32_t(basePixels));
+            st32(dims + 4, uint32_t(basePixels));
             dimFixed = true;
         }
     }
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
     CropSlice slice;
     const bool have_slice = stability && read_crop_slice(ctx, slice);
-    const float snap_w = float(dimFixed ? mapPixels : (dimW ? dimW : uint32_t(mapPixels)));
-    const float snap_h = float(dimFixed ? mapPixels : (dimH ? dimH : uint32_t(mapPixels)));
+    const float snap_w = float(dimFixed ? basePixels : (dimW ? dimW : uint32_t(basePixels)));
+    const float snap_h = float(dimFixed ? basePixels : (dimH ? dimH : uint32_t(basePixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
     float depth_use = 0.0f, depth_need = 0.0f, depth_before = 0.0f;
     bool changed = false, depth_changed = false, diameterSet = false;
@@ -3767,18 +3771,23 @@ extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
 }
 
 namespace {
-// Scale the middle cascade's normalized-depth polygon offset so its world-space caster bias
-// matches the near cascade's (gfx/shadow_bias.h). The context projections give:
+// Scale the near/middle cascades' normalized-depth polygon offset so their world-space caster
+// bias stays at the game's 1024-map baseline (gfx/shadow_bias.h). The context projections give:
 //   constant world reach  proportional to light-space depth span = 2 / |cp[10]|,
-//   slope world reach     proportional to projected texel size = 2 / sqrt(cp[0]*cp[5])
-// per cascade, since all cascades use the same map resolution. The near cascade (slice 0) is the
-// reference; slice 1 (middle) is scaled and slice 2/far stays the game's. Only the shadow-map draws
-// are affected (draw.cpp reads the thread-local scale while recording a shadow-target draw).
+//   slope world reach     proportional to projected texel size = 2 / sqrt(cp[0]*cp[5]) / mapPixels.
+// With near-only 2x the near layer can render at 2048 while middle/far render at 1024. If the
+// near slice kept scale 1 its world slope bias would halve (self-shadow acne, seen in the
+// middle cascade when the middle scale was matched to the finer near map), so the near slice's
+// slope scale is nearPixels / 1024 and the middle slice is scaled to match that near world
+// reach (side ratio * basePixels / 1024). Slice 2/far stays the game's. Only the shadow-map
+// draws are affected (draw.cpp reads the thread-local scale while recording a shadow-target
+// draw).
 void update_shadow_bias_scales(uint32_t layer) {
     if (!render::shadow_uniform()) {
         render::reset_shadow_bias_scales();
         return;
     }
+    render::set_shadow_bias_scale(0, 1.0f, 1.0f);
     render::set_shadow_bias_scale(1, 1.0f, 1.0f);
     if (layer < 0x10000000u || layer >= 0x50000000u - 0x1BE4u) return;
     const uint32_t surface = layer + 0x610;  // hdLayerShadow_c::mSurface
@@ -3794,16 +3803,26 @@ void update_shadow_bias_scales(uint32_t layer) {
         const float cp22 = (float)ldf32(ctx + 0x284 + 10 * 4);
         const float as = std::fabs(cp00 * cp11), az = std::fabs(cp22);
         if (!(as > 1e-18f) || !(az > 1e-12f) || !std::isfinite(as) || !std::isfinite(az)) return Metric{};
-        return Metric{1.0f / az, 1.0f / std::sqrt(as), true};
+        // span = depthSpan/2; texel = sqrt(sideX*sideY)/(2*1024): the game's 1024 reference,
+        // so the per-layer map widths are applied separately below.
+        return Metric{1.0f / az, 1.0f / (std::sqrt(as) * 1024.0f), true};
     };
     const Metric near = metric(0), middle = metric(1);
     if (!near.ok || !middle.ok) return;
+    const int nearPixels = render::shadow_near_map_pixels();
+    const int basePixels = render::shadow_base_map_pixels();
+    if (nearPixels <= 0 || basePixels <= 0) return;
     float units = near.span / middle.span;
     float slope = near.texel / middle.texel;
     if (!(units > 0.0f) || !(slope > 0.0f) || !std::isfinite(units) || !std::isfinite(slope)) return;
+    float nearSlope = float(nearPixels) / 1024.0f;
+    float middleSlope = slope * float(basePixels) / 1024.0f;
+    if (!(nearSlope > 0.0f) || !(middleSlope > 0.0f) || !std::isfinite(nearSlope) || !std::isfinite(middleSlope)) return;
     units = std::clamp(units, 0.02f, 4.0f);
-    slope = std::clamp(slope, 0.02f, 4.0f);
-    render::set_shadow_bias_scale(1, units, slope);
+    nearSlope = std::clamp(nearSlope, 0.02f, 4.0f);
+    middleSlope = std::clamp(middleSlope, 0.02f, 4.0f);
+    render::set_shadow_bias_scale(0, 1.0f, nearSlope);
+    render::set_shadow_bias_scale(1, units, middleSlope);
 }
 }  // namespace
 
@@ -3817,7 +3836,7 @@ extern "C" void hook_02736C10(Cpu* c) {
     // A build/gen translated before this hook was listed has no 027C8270 original: the map texel snap
     // cannot run. Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt;
     // make_sd.py translates with it).
-    if (!f_027C8270_orig && render::shadow_map_pixels() != 1024) {
+    if (!f_027C8270_orig && (render::shadow_map_pixels() != 1024 || render::shadow_near_map_pixels() != 1024)) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
             LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "

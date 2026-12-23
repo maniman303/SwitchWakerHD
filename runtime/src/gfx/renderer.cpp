@@ -68,10 +68,21 @@ std::atomic<int> g_grass{[] {
 }  // namespace
 int grass_distance() { return g_grass.load(std::memory_order_relaxed); }
 void set_grass_distance(int d) { g_grass.store(std::clamp(d, 0, 100000), std::memory_order_relaxed); }
-// the shadow map array's width (set by the deko backend when it sizes the array; see renderer.h)
+// the shadow map array's host image width (allocation; set by the deko backend when it sizes the array)
 static std::atomic<int> g_shadowMapPixels{1024};
+static std::atomic<int> g_shadowBasePixels{1024};
+static std::atomic<int> g_shadowNearPixels{1024};
 int shadow_map_pixels() { return g_shadowMapPixels.load(std::memory_order_relaxed); }
 void set_shadow_map_pixels(int pixels) { g_shadowMapPixels.store(pixels > 0 ? pixels : 1024, std::memory_order_relaxed); }
+int shadow_base_map_pixels() { return g_shadowBasePixels.load(std::memory_order_relaxed); }
+int shadow_near_map_pixels() { return g_shadowNearPixels.load(std::memory_order_relaxed); }
+void set_shadow_layer_pixels(int base_pixels, int near_pixels) {
+    g_shadowBasePixels.store(base_pixels > 0 ? base_pixels : 1024, std::memory_order_relaxed);
+    g_shadowNearPixels.store(near_pixels > 0 ? near_pixels : 1024, std::memory_order_relaxed);
+}
+float shadow_layer_scale(int layer) {
+    return float(layer <= 0 ? shadow_near_map_pixels() : shadow_base_map_pixels()) / 1024.0f;
+}
 // Consistent shadow detail (Picture tab, on by default): tight held mode-2 crop + mask crossfade
 std::atomic<bool> g_shadowUniform{true};
 bool shadow_uniform() { return g_shadowUniform.load(std::memory_order_relaxed); }

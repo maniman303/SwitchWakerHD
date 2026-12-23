@@ -102,13 +102,15 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 27;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 29;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
                                         // 13: sun shadow near/middle crossfade (area_sample.h) in the mask source
                                         // 26: alternate-cascade range guard (area_sample.h)
                                         // 27: coarse-layer minimum 3x3 box floor gated by the stability option
+                                        // 28: near-only 2x: per-layer shadow map width/UV ratio in the mask
+                                        // 29: receiver-plane depth bias in the sun shadow mask lookup
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1362,7 +1364,12 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         // its texel size) and on the consistent-shadow-detail option (near/middle crossfade source).
         uint64_t mask = 0;
         if (!vertex && size == 2112) {
-            mask = 0x9E3779B97F4A7C15ull * uint64_t(std::max(1, render::shadow_map_pixels()));
+            const int allocPixels = std::max(1, render::shadow_map_pixels());
+            const int basePixels = std::max(1, render::shadow_base_map_pixels());
+            const int nearPixels = std::max(1, render::shadow_near_map_pixels());
+            mask = 0x9E3779B97F4A7C15ull * uint64_t(allocPixels);
+            mask ^= 0xD6E8FEB86659FD93ull * uint64_t(basePixels);
+            mask ^= 0xA5A3564E27F8862Full * uint64_t(nearPixels);
             if (render::shadow_uniform()) mask ^= 0xD1B54A32D192ED03ull;
             if (render::shadow_stability()) mask ^= 0xA24BAED4963EE407ull;
         }
@@ -1456,16 +1463,25 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         // "Consistent shadow detail" option is on (gfx/area_sample.h;
         // docs/shadow-near-middle-implementation.md).
         if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) {
-            const int mapPixels = std::max(1, render::shadow_map_pixels());
-            const auto filter = gfx::area_sample::shadow_filter_config(mapPixels);
+            const int allocPixels = std::max(1, render::shadow_map_pixels());
+            const int basePixels = std::max(1, render::shadow_base_map_pixels());
+            const int nearPixels = std::max(1, render::shadow_near_map_pixels());
+            const auto nearFilter = gfx::area_sample::shadow_filter_config(nearPixels);
+            const auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
+            const float coarseRatio = std::clamp(float(basePixels) / float(allocPixels), 0.0f, 1.0f);
             const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
             const bool coarseBox = render::shadow_stability();
-            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(mapPixels), filter, crossfade,
-                                                                       coarseBox);
-            LOG("[shadow-filter] sun mask built-in footprint filter: %d taps x %d minor rows, %.2fx, map %d, "
-                "%d calls rewritten, crossfade %s, coarse box %s, %zu bytes",
-                filter.taps, filter.minorTaps, double(filter.strength), mapPixels, filtered,
-                crossfade > 0.0f ? "10%" : "off", coarseBox ? "on" : "off", glsl.size());
+            const bool receiverBias = render::shadow_uniform();
+            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
+                                                                       crossfade, coarseBox, baseFilter, coarseRatio,
+                                                                       receiverBias);
+            LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
+                "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
+                "coarse box %s, receiver bias %s, %zu bytes",
+                nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
+                baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
+                crossfade > 0.0f ? "10%" : "off", coarseBox ? "on" : "off", receiverBias ? "on" : "off",
+                glsl.size());
         }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)

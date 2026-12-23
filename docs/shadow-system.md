@@ -32,29 +32,50 @@ records and still describe removed modes as if they existed:
 
 Near/middle detail mismatch and pop-in root causes and implementation review:
 [shadow-near-middle-detail.md](shadow-near-middle-detail.md).
+Close-to-ground magnified shadow staircasing (vanilla issue) and the new fix directions
+reviewed for it: [shadow-close-ground-blocky.md](shadow-close-ground-blocky.md).
+Proposed near-shadow gradient blur, magnification trigger and dynamic near-resolution
+interaction: [shadow-near-gradient-blur.md](shadow-near-gradient-blur.md).
 
-> Console state for the final cleanup: the console was offline when the non-Default modes and
-> the crop/filter controls were removed. Host tests pass (`area_sample: ok`) and the NRO was
-> rebuilt locally (`built build\switch-dk\wwhd.nro`). The Default-only build still needs a
-> console deployment + log check (no failed shaders, mask rewrite log, Default split/fade
-> behaviour). Do not treat the removal as console-verified until that check is done.
+> Console state (2026-12-23): the static near-only 2x working-tree build was deployed
+> (`crc32 ok`) and structurally verified on the console: `[shadow-map] shadow maps: near 2048,
+> middle/far 1024, image 2048 (player 1.00x)`, `[shadow-filter] ... near 2048 px (12 taps x 2
+> rows, 1.25x), middle/far 1024 px (8 taps x 2 rows, 1.00x) ...`, 0 failed shaders, and
+> `shadowtrace` `B` rows `mapPx=2048 nearPx=2048 basePx=1024` at the Outset failure view
+> (`hd_height=60`, near/middle split ~420). High, Fast and the stability A/B toggle were also
+> checked (new mask variants compile once, ~1.6-2.3 s on console, 0 failed). A bias-scaling
+> regression found in that build (middle slope bias halved at Original, showing self-shadow
+> acne on lit middle-range surfaces with **Consistent shadow detail** on) was fixed by
+> compensating slice 0 slope by `nearPixels / 1024` and matching the middle scale to the near
+> world bias; a receiver-plane depth bias was then added to the mask comparison (baked on
+> with Consistent shadow detail on) to prevent the remaining middle self-shadow acne on lit
+> slopes without raising the caster polygon offset. The receiver-bias build was deployed
+> (`crc32 ok`): `[shadow-filter] ... coarse box on, receiver bias on, 32031 bytes`, one mask
+> compile (1795 ms, 0 failed), `[shadow-bias]` slice 0 slope 2.000 / slice 1 restored
+> (`units 0.386, slope 0.141 -> 30.844, 0.422` at Outset). Player visual confirmation of the
+> middle acne fix is pending. Host tests pass (`area_sample: ok`, `shadow_crop: ok`) and the
+> NRO builds locally (`built build\switch-dk\wwhd.nro`).
 
 ## 1. What the player sees and what is fixed
 
 **Picture > Shadow maps** (`gfxsw::shadow_scale()`, `switchShadowScale`, environment
 `WWHD_SHADOW_SCALE` for a test):
 
-| Choice | Factor | Host map | Notes |
-|---|---|---|---|
-| Fast | 0.5x | 512x512 | +5-7% fps in the busiest views (Outset tall grass, lookout), straight shadow edges are wavier |
-| Original (default) | 1x | 1024x1024 | the game's own size |
-| High | 2x | 2048x2048 | sharper shadows, about 17-20% slower in the busiest views |
+| Choice | Factor | Host image | Effective layer maps | Notes |
+|---|---|---|---|---|
+| Fast | 0.5x | 1024x1024 | near 1024, middle/far 512 | +5-7% fps in the busiest views (Outset tall grass, lookout), straight shadow edges are wavier |
+| Original (default) | 1x | 2048x2048 | **near 2048, middle/far 1024** | static near-only 2x experiment (2026-12-23): near gets High's texels without rendering middle/far at 2x; array image/clear is still 2048x2048 |
+| High | 2x | 2048x2048 | near 2048, middle/far 2048 | sharper shadows, about 17-20% slower in the busiest views |
 
 The factor is clamped to `[0.5, 2]` in both `surfaces.cpp` and `set_shadow_scale`. The guest
-always thinks the maps are 1024x1024; the host image is `1024 * factor` square, 3 layers of D16
-(`format 5` in guest terms, mapped to `DkImageFormat_Z16`), one mip. The shadow map array is deliberately
-not resampled when the scale changes: its contents are redrawn every frame, and only its size
-changes (`keepContents && !is_shadow_map` in `surfaces.cpp`).
+always thinks the maps are 1024x1024; the host image is allocated at the largest layer scale
+(`nearScale = min(2, factor * 2)`, `baseScale = min(2, factor)`), 3 layers of D16
+(`format 5` in guest terms, mapped to `DkImageFormat_Z16`), one mip. Middle/far render at
+`baseScale` into the lower-left sub-rect of each layer and the mask scales their UV by
+`basePixels / allocationPixels`; the near layer renders at `nearScale` (the full image at
+Original/Fast). The shadow map array is deliberately not resampled when the scale changes: its
+contents are redrawn every frame, and only its size changes (`keepContents && !is_shadow_map`
+in `surfaces.cpp`).
 
 Everything else is fixed (not a setting), except the items marked below as gated by the
 Consistent shadow detail option:
@@ -205,20 +226,22 @@ This is an always-on stability fix, not a player option.
 
 The game passes `ProjectionDimensions_l { width=1024, height=1024 }` to
 `configureProjection`; mode 2's `quantizeDown(translateX, dimensions->mWidth / 2)` therefore
-snaps the crop origin in `1024`-based clip steps. When the deko host draws the map at
-`render::shadow_map_pixels()` (512, 1024, 2048), a non-integer ratio makes the map's world
-texel grid change phase every time the crop centre crosses a step while walking (the
-"walking-speed waves" measured in
+snaps the crop origin in `1024`-based clip steps. The host map has per-layer effective widths
+(`render::shadow_base_map_pixels()` for middle/far, `render::shadow_near_map_pixels()` for
+near; the allocation image width is `render::shadow_map_pixels()`), so a non-integer ratio
+would make the map's world texel grid change phase every time the crop centre crosses a step
+while walking (the "walking-speed waves" measured in
 [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) section 8). The hook:
 
 - only acts for mode 2 with `mCropEnabled` (`ctx + 0x5A0`) for the crop origin snap; the
   mode-0 near-fit path is handled separately below;
-- if the guest dimensions differ from `render::shadow_map_pixels()`, writes the host map
-  width/height into the stack `ProjectionDimensions_l` for the call and restores the guest
-  values after; logs once per map size:
+- if the guest dimensions differ from the **effective base** map width (middle/far), writes
+  that width/height into the stack `ProjectionDimensions_l` for the call and restores the
+  guest values after; logs once per map size:
   `[shadow-fit] map quantize 1024 x 1024 -> 512 px (host shadow map texel grid)`; at 1024 it is
-  a no-op (no stores, no log), so a fresh Default install's math is unchanged;
-- records a `shadow_trace` `B` row when tracing is on.
+  a no-op (no stores, no log);
+- records a `shadow_trace` `B` row when tracing is on (with `mapPx` allocation and
+  `nearPx`/`basePx` effective widths).
 
 The stable crop geometry, side/depth holds and near grid snap are applied to the shadow
 cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** and the
@@ -245,9 +268,9 @@ and `df12cfd`). The mode-2 crop is computed from the unclipped frustum slice
   `mCropOrigin*`/`mCropSpan*` are updated; the game's `mDiameter` is restored after the call,
   and the worker cull job calls the same hook/state;
 - the near cascade's mode-1 fit projection is also stabilised while the option is on: its x/y
-  translation is snapped to whole host map texels (with a 1 + 2/N side expansion so the snap
-  cannot clip the fitted rectangle) so its texel grid no longer slides continuously while
-  walking, and its light-space depth span is held the same way.
+  translation is snapped to whole host map texels (using `nearPixels`, with a 1 + 2/N side
+  expansion so the snap cannot clip the fitted rectangle) so its texel grid no longer slides
+  continuously while walking, and its light-space depth span is held the same way.
 
 The walking/running side-lit rationale (why these terms are most visible when the shadow
 direction is near a right angle to the camera) and the trace evidence are in
@@ -332,7 +355,13 @@ even though the shadow modes are gone because the same mechanism serves 60 fps i
 Deko draw path facts that affect the shadow pass:
 
 - guest viewport/scissor are scaled from the guest 1024 clip space to the host map image by
-  target scale (`draw.cpp`); the map's viewport/scissor is not resized in guest memory;
+  the **per-slice effective scale** for shadow targets (`render::shadow_layer_scale(depthSlice)`:
+  near `nearPixels/1024`, middle/far `basePixels/1024`), not the array allocation scale
+  (`draw.cpp`); middle/far therefore render into the lower-left `1024*baseScale` region of
+  their 2048 layers; the map's viewport/scissor is not resized in guest memory;
+- the shadow map array is allocated at the largest layer scale (`nearScale`); the clear path
+  still clears the whole image per slice (`bind_whole`), so at Original the clear writes
+  2048x2048x3 (a known cost to measure/optimize before keeping this);
 - depth-only false-pixel-shader optimization (`WWHD_DK_DEPTH_ONLY`): a depth-only draw whose
   pixel shader cannot change depth/stencil/memory (no discard, alpha test, `gl_FragDepth` or
   stores) runs an empty pixel shader; alpha-tested foliage casters keep theirs. In a recorded
@@ -360,12 +389,20 @@ coarse-layer box floor is gated by the Dev tab's **Shadow stability improvements
 (baked as `wwhdCoarseBox` in the mask source and in the mask variant key, so toggling it
 re-translates the mask).
 
-Configuration (`shadow_filter_config(map_pixels)`):
+Configuration (`shadow_filter_config(map_pixels)`), selected per layer from the effective map
+width (near: `nearPixels`; middle/far: `basePixels`):
 
-| Host map width | Major taps | Minor rows | Strength | Max line support |
+| Effective map width | Major taps | Minor rows | Strength | Max line support |
 |---|---:|---:|---:|---:|
-| `<= 1024` (512 Fast, 1024 Original) | 8 | 2 | 1.00 | 9 host texels |
-| `>= 2048` (2048 High) | 12 | 2 | 1.25 | 13 host texels |
+| `<= 1024` (Fast 512/1024, Original middle/far 1024) | 8 | 2 | 1.00 | 9 host texels |
+| `>= 2048` (Original near 2048, High 2048) | 12 | 2 | 1.25 | 13 host texels |
+
+The rewrite generates two kernels (`wwhdShadowKernelNear`, `wwhdShadowKernelCoarse`) and a
+layer-dispatch wrapper. Middle/far sample UV is multiplied by `wwhdCoarseUvRatio` (the
+`basePixels / allocationPixels` ratio, 0.5 at Original) so it reads the lower-left sub-rect of
+the allocated layer; its footprint uses the effective base map width while the near kernel uses
+the full allocation width. `ts` (one host texel in texture UV) is `1 / allocationPixels` for
+both kernels.
 
 Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
 
@@ -404,12 +441,12 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   box with the footprint kernel. The near layer keeps its `smax <= 2` single compare. This
   targets the magnified coarse middle/far map seen face-on while walking/running (e.g. 0.68 /
   0.13 host texels per mask pixel in the captured run).
-- The map width and texel literal are baked from `render::shadow_map_pixels()` at
-  translation time (`1/mapPixels` is passed to the rewrite and interpolated into the helper).
-  The mask variant key in `shaders_dk.cpp` multiplies a constant by the map width for
-  `!vertex && size == 2112`; changing the host map size calls `invalidate_shader_variants()`
-  (drops draw memos, keeps translated programs/compiled codes). `kTransVersion` is currently
-  27; bump it if the generated helper source changes.
+- The map widths and texel literals are baked at translation time from
+  `render::shadow_map_pixels()` (allocation), `render::shadow_base_map_pixels()` and
+  `render::shadow_near_map_pixels()`. The mask variant key in `shaders_dk.cpp` mixes all three
+  widths for `!vertex && size == 2112`; changing any of them calls
+  `invalidate_shader_variants()` (drops draw memos, keeps translated programs/compiled codes).
+  `kTransVersion` is currently 29; bump it if the generated helper source changes.
 - **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
   around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
   projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
@@ -426,6 +463,19 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   `layer == 1 && w < 1` branch with `blend = 1`, and sampled the near cascade instead of the middle
   map. The split must be `min(uf_remappedPS[1..3].x)`. Details and diagnostic traps are in
   `docs/shadow-near-middle-implementation.md` section 6.
+- **Receiver-plane depth bias** (`wwhdReceiverBias`, gated by **Consistent shadow detail**):
+  a lit receiver's shadow-space depth changes across the filter's tap footprint, so comparing
+  the centre depth against neighbouring stored caster depths can self-shadow a lit slope
+  (shadow acne; visible in the middle cascade with the reduced middle caster bias). For each
+  lookup the kernel computes the depth gradient per effective shadow texel from the
+  footprint Jacobian (`dx`/`dy`) and the receiver depth derivatives (`dFdx/dFdy(p.w)` for the
+  primary lookup, explicit `dFdx/dFdy` of the alternate projection depth in the crossfade),
+  multiplies by the tap-support radius (1.0 single compare, 1.5 coarse box, `0.5*W1`/`0.5*W2`
+  footprint) and subtracts `min((|gu|+|gv|)*radius, 0.005)` from the compare reference `p.w`.
+  With **Consistent shadow detail** off the generated mask bakes `wwhdReceiverBias = false`
+  (the A/B keeps the game's larger caster bias there). This is a receiver-side comparison
+  fix, not a caster polygon-offset increase; the crossfade alternate sample passes its own
+  depth derivatives (`wwhdAltDwx/Dwy`).
 - **Per-cascade caster bias normalization** (`runtime/src/gfx/shadow_bias.h`, `interp_fx.cpp`
   `update_shadow_bias_scales`, `deko/draw.cpp` shadow-target bias): the game uses one polygon
   offset for every cascade in normalized depth, so the middle map's larger light-space depth
@@ -434,24 +484,31 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   near cascade takes over. While **Consistent shadow detail** is on, the middle slice's deko
   depth-bias units/slope are scaled by the near/middle depth-span and texel ratios read from the
   cascades' `mCroppedProjection` (near slice 0 is the reference; far slice 2 stays the game's).
-  Option off resets the scales to 1 (the game's normalized bias). This is gated by the same
-  option as the tight crop and crossfade.
+  With near-only 2x the near map renders at a different effective width, so the near slice's
+  slope scale is compensated by `nearPixels / 1024` and the middle slope is the 1024-reference
+  side ratio times `basePixels / 1024`: both cascades keep the game's 1024-map world-space
+  slope bias (the first console build omitted this compensation, halving the middle slope bias
+  at Original and producing middle self-shadow acne). Option off resets the scales to 1 (the
+  game's normalized bias). This is gated by the same option as the tight crop and crossfade.
 - **Alternate-cascade range guard:** `wwhdShadowProject` returns raw `(u, v, z, w)`; before the
   crossfade samples the alternate cascade it requires `w > 0`, UV inside `[0,1]` and raw z inside
   `[0,1]`. Outside that range the alternate compare would hit the shadow-map border and return lit,
   diluting a real shadow into a light line along the split (the slope/angle missing line); the
   blend is multiplied by 0 there, keeping the primary cascade. Inside the range the crossfade still
-  blends normally. `kTransVersion` 26 (`27` adds the coarse-box stability gate).
+  blends normally. `kTransVersion` 26 (`27` adds the coarse-box stability gate; `28` adds the
+  near-only 2x per-layer widths/UV ratio; `29` adds the receiver-plane depth bias).
 - Log on translation:
-  `[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map
-  1024, 2 calls rewritten, crossfade 10%, coarse box on, NNNN bytes` (`coarse box off` when
-  **Shadow stability improvements** is off).
+  `[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x),
+  middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%,
+  coarse box on, receiver bias on, NNNN bytes` (`coarse box off` when **Shadow stability
+  improvements** is off; `receiver bias off` and `crossfade off` when **Consistent shadow
+  detail** is off).
 
 Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
 8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
 source shape and both texture calls, the normal-offset-removed form, the off config leaving
-the source untouched, the crossfade block and fail-closed shapes, and the coarse-layer box
-helper. Build with the pinned zig
+the source untouched, the crossfade block and fail-closed shapes, the coarse-layer box
+helper, and the near/coarse per-layer config and UV ratio. Build with the pinned zig
 C++20:
 `zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src runtime/tools/area_sample_test.cpp`.
 `runtime/tools/shadow_crop_test.cpp` tests the crop side/depth-span holds, diameter side,
@@ -482,6 +539,28 @@ Known limits of the filter (do not treat as fixed):
 - The near cascade's fitted **scale** (mode 1) is still the game's live fit (not held): camera
   yaw/band changes still resize/re-orient that fit; only its translation is snapped to host
   texels and its depth span is held.
+- **Close-to-ground blocky staircasing** is a vanilla magnification issue (present with the
+  stability option and Consistent shadow detail off): when the camera is low, the near
+  cascade's texel (~0.45-0.91 world units) covers several screen pixels on the ground between
+  Link and the camera, and the game's single 2x2 compare cannot reconstruct a sub-texel
+  silhouette. The existing filter is inactive at `smax <= 2`, and the coarse-layer box does not
+  cover near. **Static near-only 2x** (recommended point 1) is implemented in the working tree:
+  Original now allocates a 2048 image and renders near at 2048 while middle/far stay 1024
+  (High remains all 2048; Fast near 1024/middle-far 512). The array clear is still full-image
+  and the camera-height trigger (point 2) is not implemented; see
+  [shadow-close-ground-blocky.md](shadow-close-ground-blocky.md) section 4a for the design,
+  dynamic trigger/hysteresis and review of the other directions. A proposed per-pixel
+  gradient blur on magnified near pixels and its trigger/dynamic-resolution interaction are
+  researched in [shadow-near-gradient-blur.md](shadow-near-gradient-blur.md) (not implemented).
+  Side effects of static near-only 2x to watch in the player's visual check (console logs,
+  traces and variant checks are done; see section 4a.6 of
+  [shadow-close-ground-blocky.md](shadow-close-ground-blocky.md)): the slope caster bias is
+  now compensated to keep the game's 1024-map world reach in both near and middle (slice 0
+  slope scale = `nearPixels/1024`, slice 1 matched to it; without this the middle slope bias
+  halved at Original and showed self-shadow acne on lit middle surfaces); the mask samples
+  middle/far's 1024 sub-rect with clamp-to-edge filtering on the 2048 image, so the outermost
+  half-texel of a coarse layer can blend with cleared texels (expected to sit under the
+  cascade fade).
 
 ## 5. Diagnostics and debug controls that remain
 
@@ -492,6 +571,7 @@ Known limits of the filter (do not treat as fixed):
 | Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 grid snap/depth hold, coarse-layer box floor); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants and clears the crop hold state; applies from the next shadow pass |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowstability [0\|1]` | A/B: same as the Dev tab's Shadow stability improvements switch, not saved; reports on/off |
+| debug server `shadowuniform [0\|1]` | A/B: same as the Picture tab's Consistent shadow detail switch, not saved; reports on/off |
 | debug server `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace, off by default; writes `[shadow-trace]` rows to the log |
 | `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup test override for the map scale |
 | `WWHD_SHADOW_STABLE=0` | A/B: keep retail far-cascade fit instead of mode-2 quantized projection |
@@ -507,8 +587,8 @@ off, no picture change):
 - `V`: Link position/velocity/angles/eye, `last_camera` and the game camera used by the shadow
   layer (including `+0x258`/`+0x264` shadow camera fields);
 - `B`: each `configureProjection` call with real dimensions (1x1 reset calls skipped): context,
-  mode, width/height, crop flag, game/need/used diameter, host map pixels, crop origin/span,
-  cropped matrix;
+  mode, width/height, crop flag, game/need/used diameter, allocation host map pixels (`mapPx`)
+  and effective layer widths (`nearPx`, `basePx`), crop origin/span, cropped matrix;
 - `C`: the full-slice vs clipped-workspace crop centre/extents, full and held depth span and raw
   coverage ratio (stable-crop coverage diagnostic);
 - `N`: `ShadowPrePass` `mNoiseWidth` (`uf_remappedPS[19].x` source) when it changes (measured
@@ -519,7 +599,8 @@ off, no picture change):
 Log lines to look for in a Default verification boot:
 
 ```
-[shadow-filter] sun mask built-in footprint filter: 8 taps x 2 minor rows, 1.00x, map 1024, 2 calls rewritten, crossfade 10%, coarse box on, ... bytes
+[shadow-map] shadow maps: near 2048, middle/far 1024, image 2048 (player 1.00x)
+[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x), middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%, coarse box on, ... bytes
 [shadow-crop] 3B5A71CC crop side A -> B (game G, tight T, band far F)
 [shadow-crop] 3B5A71CC depth span A -> B (need N, band far F)
 [shadow] consistent shadow detail on/off

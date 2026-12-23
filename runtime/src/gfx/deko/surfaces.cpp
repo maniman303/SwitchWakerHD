@@ -30,7 +30,7 @@
 #include "dk_capture.h"
 #include "scene_report.h"
 #include "gfx/render_mips.h"
-#include "gfx/renderer.h"  // render::set_shadow_map_pixels (the trace's texel size)
+#include "gfx/renderer.h"  // render::shadow_map_pixels / shadow_base_map_pixels (per-layer shadow map widths)
 #include "dk_draw.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
@@ -797,15 +797,27 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale_uncached(const Surface* s) {
     if (is_shadow_map(s)) {
-        // The game's 1024 maps (1x); the player's **Shadow maps** factor multiplies it: 0.5x / 1x / 2x,
-        // limited to 2x (2048 square). Scaling the map up made the 960x540 mask undersample it.
-        const float want = std::min(g_shadowFrame, 2.0f);
-        const int pixels = int(1024.0f * want + 0.5f);
-        if (render::shadow_map_pixels() != pixels) {
+        // Static near-only 2x (recommended point 1): middle/far render at the player's
+        // **Shadow maps** factor (0.5x/1x/2x), while the near cascade renders at up to 2x
+        // (Original 1x -> near 2048, middle/far 1024; High 2x -> all 2048; Fast 0.5x -> near
+        // 1024, middle/far 512). The array image is allocated at the largest layer scale; the
+        // draw path renders each slice at its effective scale and the mask samples the
+        // middle/far sub-rect through its UV ratio.
+        const float base = std::min(g_shadowFrame, 2.0f);
+        const float nearScale = std::min(2.0f, base * 2.0f);
+        const float alloc = std::max(base, nearScale);
+        const int pixels = int(1024.0f * alloc + 0.5f);
+        const int basePixels = int(1024.0f * base + 0.5f);
+        const int nearPixels = int(1024.0f * nearScale + 0.5f);
+        if (render::shadow_map_pixels() != pixels || render::shadow_base_map_pixels() != basePixels ||
+            render::shadow_near_map_pixels() != nearPixels) {
             render::set_shadow_map_pixels(pixels);
-            invalidate_shader_variants();  // the sun mask's built-in filter bakes the map width
+            render::set_shadow_layer_pixels(basePixels, nearPixels);
+            invalidate_shader_variants();  // the sun mask bakes the per-layer map widths
+            LOG("[shadow-map] shadow maps: near %d, middle/far %d, image %d (player %.2fx)", nearPixels,
+                basePixels, pixels, double(g_shadowFrame));
         }
-        return want;
+        return alloc;
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
     if (g_resFrame == 1.0f) return 1.0f;

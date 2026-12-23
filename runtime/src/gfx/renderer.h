@@ -199,10 +199,15 @@ void set_bloom_strength(float strength);
 // Tall grass draw distance (Vulkan): patches farther than this from the camera are not drawn; 0 draws all, as the original.
 int grass_distance();
 void set_grass_distance(int distance);
-// The sun shadow map array's width in texels (1024 times the Shadow maps scale): the
-// cascade projection's texel grid.
+// The sun shadow map array's host image width in texels (the allocation: near-only static 2x
+// uses 2048 at Original; player Shadow maps scale still applies), and the effective per-layer
+// widths: middle/far render at 1024 * player scale, near at 1024 * min(2, player scale * 2).
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);
+int shadow_base_map_pixels();
+int shadow_near_map_pixels();
+void set_shadow_layer_pixels(int base_pixels, int near_pixels);
+float shadow_layer_scale(int layer);  // effective scale (relative to the guest 1024 map) for slice 0/1/2
 // Consistent shadow detail (Picture tab option, on by default): tight held mode-2 crop and the
 // near/middle mask crossfade (gfx/shadow_crop.h, gfx/area_sample.h). Off is the game's hard
 // handoff with the live crop side. Any thread; shader variants are invalidated on change.
