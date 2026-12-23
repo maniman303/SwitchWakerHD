@@ -1,7 +1,11 @@
 # Near-shadow gradient blur: research and design review
 
-Status: **research and design record (2026-12-23)**. No runtime code was changed by this
-pass (docs only). The player proposed a "gradient blur on the near shadow": when the camera
+Status: **research and design record (2026-12-23)**. No runtime code implements this page.
+Update (2026-12-23): the dynamic near-only 2x trigger and the near gradient blur were
+prototyped and console-tested, then removed at the player's request: static near-only 2x
+worked better, and the blur was not visibly effective (including after strengthening it to
+a 4x4 grid with a 1024-reference footprint and near/middle edge fade). This page remains
+the design review for any future attempt. The player proposed a "gradient blur on the near shadow": when the camera
 is high, do not blur and do not use 2x near resolution; the closer the camera gets to the
 ground (the player suspects camera angle may be the better trigger than height alone), the
 blurrier the near-camera part of the shadow becomes, together with the planned dynamic

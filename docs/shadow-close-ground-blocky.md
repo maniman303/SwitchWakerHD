@@ -553,7 +553,9 @@ Checks so far: `shadow_crop_test` (`shadow_crop: ok`), `area_sample_test` (`area
 including the near 2048 / coarse 1024 / ratio 0.5 generated-source case), offline real mask
 rewrite for 2048 near + 1024 base compiled with `dksh_cache build` (`compiled 1/1; failed: 0
 in glsl_to_deko, 0 in uam`, 39,585-byte DKSH), native NRO built
-(`built build\switch-dk\wwhd.nro`).
+(`built build\switch-dk\wwhd.nro`). The dynamic near-resolution trigger and near gradient
+blur were later prototyped and removed (2026-12-23): static near-only 2x worked better and
+the blur had no visible effect; the static near-only 2x build remains.
 
 **Console verification (2026-12-23):** deployed to the console (`crc32 ok`). Boot log showed
 `[shadow-map] shadow maps: near 2048, middle/far 1024, image 2048 (player 1.00x)`,
