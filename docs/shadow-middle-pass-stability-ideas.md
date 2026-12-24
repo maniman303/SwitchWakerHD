@@ -894,3 +894,43 @@ Files for the A/B option: `runtime/src/gfx/renderer.{h,cpp}`, `gfx/switch_render
 `platform/debug_switch.cpp`, `runtime/tools/area_sample_test.cpp`, and the two shadow docs.
 Checks: `shadow_crop: ok`, `area_sample: ok`, NRO built (`built build\switch-dk\wwhd.nro`),
 deployed and toggle-tested on the console.
+
+### Depth-span hold fix and rotation-invariant depth need (2026-12-25)
+
+A console session log review found the depth-span hold still resizing during normal camera
+movement. At the same `band far` (e.g. 3425) the middle context ping-ponged
+`depth span 8933 -> 4466 -> 5792 -> 8192`: the old hold reset its peak every 45-step window
+(so a window boundary at a low need shrank at once), shrank onto the **tight** ladder, and the
+next yaw/band rise immediately grew it back. The light-axis z extent itself also changed ~2x
+while turning in place at a fixed band (middle needs ~1421..3165 at band 1395 in a scripted
+Outset rotation/walk).
+
+Changes:
+
+- `runtime/src/gfx/shadow_crop.h`: the hold now counts **consecutive** logic steps below the
+  shrink deadband (no window-boundary reset), and a shrink lands on the headroom ladder so a
+  small rebound does not regrow it. Depth spans use their own `depthHeadroom = 1.5` and
+  `depthWindowSteps = 90` (3 s at 30 Hz); side holds keep 1.25 / 45.
+- `ShadowCropBounds::diameter`: the projected slice's max corner-pair distance (computed in
+  `shadow_crop_slice_bounds`), invariant under camera yaw/pitch/roll for a fixed band. Both the
+  mode-2 cascades and the near mode-1 path now use `max(bounds.depth, bounds.diameter)` as the
+  depth-span need, so the need no longer oscillates with orientation; the patch is still
+  centred on the current slice z bounds and centred on the held span. The projected diameter is
+  only ~1.1-1.5x the tight z extent, so D16 precision remains far below the cascade texel size
+  (middle ~0.05 vs ~3.4 world units, far ~0.7 vs ~45).
+- `runtime/tools/shadow_crop_test.cpp`: consecutive-low shrink, non-consecutive dips, headroom
+  shrink target, the observed 4216/6152 oscillation, projected-diameter scaling and rotation
+  invariance.
+- These changes stay behind the existing Dev-tab **Shadow stability improvements** A/B
+  (`switchShadowStability`; `shadowstability 0` disables the crop/hold work, together with
+  **Consistent shadow detail** via `stability = shadow_uniform() && shadow_stability()` in
+  `hook_027C8270`).
+
+Checks (2026-12-25): `shadow_crop: ok`, `area_sample: ok`; native NRO built
+(`built build\switch-dk\wwhd.nro`) and deployed (`crc32 ok`) to the console. A scripted Outset
+village rotation/walk (bench state, right-stick turns, pitch and left-stick walk) produced 18
+`[shadow-crop]` events before the fix (14 middle depth changes, including the ping-pong) and 5
+after the bench load (one load-reset per context plus one middle resize when the band changed);
+the middle held side stayed constant. A short `shadowtrace` after the run had 84 `B` rows with
+`cp0`, `cp5`, `cp10` each one unique value per context, 0 failed shaders, and stock clocks
+(CPU 1020 / GPU 384 / memory 1331 MHz). The fixed NRO is left on the console.

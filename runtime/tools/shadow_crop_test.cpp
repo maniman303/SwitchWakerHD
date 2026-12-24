@@ -113,24 +113,35 @@ int main() {
         assert(grown > held0 && grown >= need * p.headroom);
         for (uint64_t step = 102; step < 102 + 2 * p.windowSteps; step++)
             assert(shadow_crop_apply(s, need, step, p) == grown);
-        // a drop past the deadband shrinks after the window to the tight ladder
+        // a drop past the deadband shrinks after a consecutive-low window, onto the headroom ladder
         float shrunk = grown;
-        for (uint64_t step = 102 + 2 * p.windowSteps; step < 102 + 4 * p.windowSteps; step++)
+        const uint64_t low_start = 102 + 2 * p.windowSteps;
+        for (uint64_t step = low_start; step < low_start + 2 * p.windowSteps; step++)
             shrunk = shadow_crop_apply(s, 500.0f, step, p);
-        assert(shrunk < grown && shrunk >= 500.0f && shrunk == shadow_crop_ladder(500.0f, kSteps));
+        assert(shrunk < grown && shrunk >= 500.0f && shrunk == shadow_crop_ladder(500.0f * p.headroom, kSteps));
+        // a small rebound within the shrink headroom does not immediately grow it back
+        assert(shadow_crop_apply(s, 520.0f, low_start + 2 * p.windowSteps, p) == shrunk);
     }
 
-    // ---- the peak settles after the window once need has stayed below the held side
+    // ---- a non-consecutive low sample does not shrink even when it crosses a window boundary
     {
         ShadowCropState s;
         ShadowCropParams p;
         p.windowSteps = 45;
         const float held = shadow_crop_apply(s, 2000.0f, 100, p);
-        assert(shadow_crop_apply(s, 800.0f, 110, p) == held);
-        assert(shadow_crop_apply(s, 800.0f, 140, p) == held);
-        const float shrunk = shadow_crop_apply(s, 800.0f, 145, p);
+        for (uint64_t step = 101; step < 300; step++) {
+            const float need = (step % 40 == 0) ? 800.0f : 2000.0f;  // periodic dip, never 45 low steps
+            assert(shadow_crop_apply(s, need, step, p) == held);
+        }
+        // a genuine consecutive drop past the window shrinks onto the headroom ladder
+        const float shrunk = [&] {
+            float out = held;
+            for (uint64_t step = 300; step <= 300 + p.windowSteps; step++)
+                out = shadow_crop_apply(s, 800.0f, step, p);
+            return out;
+        }();
         assert(shrunk < held && shrunk >= 800.0f && on_ladder(shrunk));
-        assert(shrunk == shadow_crop_ladder(800.0f, kSteps));
+        assert(shrunk == shadow_crop_ladder(800.0f * p.headroom, kSteps));
     }
 
     // ---- never below the need over a random walk of a moving band
@@ -202,6 +213,7 @@ int main() {
         assert(close(b.min_z, 2.0f) && close(b.max_z, 8.0f));
         assert(close(b.center_x, 0.0f) && close(b.center_y, 0.0f));
         assert(close(b.extent_x, 6.0f) && close(b.extent_y, 3.0f) && close(b.depth, 6.0f));
+        assert(close(b.diameter, shadow_crop_diameter(corners)));
 
         float moved[12] = {1, 0, 0, 100, 0, 1, 0, -50, 0, 0, 1, 7};
         ShadowCropBounds bm;
@@ -214,6 +226,18 @@ int main() {
         ShadowCropBounds bs;
         assert(shadow_crop_slice_bounds(corners, unit, scaled, bs));
         assert(close(bs.extent_x, 12.0f) && close(bs.extent_y, 6.0f) && close(bs.depth, 12.0f));
+        assert(close(bs.diameter, 2.0f * b.diameter));
+
+        // projected diameter is invariant under camera/light rotation for a fixed slice
+        for (float angle : {0.4f, 1.2f, 2.2f}) {
+            float rotated[8][3];
+            std::memcpy(rotated, corners, sizeof rotated);
+            rotate_y(rotated, angle);
+            ShadowCropBounds br;
+            assert(shadow_crop_slice_bounds(rotated, unit, identity, br));
+            assert(close(br.diameter, b.diameter, 1e-3f));
+            assert(br.diameter >= br.depth - 1e-3f);
+        }
     }
 
     // ---- the tight side: the current light-axis footprint, not the 3D diagonal
@@ -337,7 +361,7 @@ int main() {
         assert(close(cp[10], 2.0f / 6.0f));  // never below the slice depth (6)
     }
 
-    // ---- depth span hold: same ladder/headroom/deadband, never below the need
+    // ---- depth span hold: same ladder/deadband, with its own headroom and consecutive-low window
     {
         ShadowCropState s;
         ShadowCropParams p;
@@ -346,11 +370,35 @@ int main() {
         for (int i = 1; i < 40; i++) assert(shadow_crop_apply_depth(s, 800.0f, 100 + i, p) == a);
         assert(shadow_crop_apply_depth(s, 810.0f, 141, p) == a);
         const float grown = shadow_crop_apply_depth(s, a + 10.0f, 142, p);
-        assert(grown > a && grown >= (a + 10.0f) * p.headroom && on_ladder(grown));
+        assert(grown > a && grown >= (a + 10.0f) * p.depthHeadroom && on_ladder(grown));
         float shrunk = grown;
-        for (uint64_t step = 143; step < 143 + 2 * p.windowSteps; step++)
+        for (uint64_t step = 143; step < 143 + 2 * p.depthWindowSteps; step++)
             shrunk = shadow_crop_apply_depth(s, 400.0f, step, p);
-        assert(shrunk < grown && shrunk >= 400.0f && shrunk == shadow_crop_ladder(400.0f, kSteps));
+        assert(shrunk < grown && shrunk >= 400.0f &&
+               shrunk == shadow_crop_ladder(400.0f * p.depthHeadroom, kSteps));
+    }
+
+    // ---- observed camera-yaw oscillation (4216..6152 at a fixed band): one shrink, no regrow
+    {
+        ShadowCropState s;
+        ShadowCropParams p;
+        const float first = shadow_crop_apply_depth(s, 4216.5f, 999, p);
+        const float held = shadow_crop_apply_depth(s, 6000.0f, 1000, p);
+        assert(held > first && held >= 6000.0f * p.depthHeadroom * 0.999f);
+        // a rejectable 4216 low for the whole window shrinks once onto the depth headroom ladder
+        float shrunk = held;
+        const uint64_t low_start = 1001;
+        for (uint64_t step = low_start; step <= low_start + p.depthWindowSteps; step++)
+            shrunk = shadow_crop_apply_depth(s, 4216.5f, step, p);
+        assert(shrunk < held && shrunk == shadow_crop_ladder(4216.5f * p.depthHeadroom, kSteps));
+        // the real log's rebound (4483, 6152) stays under that shrink target: no second resize
+        assert(shadow_crop_apply_depth(s, 4483.2f, low_start + p.depthWindowSteps + 1, p) == shrunk);
+        assert(shadow_crop_apply_depth(s, 6152.4f, low_start + p.depthWindowSteps + 2, p) == shrunk);
+        // and it stays held across repeated low windows inside the same yaw range
+        for (uint64_t step = low_start + 2; step < low_start + 2 + 4 * p.depthWindowSteps; step++) {
+            const float need = (step / 20 % 2) ? 4216.5f : 6152.4f;
+            assert(shadow_crop_apply_depth(s, need, step, p) == shrunk);
+        }
     }
 
     // ---- near (mode 1) ortho translation snap: world-fixed texel lattice and edge margin
@@ -423,7 +471,7 @@ int main() {
         assert(close(steps, std::round(steps), 1e-3f));
     }
 
-    // ---- a stable band holds the side; a real drop settles to the tight ladder
+    // ---- a stable band holds the side; a real drop settles to the headroom ladder
     {
         ShadowCropState s;
         ShadowCropParams p;
@@ -440,7 +488,7 @@ int main() {
         const uint64_t step = 1001 + 45 * 8;
         for (int i = 0; i < 2 * 45; i++) shrunk = shadow_crop_apply(s, 5500.0f, step + uint64_t(i), p);
         assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
-        assert(shrunk == shadow_crop_ladder(5500.0f, kSteps));
+        assert(shrunk == shadow_crop_ladder(5500.0f * p.headroom, kSteps));
     }
 
     std::puts("shadow_crop: ok");

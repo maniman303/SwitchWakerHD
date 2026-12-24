@@ -1,0 +1,232 @@
+# Shadow stabilization plan: stop-at-each-gate
+
+Status: **active plan (2026-12-25)**. Not every possible shadow issue needs fixing:
+each gate stops as soon as the player confirms the current situation is good enough.
+Further work starts only when a specific residual artifact is still visible.
+
+Current reference: [shadow-system.md](shadow-system.md). Research and implementation
+records: [shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md),
+[shadow-close-ground-blocky.md](shadow-close-ground-blocky.md),
+[shadow-near-gradient-blur.md](shadow-near-gradient-blur.md),
+[shadow-far-edge-waves.md](shadow-far-edge-waves.md),
+[shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
+
+## A/B gating rule
+
+Every stabilization change must sit behind a Dev-tab option so the player can A/B
+it in the game: the existing **Shadow stability improvements** (`switchShadowStability`,
+default on, behind **Show developer options**, debug server `shadowstability [0|1]`),
+or a new Dev-tab A/B checkbox for a change that must be tested separately. Turning it
+off restores the previous behavior. No player-facing option is added for a stability
+fix; the changes must not be always-on outside the Dev switch. The current
+depth-span/hold change is under **Shadow stability improvements** together with
+**Consistent shadow detail** (`stability = shadow_uniform() && shadow_stability()` in
+`hook_027C8270`); `shadowstability 0` disables it.
+
+## Decision rule for every gate
+
+After each change:
+
+1. **Player check:** the player confirms appearance in the affected situations (no
+   agent screenshots).
+2. **Technical check:** logs/traces show the targeted instability is gone, 0 failed
+   shaders, stock clocks (CPU 1020 MHz, GPU 384 MHz, memory 1331 MHz), and no
+   regression below 30 fps at the reference scene.
+3. **Gate:** **good enough -> STOP**; do not implement remaining gates. Otherwise
+   continue only to the gate matching the remaining artifact.
+
+Default outcome is **stop**. Every gate requires a concrete "still bad" observation
+before the next gate starts.
+
+## Current baseline (after the depth-span fix, 2026-12-25)
+
+- `runtime/src/gfx/shadow_crop.h`, `runtime/src/interp_fx.cpp`,
+  `runtime/tools/shadow_crop_test.cpp`: depth-span need is the slice's projected 3D
+  diameter (rotation-invariant at a fixed band); the hold uses consecutive-low
+  shrinking and lands on the headroom ladder (depth headroom 1.5, window 90 steps;
+  side headroom 1.25, window 45).
+- Host tests: `shadow_crop: ok`, `area_sample: ok`.
+- Console: scripted Outset-village rotation/walk went from 18 `[shadow-crop]` events
+  before the fix (middle depth span ping-ponging) to 5 after load (one load-reset per
+  context plus one middle resize when the band changed). Short trace after the run:
+  84 `B` rows, `cp0`/`cp5`/`cp10` each one unique value per context, 0 failed shaders,
+  stock clocks. `shadow clear 2048x2048` was ~0.8-0.9 ms and `shadow 2048x2048`
+  ~1.8-2.8 ms in the console pass log.
+
+---
+
+## Gate 0 — Verify the current depth-span fix is good enough
+
+**Goal:** Confirm the deployed baseline needs no further shadow work.
+
+**Evidence already collected:** see "Current baseline" above.
+
+**Player check:** walking/running edges stable enough; turning in place stable
+enough; close-ground blockiness and middle acne acceptable.
+
+**Gate:**
+- **Yes -> STOP.** Commit/keep the current fix and ship it.
+- **No -> note the remaining artifact** (turn shimmer, contact-edge breathing,
+  close-ground blocks, seam pop, 60 fps pop, etc.) and start only the matching gate.
+
+---
+
+## Gate 1 — Near mode-1 fitted scale stability
+
+**Trigger only if:** turning/band changes still shimmer or show near re-rasterisation;
+trace shows near `cp[0]`/`cp[5]` changing.
+
+**Goal:** Hold the near cascade's fitted x/y extent with the same ladder/headroom/
+consecutive-low policy as the crop side.
+
+**Work:** extend `hook_027C8270` near path and `runtime/src/gfx/shadow_crop.h`;
+preserve coverage, whole-texel translation snap, depth-span diameter hold; add host
+tests in `shadow_crop_test.cpp`.
+
+**Gate:**
+- Near scale held at one value across a normal walk/turn; `[shadow-crop]` has no
+  near churn; no clipping at map edges; player accepts turn/walk stability.
+- **Yes -> STOP.** If no, continue only to Gate 2 if the residual is edge/contact
+  breathing, or re-evaluate resolution for staircasing.
+
+**Result if stopped:** near cascade no longer re-scales during camera turns;
+remaining issues listed.
+
+---
+
+## Gate 2 — World-space caster-bias reference
+
+**Trigger only if:** shadow edges/contact shadows still visibly breathe or shift
+while orbiting/band changes, or trace shows bias values varying with orientation.
+
+**Goal:** Scale caster bias against a fixed world-space reference instead of near's
+live span/texel.
+
+**Work:** update `update_shadow_bias_scales` (`runtime/src/interp_fx.cpp`) and
+`runtime/src/gfx/shadow_bias.h`; calibrate on Outset rocks/bushes/sloped ground;
+keep a temporary A/B until accepted.
+
+**Gate:**
+- `[shadow-bias]` scales constant across an orbit/walk at fixed band; no acne or
+  peter-panning; player confirms edge/contact stability.
+- **Yes -> STOP.** If no, continue only for seam pop (Gate 3) or far handoff (Gate 4).
+
+**Result if stopped:** shadow edge offset/contact stability fixed at zero GPU cost.
+
+---
+
+## Gate 3 — 60 fps split/cull alignment
+
+**Trigger only if:** at 60/40 fps modes casters pop or vanish at the moving near/middle
+or middle/far edge.
+
+**Goal:** Give the worker cull job the same interpolated split values the draw pass
+uses.
+
+**Work:** pass interpolated splits to the cull path or cull the union of before/after
+bands; A/B with `WWHD_INTERP_SHADOW_SPLIT=0` on the console.
+
+**Gate:**
+- No band-edge caster pop in blended passes; `WWHD_INTERP_SHADOW_SPLIT=0` shows no
+  residual gap.
+- **Yes -> STOP.** If no, continue to Gate 4 only if far handoff remains.
+
+**Result if stopped:** 60 fps split edge pop resolved at CPU-only cost.
+
+---
+
+## Gate 4 — Far actor handoff
+
+**Trigger only if:** distant foliage/tree/wood shadows still appear, vanish or change
+abruptly at the middle/far split.
+
+**Goal:** Make the models-only far cascade handoff continuous.
+
+**Work:** measure per-caster-class fade overlap; either fade world casters out before
+the far split or draw world casters in cascade 2 during the fade (measure extra draws).
+
+**Gate:**
+- No abrupt far handoff during walk/turn; player accepts transition; no 30 fps
+  regression at stock clocks.
+- **Yes -> STOP.** If no, continue to Gate 5 only if close-ground near blocks remain.
+
+**Result if stopped:** far shadows transition gradually; added cost documented and
+within budget.
+
+---
+
+## Gate 5 — Close-ground near-shadow resolution
+
+**Trigger only if:** close-ground near-shadow staircasing is still visibly unacceptable
+with static near-only 2x (near 2048, middle/far 1024 at Original).
+
+**Goal:** Reduce near magnification blocks without paying High-map cost everywhere.
+
+**Ordered options, stop at first acceptable result:**
+1. Confirm/measure static near-only 2x at the failure view.
+2. Try 4x near layer (~32 MiB) or a small separate near detail map.
+3. Only if still needed: sub-texel edge reconstruction in the mask for magnified near
+   pixels (N3).
+4. Only if still needed: screen-space contact/near ray-marched shadow (N4).
+
+**Gate:**
+- Player confirms the close-ground view is acceptable; if a new shader/resolution step
+  is added, stock-clock `perf_test.py` shows no unacceptable frame-time loss.
+- **Yes -> STOP.** If no, continue only to Gate 6 for grazing/far residual.
+
+**Result if stopped:** close-ground blockiness reduced to an accepted level with
+documented cost.
+
+---
+
+## Gate 6 — Shadow clear cost (optional perf follow-up)
+
+**Trigger only if:** profiling shows the full 2048x2048x3 clear (~0.8-0.9 ms)
+meaningfully affects the target scene, or near-only 2x is kept and its cost needs
+trimming.
+
+**Goal:** Clear only the active per-layer rect instead of the whole allocation.
+
+**Work:** per-layer rect clear in `runtime/src/gfx/deko/surfaces.cpp` / clear path;
+fallback to full clear where a rect clear is unavailable.
+
+**Gate:**
+- Clear pass time drops toward the old 1024 class (~0.2-0.3 ms); no visual change;
+  tests pass.
+- **Yes -> STOP.** If no, accept the cost and stop unless frame time is still over
+  budget.
+
+**Result if stopped:** near-only 2x kept at lower fixed cost.
+
+---
+
+## Gate 7 — Extreme grazing/far footprints (fallback only)
+
+**Trigger only if:** far/grazing views still show waves after the above and the player
+considers them unacceptable.
+
+**Goal:** Add shadow-map LOD or a prefiltered visibility fallback for footprints beyond
+the fixed tap cap.
+
+**Work:** mip/prefiltered copy or equivalent designed for the compare sampler's limits
+(one mip, no anisotropy); progressive blur with distance, near stays mip 0.
+
+**Gate:**
+- Far/grazing aliasing acceptable; no LOD seam popping; performance measured.
+- **Yes -> STOP.** If no, document as an accepted known limitation with measurements.
+
+**Result if stopped:** either fixed within budget or explicitly documented as out of
+scope.
+
+---
+
+## Final deliverable for each stopped gate
+
+- the specific change kept;
+- host test results and NRO/console verification;
+- trace/profile numbers proving the targeted artifact is gone;
+- the player's "good enough" confirmation;
+- known residual issues explicitly listed but not pursued.
+
+**Global stop condition:** once the player says the current shadow stability is good
+enough at any gate, no remaining gates are implemented.

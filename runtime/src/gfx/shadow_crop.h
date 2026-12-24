@@ -13,7 +13,8 @@
 // roll) for a fixed slice shape: camera orientation no longer changes the side. A coarse
 // geometric ladder with growth headroom and a two-sided deadband keeps band changes from
 // re-rasterising the map every step; the held side is never smaller than this frame's need.
-// The light-space depth span is held the same way, centred on the current slice, so D16
+// The light-space depth span is held the same way (with more headroom and a longer
+// consecutive-low window for its camera-yaw variation), centred on the current slice, so D16
 // quantisation and the normalized caster bias do not breathe with camera orientation/band.
 //
 // This is an internal Default fix, not a player option. The game's mDiameter is restored after
@@ -30,23 +31,28 @@ struct ShadowCropBounds {
     float center_x = 0.0f, center_y = 0.0f;
     float near_center_x = 0.0f, near_center_y = 0.0f;  // near plane of the slice (closest receivers)
     float extent_x = 0.0f, extent_y = 0.0f, depth = 0.0f;
+    float diameter = 0.0f;  // max projected corner-pair distance (rotation-invariant depth bound)
 };
 
 struct ShadowCropParams {
     float stepsPerOctave = 8.0f;  // ladder: 8 steps a doubling (9.1% a step)
     float shrinkSteps = 6.0f;     // shrink only >~41% below the held side (factor 0.594)
-    float headroom = 1.25f;       // growth target ladder(peak * headroom): absorbs a boom change
-    uint64_t windowSteps = 45;    // 1.5 s at 30 Hz; 0 = instantaneous peak
+    float headroom = 1.25f;       // growth/shrink target ladder(need * headroom): absorbs a boom change
+    uint64_t windowSteps = 45;    // consecutive steps below the deadband before shrinking (1.5 s at 30 Hz)
+    // The light-space depth span needs to absorb camera-yaw changes at a fixed band (the
+    // mode-2 light axes are world-fixed, so the slice's z extent still varies as the camera
+    // turns). Give it more headroom and a longer consecutive-low window so it does not
+    // shrink and regrow across one orbit.
+    float depthHeadroom = 1.5f;
+    uint64_t depthWindowSteps = 90;  // 3 s at 30 Hz
 };
 
 struct ShadowCropState {
     float held = 0.0f;        // side last written to mDiameter (0 = not set yet)
-    float peak = 0.0f;        // largest need in the current window
-    uint64_t window = ~0ull;  // logic step the window started at
+    uint64_t low_since = ~0ull;  // logic step the current below-deadband run started (~0 = none)
     // Held light-space depth span (mode-2 projection z row); same ladder/headroom/deadband.
     float held_depth = 0.0f;
-    float peak_depth = 0.0f;
-    uint64_t window_depth = ~0ull;
+    uint64_t low_since_depth = ~0ull;
     // Texel-grid anchor (projected clip space, world-fixed while the side is constant): a grid
     // boundary near the slice's near plane; on a side change the old boundary nearest the new
     // near-plane centre is kept so a resize does not jump the grid at the near/middle seam.
@@ -67,6 +73,7 @@ inline bool shadow_crop_slice_bounds(const float corners[8][3], const float tran
     float min_x = INFINITY, max_x = -INFINITY, min_y = INFINITY, max_y = -INFINITY;
     float min_z = INFINITY, max_z = -INFINITY;
     float near_x = 0.0f, near_y = 0.0f;
+    float px[8], py[8], pz[8];
     for (int i = 0; i < 8; i++) {
         const float x = corners[i][0], y = corners[i][1], z = corners[i][2];
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
@@ -78,14 +85,22 @@ inline bool shadow_crop_slice_bounds(const float corners[8][3], const float tran
         const float cz = projection[8] * lx + projection[9] * ly + projection[10] * lz + projection[11];
         const float cw = projection[12] * lx + projection[13] * ly + projection[14] * lz + projection[15];
         if (!(std::fabs(cw) > 1e-9f) || !std::isfinite(cw)) return false;
-        const float px = cx / cw, py = cy / cw, pz = cz / cw;
-        if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return false;
-        if (i < 4) { near_x += px; near_y += py; }  // initializeGeometryFrustum: 0..3 near, 4..7 far
-        min_x = std::min(min_x, px); max_x = std::max(max_x, px);
-        min_y = std::min(min_y, py); max_y = std::max(max_y, py);
-        min_z = std::min(min_z, pz); max_z = std::max(max_z, pz);
+        px[i] = cx / cw; py[i] = cy / cw; pz[i] = cz / cw;
+        if (!std::isfinite(px[i]) || !std::isfinite(py[i]) || !std::isfinite(pz[i])) return false;
+        if (i < 4) { near_x += px[i]; near_y += py[i]; }  // initializeGeometryFrustum: 0..3 near, 4..7 far
+        min_x = std::min(min_x, px[i]); max_x = std::max(max_x, px[i]);
+        min_y = std::min(min_y, py[i]); max_y = std::max(max_y, py[i]);
+        min_z = std::min(min_z, pz[i]); max_z = std::max(max_z, pz[i]);
     }
+    float diameter = 0.0f;
+    for (int a = 0; a < 8; a++)
+        for (int b = a + 1; b < 8; b++) {
+            const float dx = px[a] - px[b], dy = py[a] - py[b], dz = pz[a] - pz[b];
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (std::isfinite(d2)) diameter = std::max(diameter, std::sqrt(d2));
+        }
     out.valid = true;
+    out.diameter = (std::isfinite(diameter) && diameter > 0.0f) ? diameter : 0.0f;
     out.min_x = min_x; out.max_x = max_x;
     out.min_y = min_y; out.max_y = max_y;
     out.min_z = min_z; out.max_z = max_z;
@@ -276,51 +291,52 @@ inline float shadow_crop_ladder(float value, float stepsPerOctave) {
     return ladder >= value ? ladder : std::nextafter(ladder, INFINITY);
 }
 
-// Windowed ladder/headroom/deadband hold for one value (side or depth span). First use and
-// shrink use the tight ladder (keeps density); growth when need exceeds the held value uses the
-// headroom target so small band changes are absorbed; shrink waits for the peak to fall past
-// the shrink deadband for the window. Never below `need`.
-inline float shadow_crop_hold_value(float& held, float& peak, uint64_t& window, float need, uint64_t step,
-                                    const ShadowCropParams& params) {
+// Windowed ladder/headroom/deadband hold for one value (side or depth span). First use uses
+// the tight ladder (keeps density); growth when need exceeds the held value uses the headroom
+// target so small band changes are absorbed; shrink needs `need` to stay past the shrink
+// deadband for `window_steps` consecutive logic steps, and also lands on the headroom ladder so
+// a small fluctuation does not immediately grow it back. Never below `need`.
+inline float shadow_crop_hold_value(float& held, uint64_t& low_since, float need, uint64_t step,
+                                    const ShadowCropParams& params, float headroom, uint64_t window_steps) {
     if (!shadow_crop_valid(need)) return need;
-    const uint64_t window_steps = params.windowSteps;
     if (!window_steps) return shadow_crop_ladder(need, params.stepsPerOctave);  // no window: no hold/headroom
-    const float headroom = (params.headroom > 1.0f && std::isfinite(params.headroom)) ? params.headroom : 1.0f;
-    bool new_window = false;
-    if (window == ~0ull || step < window || step - window >= window_steps) {
-        window = step;
-        peak = need;
-        new_window = true;
-    } else if (need > peak) {
-        peak = need;
-    }
-    const float ladder = shadow_crop_ladder(peak, params.stepsPerOctave);
-    const float grow_ladder = shadow_crop_ladder(peak * headroom, params.stepsPerOctave);
-    const float shrinkBelow = held * std::exp2(-params.shrinkSteps / params.stepsPerOctave);
+    if (!(headroom > 1.0f) || !std::isfinite(headroom)) headroom = 1.0f;
+    const float head_ladder = shadow_crop_ladder(need * headroom, params.stepsPerOctave);
     if (!shadow_crop_valid(held)) {
-        held = ladder;
+        held = shadow_crop_ladder(need, params.stepsPerOctave);
+        low_since = ~0ull;
     } else if (need > held) {
-        held = grow_ladder > need ? grow_ladder : need;
-        window = step;  // a growth starts the settle window; do not shrink it right away
-        peak = need;
-    } else if (new_window && shadow_crop_valid(shrinkBelow) && ladder < shrinkBelow) {
-        held = ladder;
+        held = head_ladder > need ? head_ladder : need;
+        low_since = ~0ull;
+    } else {
+        const float shrink_below = held * std::exp2(-params.shrinkSteps / params.stepsPerOctave);
+        if (!(need < shrink_below)) {
+            low_since = ~0ull;
+        } else {
+            if (low_since == ~0ull || step < low_since) low_since = step;
+            if (step - low_since >= window_steps) {
+                if (head_ladder < held) held = head_ladder;
+                low_since = ~0ull;
+            }
+        }
     }
     if (!(held >= need)) held = need;  // never smaller than this frame's need
     return held;
 }
 
-// Side to write for `need` at 30 Hz logic step `step`: windowed peak on the ladder, never below
-// `need`.
+// Side to write for `need` at 30 Hz logic step `step`: windowed ladder/headroom hold, never
+// below `need`.
 inline float shadow_crop_apply(ShadowCropState& state, float need, uint64_t step,
                                const ShadowCropParams& params = {}) {
-    return shadow_crop_hold_value(state.held, state.peak, state.window, need, step, params);
+    return shadow_crop_hold_value(state.held, state.low_since, need, step, params, params.headroom,
+                                  params.windowSteps);
 }
 
 // Held light-space depth span for `need` (the current slice's light-space z extent).
 inline float shadow_crop_apply_depth(ShadowCropState& state, float need, uint64_t step,
                                      const ShadowCropParams& params = {}) {
-    return shadow_crop_hold_value(state.held_depth, state.peak_depth, state.window_depth, need, step, params);
+    return shadow_crop_hold_value(state.held_depth, state.low_since_depth, need, step, params,
+                                  params.depthHeadroom, params.depthWindowSteps);
 }
 
 }  // namespace render

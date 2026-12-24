@@ -3638,8 +3638,19 @@ extern "C" void hook_027C8270(Cpu* c) {
             const bool z_diag = std::fabs(cp[8]) < 1e-5f && std::fabs(cp[9]) < 1e-5f &&
                                 std::fabs(cp[14]) < 1e-5f && std::fabs(cp[15] - 1.0f) < 1e-5f;
             if (z_diag && std::fabs(cp[10]) > 1e-12f && std::isfinite(cp[10]) && std::isfinite(cp[11])) {
-                const float need_depth = 2.0f / std::fabs(cp[10]);
+                float need_depth = 2.0f / std::fabs(cp[10]);
                 const float cz = -cp[11] / cp[10];
+                // Same rotation-invariant depth need as the mode-2 cascades: the slice's projected
+                // 3D diameter covers every camera orientation at this band, so the near map's
+                // depth span (and its normalized caster bias) stops breathing while turning.
+                CropSlice near_slice;
+                if (read_crop_slice(ctx, near_slice) && near_slice.bounds.valid) {
+                    const float slice_need = std::max(near_slice.bounds.depth, near_slice.bounds.diameter);
+                    // A degenerate/non-orthographic demo camera can project the slice far too
+                    // large; keep the game's clipped-workspace depth span in that case.
+                    if (slice_need > need_depth && slice_need <= need_depth * 4.0f && std::isfinite(slice_need))
+                        need_depth = slice_need;
+                }
                 if (need_depth > 0.0f && std::isfinite(need_depth) && std::isfinite(cz)) {
                     std::lock_guard<std::mutex> lock(g_crop_lock);
                     if (g_crop_state.size() > 16) g_crop_state.clear();
@@ -3697,7 +3708,13 @@ extern "C" void hook_027C8270(Cpu* c) {
         changed = state.held != before;
         if (!(use >= need) || !std::isfinite(use)) use = need;  // never below the slice's footprint
         if (have_slice) {
-            depth_need = slice.bounds.depth;
+            // Use the slice's projected 3D diameter as the depth-span need: it is invariant under
+            // camera yaw/pitch/roll for a fixed band, unlike the light-axis z extent (which
+            // changes ~2x while turning in place and made the hold shrink/regrow). The diameter
+            // still covers every orientation; it is within ~1.1-1.5x the tight z extent
+            // (D16 step ~0.05-0.7 world units, far below the cascade texel sizes). The patch is
+            // centred on the current slice z bounds and never below them.
+            depth_need = std::max(slice.bounds.depth, slice.bounds.diameter);
             if (depth_need > 0.0f && std::isfinite(depth_need)) {
                 depth_before = state.held_depth;
                 depth_use = render::shadow_crop_apply_depth(state, depth_need, interp::logic_steps());

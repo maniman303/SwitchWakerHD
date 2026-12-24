@@ -33,6 +33,9 @@ records and still describe removed modes as if they existed:
 [shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md),
 [shadow-multipass-rewrite.md](shadow-multipass-rewrite.md).
 
+Stop-at-each-gate stabilization plan and acceptance criteria:
+[shadow-stabilization-plan.md](shadow-stabilization-plan.md).
+
 Near/middle detail mismatch and pop-in root causes and implementation review:
 [shadow-near-middle-detail.md](shadow-near-middle-detail.md).
 Close-to-ground magnified shadow staircasing (vanilla issue) and the new fix directions
@@ -250,7 +253,13 @@ The stable crop geometry, side/depth holds and near grid snap are applied to the
 cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** and the
 Dev tab's **Shadow stability improvements** option are on (both default on; commits `79ad3cd`
 and `df12cfd`). The mode-2 crop is computed from the unclipped frustum slice
-(`mWorkspace.mCorners`), not from the clipped caster-bounds workspace:
+(`mWorkspace.mCorners`), not from the clipped caster-bounds workspace. Console verification
+2026-12-25: a scripted Outset-village rotation/walk produced 18 `[shadow-crop]` events before
+the depth-need fix (middle depth span ping-ponging `3158 -> 4096 -> 1878 -> 2435 -> 3158 ->
+4096 -> 1448 ...`) and 5 after the bench load (one load-reset per context plus one middle
+resize when the band changed), with near/middle/far translation and depth scales held across an
+84-row `B` trace (`cp0`, `cp5`, `cp10` each 1 unique value per context), 0 failed shaders and
+stock clocks.
 
 - the side (`shadow_crop_stable_side`) is the slice's 3D diameter (largest corner-to-corner
   distance), times the 1.06 coverage margin; that is invariant under all camera rotations (yaw,
@@ -258,12 +267,21 @@ and `df12cfd`). The mode-2 crop is computed from the unclipped frustum slice
   projected bounds centre covers the whole slice (non-orthographic light projections use the
   same diameter);
 - the side is held per `ShadowContext` on an 8-step-per-octave ladder with a 1.5 s (45 logic
-  step) peak window: first use and shrink use the tight ladder, growth past the held side uses
-  the 1.25 headroom ladder, and shrink waits for the ~41% (6-step) deadband; the held side is
-  never below the current need;
+  step) consecutive-below-deadband window: first use uses the tight ladder, growth past the
+  held side and shrink use the 1.25 headroom ladder, and shrink waits for the ~41% (6-step)
+  deadband to hold for the whole window; the held side is never below the current need. The
+  depth span's own hold has the 1.5 headroom / 90-step window described above;
 - the light-space depth span (the projection z row) is held the same way, centred on the
   current full-slice z bounds with the held span (never below the slice's depth), so D16 depth
-  quantisation and the normalized caster bias do not breathe with camera orientation/band;
+  quantisation and the normalized caster bias do not breathe with camera orientation/band.
+  Since 2026-12-25 its **need** is the slice's projected 3D corner diameter
+  (`max(bounds.depth, bounds.diameter)`), which is invariant under camera yaw/pitch/roll for a
+  fixed band, instead of the light-axis z extent (which changed ~2x while turning in place and
+  made the hold shrink and regrow). The depth hold uses 1.5 headroom and a 90-step (3 s)
+  consecutive-below-deadband window, and shrinks onto the headroom ladder; the near mode-1
+  depth span uses the same diameter need. Like the rest of this crop work it is gated by both
+  **Consistent shadow detail** and the Dev tab's **Shadow stability improvements**, so
+  `shadowstability 0` disables it for an A/B;
 - after the original call the hook patches `mCroppedProjection` rows 0/1/2 to the full-slice
   centre, held side and held depth span, before the caller composes `mSecondProjection`; the
   crop centre is snapped to a world-fixed texel grid anchored at the slice's near-plane centre
@@ -541,7 +559,7 @@ Known limits of the filter (do not treat as fixed):
   middle detail or fixes bias mismatch; future work is A/B'd after console verification.
 - The near cascade's fitted **scale** (mode 1) is still the game's live fit (not held): camera
   yaw/band changes still resize/re-orient that fit; only its translation is snapped to host
-  texels and its depth span is held.
+  texels and its depth span is held (now on the rotation-invariant slice diameter).
 - **Close-to-ground blocky staircasing** is a vanilla magnification issue (present with the
   stability option and Consistent shadow detail off): when the camera is low, the near
   cascade's texel (~0.45-0.91 world units) covers several screen pixels on the ground between
