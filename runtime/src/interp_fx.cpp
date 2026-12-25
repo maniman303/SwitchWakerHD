@@ -3655,8 +3655,46 @@ extern "C" void hook_027C8270(Cpu* c) {
             float cp[16];
             for (int i = 0; i < 16; i++) cp[i] = (float)ldf32(ctx + kShadowCtxCroppedProjection + uint32_t(i * 4));
             float snapped[16];
-            for (int i = 0; i < 16; i++) snapped[i] = cp[i];
-            if (render::shadow_crop_snap_ortho_translation(snapped, float(nearPixels), float(nearPixels))) {
+            bool snapped_ok = false;
+            CropSlice near_slice;
+            const bool have_slice = read_crop_slice(ctx, near_slice) && near_slice.bounds.valid;
+            // Hold the near mode-1 fitted x/y extents on the same ladder/headroom/consecutive-low
+            // policy as the mode-2 crop side. The game's live fit re-scales the near rectangle on
+            // camera yaw/band changes, re-rasterising the near map and breathing the near texel
+            // metric used by the middle caster-bias scaling.
+            if (have_slice && near_slice.bounds.extent_x > 0.0f && near_slice.bounds.extent_y > 0.0f &&
+                std::isfinite(near_slice.bounds.extent_x) && std::isfinite(near_slice.bounds.extent_y)) {
+                std::lock_guard<std::mutex> lock(g_crop_lock);
+                if (g_crop_state.size() > 16) g_crop_state.clear();
+                render::ShadowCropState& state = g_crop_state[ctx];
+                const float before_x = state.held_x, before_y = state.held_y;
+                const float need_x = near_slice.bounds.extent_x, need_y = near_slice.bounds.extent_y;
+                const float use_x = render::shadow_crop_apply_x(state, need_x, interp::logic_steps());
+                const float use_y = render::shadow_crop_apply_y(state, need_y, interp::logic_steps());
+                if (use_x >= need_x && use_y >= need_y && std::isfinite(use_x) && std::isfinite(use_y)) {
+                    float candidate[16];
+                    for (int i = 0; i < 16; i++) candidate[i] = cp[i];
+                    if (render::shadow_crop_patch_projection_xy(near_slice.bounds, near_slice.projection, use_x, use_y,
+                                                                near_slice.bounds.center_x, near_slice.bounds.center_y,
+                                                                candidate) &&
+                        render::shadow_crop_snap_ortho_translation(candidate, float(nearPixels), float(nearPixels))) {
+                        for (int i = 0; i < 16; i++) snapped[i] = candidate[i];
+                        snapped_ok = true;
+                        if (state.held_x != before_x || state.held_y != before_y)
+                            LOG("[shadow-crop] %08X near fit %.1f x %.1f -> %.1f x %.1f (need %.1f x %.1f, band far %.1f)",
+                                ctx, double(before_x > 0.0f ? before_x : need_x),
+                                double(before_y > 0.0f ? before_y : need_y), double(use_x), double(use_y),
+                                double(need_x), double(need_y),
+                                double((float)ldf32(ctx + kShadowCtxMaxDepth)));
+                    }
+                }
+            }
+            if (!snapped_ok) {
+                for (int i = 0; i < 16; i++) snapped[i] = cp[i];
+                if (render::shadow_crop_snap_ortho_translation(snapped, float(nearPixels), float(nearPixels)))
+                    snapped_ok = true;
+            }
+            if (snapped_ok) {
                 stf32(ctx + kShadowCtxCroppedProjection + 0 * 4, snapped[0]);
                 stf32(ctx + kShadowCtxCroppedProjection + 3 * 4, snapped[3]);
                 stf32(ctx + kShadowCtxCroppedProjection + 5 * 4, snapped[5]);
@@ -3670,8 +3708,7 @@ extern "C" void hook_027C8270(Cpu* c) {
                 // Same rotation-invariant depth need as the mode-2 cascades: the slice's projected
                 // 3D diameter covers every camera orientation at this band, so the near map's
                 // depth span (and its normalized caster bias) stops breathing while turning.
-                CropSlice near_slice;
-                if (read_crop_slice(ctx, near_slice) && near_slice.bounds.valid) {
+                if (have_slice) {
                     const float slice_need = std::max(near_slice.bounds.depth, near_slice.bounds.diameter);
                     // A degenerate/non-orthographic demo camera can project the slice far too
                     // large; keep the game's clipped-workspace depth span in that case.

@@ -45,11 +45,17 @@ struct ShadowCropParams {
     // shrink and regrow across one orbit.
     float depthHeadroom = 1.5f;
     uint64_t depthWindowSteps = 90;  // 3 s at 30 Hz
+    // The near mode-1 fit keeps the tight ladder: its texel size is the close-ground sharpness
+    // limit, so no headroom coarsening there.
+    float nearHeadroom = 1.0f;
 };
 
 struct ShadowCropState {
     float held = 0.0f;        // side last written to mDiameter (0 = not set yet)
     uint64_t low_since = ~0ull;  // logic step the current below-deadband run started (~0 = none)
+    // Held near mode-1 fitted x/y extents (separate per axis: the near fit is anisotropic).
+    float held_x = 0.0f, held_y = 0.0f;
+    uint64_t low_since_x = ~0ull, low_since_y = ~0ull;
     // Held light-space depth span (mode-2 projection z row); same ladder/headroom/deadband.
     float held_depth = 0.0f;
     uint64_t low_since_depth = ~0ull;
@@ -246,6 +252,31 @@ inline bool shadow_crop_patch_projection(const ShadowCropBounds& b, const float 
     return true;
 }
 
+// Patch only the x/y rows of a mode-1 fitted projection (correction * light projection) to a
+// rectangular full-slice crop centred on (center_x, center_y) with the given x/y extents. Rows
+// 2/3 are left as in `out` so the existing depth hold can patch the z row afterwards.
+inline bool shadow_crop_patch_projection_xy(const ShadowCropBounds& b, const float projection[16],
+                                            float extent_x, float extent_y, float center_x, float center_y,
+                                            float out[16]) {
+    if (!b.valid || !projection || !out || !(extent_x > 0.0f) || !(extent_y > 0.0f) ||
+        !std::isfinite(extent_x) || !std::isfinite(extent_y) || !std::isfinite(center_x) ||
+        !std::isfinite(center_y))
+        return false;
+    for (int i = 0; i < 16; i++)
+        if (!std::isfinite(projection[i]) || !std::isfinite(out[i])) return false;
+    const float scale_x = 2.0f / extent_x;
+    const float scale_y = 2.0f / extent_y;
+    const float trans_x = -2.0f * center_x / extent_x;
+    const float trans_y = -2.0f * center_y / extent_y;
+    for (int c = 0; c < 4; c++) {
+        out[0 * 4 + c] = scale_x * projection[0 * 4 + c] + trans_x * projection[3 * 4 + c];
+        out[1 * 4 + c] = scale_y * projection[1 * 4 + c] + trans_y * projection[3 * 4 + c];
+    }
+    for (int i = 0; i < 8; i++)
+        if (!std::isfinite(out[i])) return false;
+    return true;
+}
+
 // Snap a mode-1 fitted projection's x/y translation to whole host map texels so the near
 // cascade's world texel grid stops sliding while walking. The fitted projection maps its
 // rectangle tightly to [-1, 1]; expand both sides by two texels (margin 1 + 2/N) so the
@@ -329,6 +360,18 @@ inline float shadow_crop_hold_value(float& held, uint64_t& low_since, float need
 inline float shadow_crop_apply(ShadowCropState& state, float need, uint64_t step,
                                const ShadowCropParams& params = {}) {
     return shadow_crop_hold_value(state.held, state.low_since, need, step, params, params.headroom,
+                                  params.windowSteps);
+}
+
+// Held near mode-1 fitted x/y extents.
+inline float shadow_crop_apply_x(ShadowCropState& state, float need, uint64_t step,
+                                 const ShadowCropParams& params = {}) {
+    return shadow_crop_hold_value(state.held_x, state.low_since_x, need, step, params, params.nearHeadroom,
+                                  params.windowSteps);
+}
+inline float shadow_crop_apply_y(ShadowCropState& state, float need, uint64_t step,
+                                 const ShadowCropParams& params = {}) {
+    return shadow_crop_hold_value(state.held_y, state.low_since_y, need, step, params, params.nearHeadroom,
                                   params.windowSteps);
 }
 

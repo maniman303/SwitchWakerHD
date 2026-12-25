@@ -471,6 +471,36 @@ int main() {
         assert(close(steps, std::round(steps), 1e-3f));
     }
 
+    // ---- near mode-1 fitted x/y extent hold and rectangular xy patch
+    {
+        ShadowCropState s;
+        ShadowCropParams p;
+        const float hx0 = shadow_crop_apply_x(s, 1000.0f, 100, p);
+        const float hy0 = shadow_crop_apply_y(s, 400.0f, 100, p);
+        assert(hx0 >= 1000.0f && hy0 >= 400.0f && on_ladder(hx0) && on_ladder(hy0));
+        assert(shadow_crop_apply_x(s, 1010.0f, 101, p) == hx0);
+        assert(shadow_crop_apply_y(s, 405.0f, 101, p) == hy0);
+        const float hx1 = shadow_crop_apply_x(s, hx0 + 10.0f, 102, p);
+        assert(hx1 > hx0 && hx1 >= (hx0 + 10.0f) * p.nearHeadroom && hx1 < (hx0 + 10.0f) * p.headroom &&
+               on_ladder(hx1));
+        assert(shadow_crop_apply_y(s, hy0 + 10.0f, 102, p) > hy0);
+
+        float corners[8][3];
+        make_corners(corners);
+        float unit[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        ShadowCropBounds b;
+        assert(shadow_crop_slice_bounds(corners, unit, identity, b));
+        float cp[16] = {0.01f, 0, 0, 5.0f, 0, 0.02f, 0, -7.0f, 0, 0, -0.003f, -9.0f, 0, 0, 0, 1};
+        const float keep10 = cp[10], keep11 = cp[11];
+        assert(shadow_crop_patch_projection_xy(b, identity, 8.0f, 4.0f, 1.0f, -2.0f, cp));
+        assert(close(cp[0], 0.25f) && close(cp[5], 0.5f));
+        assert(close(cp[3], -0.25f) && close(cp[7], 1.0f));
+        assert(cp[10] == keep10 && cp[11] == keep11);
+        assert(!shadow_crop_patch_projection_xy(b, identity, 0.0f, 4.0f, 0.0f, 0.0f, cp));
+        assert(!shadow_crop_patch_projection_xy(b, identity, 8.0f, std::nanf(""), 0.0f, 0.0f, cp));
+    }
+
     // ---- a stable band holds the side; a real drop settles to the headroom ladder
     {
         ShadowCropState s;

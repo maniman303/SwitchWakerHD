@@ -83,6 +83,20 @@ consecutive-low policy as the crop side.
 preserve coverage, whole-texel translation snap, depth-span diameter hold; add host
 tests in `shadow_crop_test.cpp`.
 
+**Status (2026-12-25):** implemented and console-verified: `shadow_crop_patch_projection_xy`,
+`shadow_crop_apply_x/y`, and the near `hook_027C8270` hold of the full-slice projected x/y
+extents with the existing snap + depth hold; gated by **Consistent shadow detail** +
+Dev **Shadow stability improvements**. Near headroom is 1.0 (tight ladder) to keep close-ground
+near sharpness; the held fit at Outset was 1024 x 608.9 for a 977.1 x 597.2 need (vs the game's
+~988 x 582 live fit). Host tests pass (`shadow_crop: ok`, `area_sample: ok`); native NRO built
+(`built build\switch-dk\wwhd.nro`) and deployed (`crc32 ok`). Scripted Outset rotation
+(yaw span ~356 deg) trace: 409 `B` rows, near and middle `cp0`/`cp5`/`cp10` each 1 unique value,
+0 failed shaders, stock clocks. `shadowstability 0` A/B: near `cp0`/`cp5`/`cp10` 54/53/54 unique
+values during the same turn, and `[shadow-filter] ... far crossfade off, coarse box off`; restored
+on. Player visual check pending. Note: far `cp10` still changed (82 unique) during the turn
+because the far cascade is deliberately excluded from the holds; revisit only if far shimmer is
+reported.
+
 **Gate:**
 - Near scale held at one value across a normal walk/turn; `[shadow-crop]` has no
   near churn; no clipping at map edges; player accepts turn/walk stability.

@@ -12,7 +12,7 @@ below) whether this option is on or off, so the middle/far handoff stays the gam
 that gates the shadow stability work as one A/B switch: static near-only 2x resolution (near
 2048, middle/far 1024 at Original; off restores all layers at the player's **Shadow maps**
 scale), the `79ad3cd`/`df12cfd` full-slice mode-2 crop geometry with side/depth-span holds and
-grid anchor, the near mode-1 grid snap/depth hold, and the coarse-layer minimum filter box.
+grid anchor, the near mode-1 x/y extent hold/grid snap/depth hold, and the coarse-layer minimum filter box.
 Turning it off restores the previous live shadow crop/filter and the pre-2x resolution; the
 crossfade/bias from **Consistent shadow detail**, the receiver-plane bias (also gated by
 **Consistent shadow detail**), the split range guard (`baf1aa3`) and the older shadow fixes
@@ -100,9 +100,9 @@ Consistent shadow detail option:
   default on; both required for the crop/hold/near-snap changes):
   - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
     smoothstep over ±10% of the first split; see section 4);
-  - the stable mode-2 crop geometry, side/depth-span hold and near mode-1 grid snap for the
-    near and middle cascades (`gfx/shadow_crop.h`, `hook_027C8270`; see section 3.2); the
-    far/actor cascade keeps the game's crop/depth/bias in both option states;
+  - the stable mode-2 crop geometry, side/depth-span hold and near mode-1 x/y extent hold/grid
+    snap for the near and middle cascades (`gfx/shadow_crop.h`, `hook_027C8270`; see section
+    3.2); the far/actor cascade keeps the game's crop/depth/bias in both option states;
 - **Shadow stability improvements** (Dev tab A/B, default on) also gates the coarse-layer
   minimum filter box in the mask rewrite (see section 4);
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
@@ -300,6 +300,10 @@ stock clocks.
   `mCropOrigin*`/`mCropSpan*` are updated; the game's `mDiameter` is restored after the call,
   and the worker cull job calls the same hook/state;
 - the near cascade's mode-1 fit projection is also stabilised while the option is on: its x/y
+  extents are held per-axis from the full-slice projected bounds with the tight 1.0 headroom
+  ladder (preserving near sharpness; console-verified 2026-12-25: 1024 x 608.9 held for a
+  977.1 x 597.2 need, and near `cp0`/`cp5`/`cp10` single-valued across a 409-row ~356-degree
+  turn trace; `shadowstability 0` restores the live fit with 54/53/54 unique values), its x/y
   translation is snapped to whole host map texels (using `nearPixels`, with a 1 + 2/N side
   expansion so the snap cannot clip the fitted rectangle) so its texel grid no longer slides
   continuously while walking, and its light-space depth span is held the same way.
@@ -583,9 +587,12 @@ Known limits of the filter (do not treat as fixed):
   `docs/shadow-near-middle-implementation.md`). The footprint filter and coarse-layer box soften
   sampling aliasing and the crossfade hides the near/middle switch, but none recovers missing
   middle detail or fixes bias mismatch; future work is A/B'd after console verification.
-- The near cascade's fitted **scale** (mode 1) is still the game's live fit (not held): camera
-  yaw/band changes still resize/re-orient that fit; only its translation is snapped to host
-  texels and its depth span is held (now on the rotation-invariant slice diameter).
+- The near cascade's fitted **x/y extents** (mode 1) are now held per-axis from the full-slice
+  projected bounds with the tight 1.0 headroom ladder (2026-12-25, host tests and console trace
+  pass; player visual check pending), so camera yaw no longer re-scales the near rectangle; its
+  translation stays snapped to host texels and its depth span is held on the rotation-invariant
+  slice diameter. The light-view axes still turn with the camera (game behaviour), so a turn
+  still re-rasterises the map orientation.
 - **Close-to-ground blocky staircasing** is a vanilla magnification issue (present with the
   stability option and Consistent shadow detail off): when the camera is low, the near
   cascade's texel (~0.45-0.91 world units) covers several screen pixels on the ground between
@@ -618,7 +625,7 @@ Known limits of the filter (do not treat as fixed):
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
 | Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates near/middle mask crossfade, near/middle caster-bias scaling and the receiver-plane bias on layers 0/1, and is required for the stability crop/depth-span/near changes (the far/actor cascade is left on the game's values in both states); toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
-| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates static near-only 2x resolution plus the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 grid snap/depth hold, coarse-layer box floor, middle/far mask crossfade 25%); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants, clears the crop hold state and rescales the shadow map (`[shadow-map]` log); applies from the next shadow pass |
+| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | A/B switch saved in `settings.ini`; gates static near-only 2x resolution plus the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 x/y extent hold/grid snap/depth hold, coarse-layer box floor, middle/far mask crossfade 25%); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants, clears the crop hold state and rescales the shadow map (`[shadow-map]` log); applies from the next shadow pass |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowstability [0\|1]` | A/B: same as the Dev tab's Shadow stability improvements switch, not saved; reports on/off |
 | debug server `shadowuniform [0\|1]` | A/B: same as the Picture tab's Consistent shadow detail switch, not saved; reports on/off |

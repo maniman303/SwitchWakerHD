@@ -925,6 +925,14 @@ Changes:
   (`switchShadowStability`; `shadowstability 0` disables the crop/hold work, together with
   **Consistent shadow detail** via `stability = shadow_uniform() && shadow_stability()` in
   `hook_027C8270`).
+- Gate 1 follow-up (2026-12-25): the near mode-1 fitted x/y extents are held per-axis from the
+  full-slice projected bounds (`shadow_crop_apply_x/y`, `shadow_crop_patch_projection_xy`) on
+  the tight 1.0 headroom ladder, preserving the whole-texel translation snap and
+  rotation-invariant depth hold. `shadow_crop`/`area_sample` host tests pass; NRO built and
+  deployed (`crc32 ok`). Console scripted turn/walk: near/middle `cp0`/`cp5`/`cp10` each one
+  unique value over 409 trace rows; `shadowstability 0` A/B restored live near fit (54/53/54
+  unique) and logged `far crossfade off, coarse box off`; 0 failed shaders, stock clocks.
+  Player visual check pending; far cascade `cp10` still varies by design (excluded from holds).
 
 Checks (2026-12-25): `shadow_crop: ok`, `area_sample: ok`; native NRO built
 (`built build\switch-dk\wwhd.nro`) and deployed (`crc32 ok`) to the console. A scripted Outset
