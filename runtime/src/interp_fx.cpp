@@ -3632,8 +3632,9 @@ extern "C" void hook_027C8270(Cpu* c) {
         dimH = ld32(dims + 4);
     }
     const int allocPixels = render::shadow_map_pixels();
-    const int basePixels = render::shadow_base_map_pixels();
+    const int basePixels = render::shadow_base_map_pixels();  // far / actor layer
     const int nearPixels = render::shadow_near_map_pixels();
+    const int middlePixels = std::max(1, render::shadow_middle_map_pixels());
     // Both sets of stability fixes (79ad3cd full-slice crop/hold and df12cfd depth hold / near
     // grid snap / diameter side) are gated by Consistent shadow detail and the Dev tab's
     // "Shadow stability improvements" A/B option. The far/actor cascade (view 2) keeps its game
@@ -3647,6 +3648,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     }
     const bool stability = uniformStability;
     const bool farActor = is_far_shadow_context(ctx);
+    const int modePixels = std::max(1, farActor ? basePixels : middlePixels);
     const bool farCoverage = farActor && render::shadow_stability();
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
@@ -3744,14 +3746,15 @@ extern "C" void hook_027C8270(Cpu* c) {
         return;
     }
     bool dimFixed = false;
-    if (basePixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
+    if (modePixels > 0 && dims >= 0x10000000 && dims < 0x50000000 - 8) {
         if (dimW > 0 && dimH > 0 && dimW <= 0x10000 && dimH <= 0x10000 &&
-            (dimW != uint32_t(basePixels) || dimH != uint32_t(basePixels))) {
+            (dimW != uint32_t(modePixels) || dimH != uint32_t(modePixels))) {
             static std::atomic<int> logged{-1};
-            if (logged.exchange(basePixels) != basePixels)
-                LOG("[shadow-fit] map quantize %u x %u -> %d px (host shadow map texel grid)", dimW, dimH, basePixels);
-            st32(dims, uint32_t(basePixels));
-            st32(dims + 4, uint32_t(basePixels));
+            if (logged.exchange(modePixels) != modePixels)
+                LOG("[shadow-fit] map quantize %u x %u -> %d px (host shadow map texel grid)", dimW, dimH,
+                    modePixels);
+            st32(dims, uint32_t(modePixels));
+            st32(dims + 4, uint32_t(modePixels));
             dimFixed = true;
         }
     }
@@ -3759,8 +3762,8 @@ extern "C" void hook_027C8270(Cpu* c) {
     CropSlice slice;
     const bool applyStability = stability && !farActor;
     const bool have_slice = (applyStability || farCoverage) && read_crop_slice(ctx, slice);
-    const float snap_w = float(dimFixed ? basePixels : (dimW ? dimW : uint32_t(basePixels)));
-    const float snap_h = float(dimFixed ? basePixels : (dimH ? dimH : uint32_t(basePixels)));
+    const float snap_w = float(dimFixed ? modePixels : (dimW ? dimW : uint32_t(modePixels)));
+    const float snap_h = float(dimFixed ? modePixels : (dimH ? dimH : uint32_t(modePixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
     float depth_use = 0.0f, depth_need = 0.0f, depth_before = 0.0f;
     bool changed = false, depth_changed = false, diameterSet = false;
@@ -3883,30 +3886,11 @@ extern "C" void hook_027C8270(Cpu* c) {
             double((float)ldf32(ctx + kShadowCtxMaxDepth)));
 }
 
-// The near cascade's (cascade 0, mode 1) crop was held here for a while (its footprint turns with the camera,
-// so its map was re-rasterised while turning); the hold was reverted (docs/shadow-middle-pass-plan.md, 4 B):
-// it rewrote the crop's x/y rows of the drawn matrix and of the mask's, and the game's own numbers are used
-// again. The hook stays as a pass-through only so a build/gen translated while it was listed links; delete
-// it with the next translation.
-extern "C" void __attribute__((weak)) f_027C9AFC_orig(Cpu*);
-extern "C" void __attribute__((weak)) hook_027C9AFC(Cpu* c) {
-    if (f_027C9AFC_orig) f_027C9AFC_orig(c);
-}
-
 // hdLayerShadow drawShadowCascade (02737D54): pass-through only. The Continuous/Continuous+
-// four-cascade draw policy was removed; this weak hook stays so a build/gen translated while the hook
-// was listed still links (remove with the next translation).
+// four-cascade draw policy was removed; the current build/gen still calls this weak stub.
 extern "C" void __attribute__((weak)) f_02737D54_orig(Cpu*);
 extern "C" void hook_02737D54(Cpu* c) {
     if (f_02737D54_orig) f_02737D54_orig(c);
-}
-
-// hdLayerShadow's draw lists (drawShadowList, 027F1088) were hooked for Continuous once (skipping cascade 0's lists);
-// the engine's own list routine is shared with the layer's scene pass, so a house build/gen from that time still
-// calls this. It runs the function as it is. Weak, so code translated after (no hook, no f_027F1088_orig) links too.
-extern "C" void __attribute__((weak)) f_027F1088_orig(Cpu*);
-extern "C" void __attribute__((weak)) hook_027F1088(Cpu* c) {
-    if (f_027F1088_orig) f_027F1088_orig(c);
 }
 
 namespace {
@@ -3956,8 +3940,9 @@ void update_shadow_bias_scales(uint32_t layer) {
     const Metric near = metric(0), middle = metric(1);
     if (!near.ok || !middle.ok) return;
     const int nearPixels = render::shadow_near_map_pixels();
-    const int basePixels = render::shadow_base_map_pixels();
-    if (nearPixels <= 0 || basePixels <= 0) return;
+    const int basePixels = render::shadow_base_map_pixels();  // far / actor layer
+    const int middlePixels = render::shadow_middle_map_pixels();
+    if (nearPixels <= 0 || basePixels <= 0 || middlePixels <= 0) return;
     const bool fixedReference = render::shadow_stability();
     float nearUnits = 1.0f, units = 1.0f, nearSlope = 1.0f, middleSlope = 1.0f;
     if (fixedReference) {
@@ -3968,7 +3953,7 @@ void update_shadow_bias_scales(uint32_t layer) {
         units = render::shadow_bias_fixed_units(middle.span);
         nearSlope = float(nearPixels) / 1024.0f;
         const float slope = near.texel / middle.texel;
-        middleSlope = slope * float(basePixels) / 1024.0f;
+        middleSlope = slope * float(middlePixels) / 1024.0f;
         if (!(nearUnits > 0.0f) || !(units > 0.0f) || !(nearSlope > 0.0f) || !(middleSlope > 0.0f) ||
             !std::isfinite(nearUnits) || !std::isfinite(units) || !std::isfinite(nearSlope) ||
             !std::isfinite(middleSlope))
@@ -3980,7 +3965,7 @@ void update_shadow_bias_scales(uint32_t layer) {
         const float slope = near.texel / middle.texel;
         if (!(units > 0.0f) || !(slope > 0.0f) || !std::isfinite(units) || !std::isfinite(slope)) return;
         nearSlope = float(nearPixels) / 1024.0f;
-        middleSlope = slope * float(basePixels) / 1024.0f;
+        middleSlope = slope * float(middlePixels) / 1024.0f;
         if (!(nearSlope > 0.0f) || !(middleSlope > 0.0f) || !std::isfinite(nearSlope) || !std::isfinite(middleSlope))
             return;
         units = std::clamp(units, 0.02f, 4.0f);
@@ -3989,6 +3974,7 @@ void update_shadow_bias_scales(uint32_t layer) {
     }
     render::set_shadow_bias_scale(0, nearUnits, nearSlope);
     render::set_shadow_bias_scale(1, units, middleSlope);
+    float farSlope = middleSlope;
     if (capacity >= 3 && views < 0x50000000u - 0x5B4u * 3) {
         const Metric far = metric(2);
         if (far.ok && far.span > 0.0f && far.texel > 0.0f && std::isfinite(far.span) && std::isfinite(far.texel)) {
@@ -4001,16 +3987,30 @@ void update_shadow_bias_scales(uint32_t layer) {
             // middle (far world offset is still larger from its bigger span/texel, but no
             // uniform acne); with the far depth span held under stability it no longer
             // breathes as the camera turns, and the receiver-plane bias also runs on layer 2
-            // for footprint slope protection.
-            render::set_shadow_bias_scale(2, units, middleSlope);
+            // for footprint slope protection. When the middle layer renders at a different
+            // effective width (dev middle-2x ablation), scale far's slope by its own width so
+            // far's world slope reach stays at the same baseline.
+            const float slopeScale = float(basePixels) / float(middlePixels);
+            farSlope = middleSlope * slopeScale;
+            if (farSlope > 0.0f && std::isfinite(farSlope)) farSlope = std::clamp(farSlope, 0.02f, 4.0f);
+            else farSlope = middleSlope;
+            render::set_shadow_bias_scale(2, units, farSlope);
         }
     }
     static std::atomic<int> loggedReference{-1};
     const int referenceMode = fixedReference ? 1 : 0;
     if (loggedReference.exchange(referenceMode) != referenceMode)
-        LOG("[shadow-bias] reference %s: near units %.3f slope %.3f, middle/far units %.3f slope %.3f",
+        LOG("[shadow-bias] reference %s: near units %.3f slope %.3f, middle units %.3f slope %.3f, far units %.3f "
+            "slope %.3f (map px %d/%d/%d)",
             fixedReference ? "fixed world-space" : "near-relative", double(nearUnits), double(nearSlope),
-            double(units), double(middleSlope));
+            double(units), double(middleSlope), double(units), double(farSlope), nearPixels, middlePixels, basePixels);
+    if (middlePixels != basePixels) {
+        static std::atomic<uint64_t> loggedSplit{0};
+        const uint64_t splitKey = (uint64_t(uint32_t(middlePixels)) << 32) | uint32_t(basePixels);
+        if (loggedSplit.exchange(splitKey) != splitKey)
+            LOG("[shadow-bias] split map widths: near %d middle %d far %d, middle slope %.3f far slope %.3f",
+                nearPixels, middlePixels, basePixels, double(middleSlope), double(farSlope));
+    }
 }
 }  // namespace
 
@@ -4024,7 +4024,8 @@ extern "C" void hook_02736C10(Cpu* c) {
     // A build/gen translated before this hook was listed has no 027C8270 original: the map texel snap
     // cannot run. Say so once rather than look like a fix that does nothing (tools/recomp/hooks.txt;
     // make_sd.py translates with it).
-    if (!f_027C8270_orig && (render::shadow_map_pixels() != 1024 || render::shadow_near_map_pixels() != 1024)) {
+    if (!f_027C8270_orig && (render::shadow_map_pixels() != 1024 || render::shadow_near_map_pixels() != 1024 ||
+                             render::shadow_middle_map_pixels() != 1024 || render::shadow_base_map_pixels() != 1024)) {
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true))
             LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "

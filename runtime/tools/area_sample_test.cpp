@@ -571,6 +571,182 @@ void test_shadow_filter_rewrite() {
     assert(wrongStmt == wrongStmtBefore);
 }
 
+void test_shadow_ablate() {
+    using render::shadow_ablation::kLookup3x3;
+    using render::shadow_ablation::kLookupFootprint;
+    using render::shadow_ablation::kLookupSingle;
+    using render::shadow_ablation::kMiddle2x;
+    using render::shadow_ablation::kNormalClamp;
+    using render::shadow_ablation::kNormalOffsetOff;
+    using render::shadow_ablation::kReceiverOwn;
+
+    // parser / names
+    uint32_t bits = 0;
+    assert(render::shadow_ablation::parse("receiver-own+middle-2x", bits) && bits == (kReceiverOwn | kMiddle2x));
+    assert(render::shadow_ablation::parse("0x2b", bits) && bits == 0x2bu);
+    assert(render::shadow_ablation::parse("2b", bits) && bits == 0x2bu);
+    assert(render::shadow_ablation::parse("0", bits) && bits == 0);
+    assert(render::shadow_ablation::parse("none", bits) && bits == 0);
+    assert(!render::shadow_ablation::parse("bogus", bits));
+    assert(render::shadow_ablation::describe(kReceiverOwn | kLookup3x3) == "receiver-own+lookup-3x3");
+
+    const std::string farthestStrict =
+        "R2i.z = floatBitsToInt(mul_nonIEEE1(intBitsToFloat(backupReg1i), -(intBitsToFloat(uf_remappedPS[0].x))));\n";
+    const std::string farthestPlain =
+        "R2i.z = floatBitsToInt(-(intBitsToFloat(uf_remappedPS[0].x)) * intBitsToFloat(backupReg1i));\n";
+    const std::string normalStrict =
+        "R126i.z = floatBitsToInt(mul_nonIEEE(intBitsToFloat(R126i.z), intBitsToFloat(PS0i)));\n";
+    const std::string normalPlain =
+        "R126i.z = floatBitsToInt(intBitsToFloat(R126i.z) * intBitsToFloat(PS0i));\n";
+    const std::string exportLine =
+        "passPixelColor0 = vec4(intBitsToFloat(R4i.x), intBitsToFloat(R4i.y), intBitsToFloat(R4i.z), intBitsToFloat(R4i.x));\n";
+    auto makeMask = [&](const std::string& far, const std::string& normal, bool offset) {
+        std::string s = kGlslSrc;
+        std::string body = far + normal;
+        if (offset) body += "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));\n";
+        body += exportLine;
+        s.insert(s.rfind("}"), body);
+        return s;
+    };
+
+    // receiver-own matches both the strict decompiler spelling and the plain saved-mask spelling;
+    // it installs the shared own-depth/normal helpers (no depth key) and shifts the varyings.
+    for (const bool strict : {true, false}) {
+        std::string src = makeMask(strict ? farthestStrict : farthestPlain,
+                                   strict ? normalStrict : normalPlain, true);
+        assert(rewrite_shadow_receiver(src, kReceiverOwn));
+        assert(src.find("float wwhdOwnDepth(") < src.find("void main("));
+        assert(src.find("vec3 wwhdOwnNormal(") < src.find("void main("));
+        assert(src.find("wwhdShadowKey") == std::string::npos);
+        assert(src.find("R2i.z = floatBitsToInt(wwhdOwnDepth(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x), "
+                        "intBitsToFloat(uf_remappedPS[0].y)));") != std::string::npos);
+        assert(src.find("vec3 wwhdN = wwhdOwnNormal(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x), "
+                        "intBitsToFloat(uf_remappedPS[0].y), wwhdSem0.xy,") != std::string::npos);
+        assert(src.find("ivec2(gl_FragCoord.xy / 0.750000 + 0.001)") != std::string::npos);
+        assert(src.find("vec4 wwhdSem0 = passParameterSem0 + dFdx(passParameterSem0) * wwhdShift.x + "
+                        "dFdy(passParameterSem0) * wwhdShift.y;") != std::string::npos);
+        assert(src.find(exportLine) != std::string::npos);
+    }
+
+    // normal-offset off / clamp, alone and combined with receiver-own
+    {
+        const std::string base = makeMask(farthestStrict, normalStrict, true);
+        std::string off = base;
+        assert(rewrite_shadow_receiver(off, kNormalOffsetOff));
+        assert(off.find("PV0ix = 0;") != std::string::npos);
+        assert(off.find("20.0 * intBitsToFloat(R2i.w)") == std::string::npos);
+        std::string clamp = base;
+        assert(rewrite_shadow_receiver(clamp, kNormalClamp));
+        assert(clamp.find("PV0ix = floatBitsToInt(min(20.0 * intBitsToFloat(R2i.w), 2.0));") != std::string::npos);
+        std::string both = base;
+        assert(rewrite_shadow_receiver(both, kReceiverOwn | kNormalOffsetOff));
+        assert(both.find("wwhdOwnDepth(") != std::string::npos && both.find("PV0ix = 0;") != std::string::npos);
+    }
+
+    // fail closed: a missing anchor leaves the source unchanged
+    {
+        std::string missingNormal = kGlslSrc;
+        missingNormal.insert(missingNormal.rfind("}"), farthestStrict + exportLine);
+        const std::string before = missingNormal;
+        assert(!rewrite_shadow_receiver(missingNormal, kReceiverOwn) && missingNormal == before);
+        std::string missingOffset = makeMask(farthestStrict, normalStrict, false);
+        const std::string beforeOffset = missingOffset;
+        assert(!rewrite_shadow_receiver(missingOffset, kNormalOffsetOff) && missingOffset == beforeOffset);
+        std::string unchanged = makeMask(farthestStrict, normalStrict, true);
+        const std::string beforeUnchanged = unchanged;
+        assert(rewrite_shadow_receiver(unchanged, 0) && unchanged == beforeUnchanged);
+    }
+
+    // lookup ablation bits and 3-way layer dispatch (middle-2x shape)
+    const std::string mask =
+        "uniform sampler2DArrayShadow textureUnitPS1;\n"
+        "void main() {\n"
+        "ivec4 R0i = ivec4(0); ivec4 R1i = ivec4(0); ivec4 R2i = ivec4(0); ivec4 R3i = ivec4(0); ivec4 R127i = ivec4(0);\n"
+        "R0i.x = floatBitsToInt(intBitsToFloat(R127i.z) + intBitsToFloat(R127i.w));\n"
+        "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));\n"
+        "R3i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))));\n"
+        "R0i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))));\n"
+        "}\n";
+    const ShadowFilterConfig low = shadow_filter_config(1024);
+    const ShadowFilterConfig high = shadow_filter_config(2048);
+    const auto count = [](const std::string& s, const std::string& what) {
+        size_t n = 0;
+        for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + what.size())) n++;
+        return n;
+    };
+    {
+        std::string single = mask;
+        assert(rewrite_shadow_area(single, 1.0f / 1024.0f, low, 0.0f, true, {}, 1.0f, true, 0.0f, {}, 0.0f,
+                                   kLookupSingle) == 2);
+        assert(single.find("const bool wwhdLookupSingle = true;") != std::string::npos);
+        assert(single.find("const bool wwhdLookup3x3 = false;") != std::string::npos);
+        assert(single.find("const bool wwhdForceFootprint = false;") != std::string::npos);
+        assert(single.find("if (wwhdLookupSingle) return texture(t, p);") != std::string::npos);
+        assert(single.find("if (!wwhdForceFootprint && coarse && smax <= boxLimit - 0.5)") != std::string::npos);
+        std::string box = mask;
+        assert(rewrite_shadow_area(box, 1.0f / 1024.0f, low, 0.0f, true, {}, 1.0f, true, 0.0f, {}, 0.0f, kLookup3x3) == 2);
+        assert(box.find("const bool wwhdLookup3x3 = true;") != std::string::npos);
+        assert(box.find("if (wwhdLookup3x3) return wwhdShadowBox(t, p, ts);") != std::string::npos);
+        assert(box.find("float biasRadius = (coarse || wwhdLookup3x3) ? 1.5 : 1.0;") != std::string::npos);
+        std::string footprint = mask;
+        assert(rewrite_shadow_area(footprint, 1.0f / 1024.0f, low, 0.0f, true, {}, 1.0f, true, 0.0f, {}, 0.0f,
+                                   kLookupFootprint) == 2);
+        assert(footprint.find("const bool wwhdForceFootprint = true;") != std::string::npos);
+        assert(footprint.find("if (!(smax > (wwhdForceFootprint ? 0.5 : 2.0)))") != std::string::npos);
+        assert(footprint.find("return wwhdForceFootprint && coarse ? wwhdShadowBox(t, p, ts) : texture(t, p);") !=
+               std::string::npos);
+        assert(footprint.find("if (!wwhdForceFootprint && coarse && smax < boxLimit + 0.5) {") != std::string::npos);
+        // baseline stays byte-for-byte the legacy source shape: no ablation bools/branches
+        std::string baseline = mask;
+        assert(rewrite_shadow_area(baseline, 1.0f / 1024.0f, low) == 2);
+        assert(baseline.find("wwhdLookupSingle") == std::string::npos);
+        assert(baseline.find("wwhdForceFootprint") == std::string::npos);
+        assert(baseline.find("if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);") !=
+               std::string::npos);
+        // the clamped normal-offset form still matches the lookup rewrite shape
+        std::string clamped = mask;
+        const std::string offsetLine = "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));";
+        clamped.replace(clamped.find(offsetLine), offsetLine.size(),
+                        "PV0ix = floatBitsToInt(min(20.0 * intBitsToFloat(R2i.w), 2.0));");
+        assert(rewrite_shadow_area(clamped, 1.0f / 1024.0f, low) == 2);
+        assert(clamped.find("wwhdShadowWide(textureUnitPS1") != std::string::npos);
+        assert(clamped.find("floatBitsToInt(min(20.0 * intBitsToFloat(R2i.w), 2.0))") != std::string::npos);
+    }
+    {
+        // Original middle-2x: alloc 2048 (near & middle 2048, far 1024), three-way dispatch
+        std::string split = mask;
+        assert(rewrite_shadow_area(split, 1.0f / 2048.0f, high, 0.0f, true, low, 0.5f, true, 0.0f, high, 1.0f,
+                                   0, 2048, 2048) == 2);
+        assert(split.find("const float wwhdNearUvRatio = 1;") != std::string::npos);
+        assert(split.find("const float wwhdMiddleUvRatio = 1;") != std::string::npos);
+        assert(split.find("const float wwhdFarUvRatio = 0.5;") != std::string::npos);
+        assert(split.find("const float wwhdCoarseUvRatio") == std::string::npos);
+        assert(split.find("float wwhdShadowKernelMiddle(") != std::string::npos);
+        assert(split.find("float wwhdShadowKernelFar(") != std::string::npos);
+        assert(split.find("if (p.z < 0.5) return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);") != std::string::npos);
+        assert(split.find("if (p.z < 1.5) return wwhdShadowKernelMiddle(t, p, dUvX, dUvY, dwdx, dwdy);") != std::string::npos);
+        assert(split.find("return wwhdShadowKernelFar(t, p, dUvX, dUvY, dwdx, dwdy);") != std::string::npos);
+        assert(split.find("if (p.z < 0.5) p.xy *= wwhdNearUvRatio;") != std::string::npos);
+        assert(split.find("else if (p.z < 1.5) p.xy *= wwhdMiddleUvRatio;") != std::string::npos);
+        assert(split.find("else p.xy *= wwhdFarUvRatio;") != std::string::npos);
+        assert(count(split, "const float texels = 2048;") == 2 && count(split, "const float texels = 1024;") == 1);
+        assert(count(split, "const int taps = 12;") == 2 && count(split, "const int taps = 8;") == 1);
+        assert(count(split, "const float strength = 1.25;") == 2 &&
+               count(split, "const float strength = 1.00;") == 1);
+    }
+    {
+        // stability off + middle-2x: near is 1024 in a 2048 allocation (needs its own UV ratio)
+        std::string split = mask;
+        assert(rewrite_shadow_area(split, 1.0f / 2048.0f, low, 0.0f, true, low, 0.5f, true, 0.0f, high, 1.0f,
+                                   0, 1024, 2048) == 2);
+        assert(split.find("const float wwhdNearUvRatio = 0.5;") != std::string::npos);
+        assert(split.find("const float wwhdMiddleUvRatio = 1;") != std::string::npos);
+        assert(split.find("const float wwhdFarUvRatio = 0.5;") != std::string::npos);
+        assert(count(split, "const float texels = 1024;") == 2 && count(split, "const float texels = 2048;") == 1);
+        assert(count(split, "const int taps = 8;") == 2 && count(split, "const int taps = 12;") == 1);
+    }
+}
+
 void test_ao_contact() {
     // the SSAO occlusion pass's depth-difference scale, seven times in the game's body
     std::string glsl = "void main() {\n"
@@ -627,6 +803,7 @@ int main() {
     test_gather_grid();
     test_shadow_edges();
     test_shadow_filter_rewrite();
+    test_shadow_ablate();
     test_ao_contact();
     test_classification();
     std::puts("area_sample: ok");

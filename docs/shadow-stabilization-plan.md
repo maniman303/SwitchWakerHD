@@ -11,6 +11,63 @@ records: [shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-id
 [shadow-far-edge-waves.md](shadow-far-edge-waves.md),
 [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
+Detailed pivot findings and the ready diagnostic/implementation spec:
+[shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
+
+## Course correction after the Dec 23-25 fixes (why visible impact stayed small)
+
+The recent fixes (crop/near-fit/depth-span holds, far depth hold, fixed constant-bias
+reference with the D16 receiver floor, crossfade/consistency work) fixed **shadow-map-state**
+problems: grid/scale drift, projection breathing, self-shadow acne and cascade consistency.
+They are verified in traces (e.g. all three `cp0`/`cp5`/`cp10` single-valued during a turn),
+but they do not change the dominant edge artifact for three reasons:
+
+1. **Most anti-aliasing code is bypassed in the shipped Default resolution regime.**
+   Default Original now uses near 2048 / middle 1024 / far 1024. At Outset the middle crop
+   side is ~4466.7, so one middle map texel is ~4.36 world units. The captured failure view
+   had a world footprint of ~9.7 world units per 960x540 mask pixel (4.21 host texels on the
+   old 4608 Continuous+ map at 10623.7 side); at Default 1024 that is only
+   `smax = 9.7 / 4.36 = 2.23` host texels/pixel (good angle: ~1.16). The mask kernel returns
+   the fixed 3x3 coarse box for `smax <= boxLimit - 0.5 = 2.5`, so the footprint-aware kernel
+   runs only on extreme grazing pixels; the near layer returns a single 2x2 compare at
+   `smax <= 2`. The v2 filter was validated at 4.21 texels/px on removed 4608-map modes; the
+   shipped Default sits mostly in the magnified/box regime where that filter is not exercised.
+2. **The remaining artifact is a screen-space sampling/reconstruction problem, not map-state
+   drift.** The shadow mask is a 960x540 screen-space pass over a 1280x720 scene, with a
+   single receiver per mask pixel reconstructed from a 2x2 scene-depth gather (farthest of
+   four depths) and the game's normal offset `20 * (1 - |N.L|)^9` (up to 20 world units, i.e.
+   ~4.6 middle-map texels). That lookup is view-dependent: as the camera translates/rotates,
+   the reconstructed position/normal can jump, moving a thin shadow sample discontinuously
+   across the map even when the shadow map itself is completely static. The robust
+   own-depth/own-normal path (`wwhdOwnDepth`/`wwhdOwnNormal` in `area_sample.h`) exists only
+   for the optional depth-aware blur twins, not the primary mask.
+3. **We optimized what our instrumentation could see.** `shadowtrace` logs CPU-side
+   projections/crops, which are now stable; it cannot see the mask's receiver reconstruction,
+   the actual active filter branch, or screen-space aliasing. We had no per-mechanism visual
+   metric, so changes were bundled and judged as a whole; the artifact's dominant share is in
+   a stage no recent fix touched.
+
+### Pivot (diagnose by ablation before more fixes)
+
+Add one diagnostic build with independent dev-only A/B switches and test each at the
+reported camera angle/terrain view:
+
+1. **Receiver path:** game max-depth/normal + normal offset vs `wwhdOwnDepth`/`wwhdOwnNormal`
+   in the primary mask vs normal offset off/clamped. If this removes most shimmer, make the
+   robust receiver reconstruction the fix.
+2. **Lookup/filter:** game single compare vs current 3x3 coarse box vs forced footprint kernel
+   (lower box limit) vs shadow map resolution: near+middle 2048 in the existing 2048
+   allocation (far 1024) — no extra VRAM — to separate resolution from filtering.
+3. **Mask resolution:** render the shadow mask at output resolution (1280x720) instead of
+   960x540, or bypass the blur chain, to quantify screen-space alias share.
+4. **Map state (control):** `shadowstability 0/1` and `shadowuniform 0/1`; expected minimal
+   visual change on the base shimmer, confirming the map-state fixes are not the lever.
+
+Only after ablation identifies the largest share should code be changed: expected highest-win
+order is primary-mask own-depth/normal reconstruction, then middle-map effective resolution /
+mask resolution, then temporal filtering. Bias/crop work should stay frozen except for
+regressions.
+
 ## A/B gating rule
 
 Every stabilization change must sit behind a Dev-tab option so the player can A/B
@@ -18,8 +75,13 @@ it in the game: the existing **Shadow stability improvements** (`switchShadowSta
 default on, behind **Show developer options**, debug server `shadowstability [0|1]`),
 or a new Dev-tab A/B checkbox for a change that must be tested separately. Turning it
 off restores the previous behavior. No player-facing option is added for a stability
-fix; the changes must not be always-on outside the Dev switch. The current
-depth-span/hold change is under **Shadow stability improvements** together with
+fix; the changes must not be always-on outside the Dev switch. **Decision (2026-12-25):
+all new shadow changes use the existing shared options and no extra checkbox: stability
+changes (map resolution, mask lookup/filter, crop/holds) go behind the single Dev option
+**Shadow stability improvements**; continuity changes (crossfade/bias, receiver reconstruction,
+normal offset) go behind the single shared **Consistent shadow detail** (shadow continuity)
+option. The diagnostic ablation bits are grouped the same way and filtered by their option.**
+The current depth-span/hold change is under **Shadow stability improvements** together with
 **Consistent shadow detail** (`stability = shadow_uniform() && shadow_stability()` in
 `hook_027C8270`); `shadowstability 0` disables it.
 

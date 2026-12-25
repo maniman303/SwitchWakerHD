@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -19,6 +20,7 @@
 #include "../build_info.h"
 #include "../frame_profile.h"
 #include "../gfx/switch_renderer.h"
+#include "../gfx/shadow_ablate.h"
 #include "../shadow_trace.h"
 #include "../gfx/deko/frame_pacing.h"
 #include "../gfx/deko/dk_shaders.h"
@@ -462,6 +464,34 @@ debugsrv::Reply shadowuniform(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_uniform(a[0] != "0");
     return debugsrv::ok(std::string("shadowuniform ") + (gfxsw::shadow_uniform() ? "on" : "off"));
 }
+// "shadowablate [bits|names]": dev-only diagnostic ablation bits for the sun shadow pipeline
+// (docs/shadow-pivot-implementation-plan.md; not saved, 0 = shipped picture; continuity bits
+// active only while Consistent shadow detail is on, stability bits only while the shared Dev
+// option Shadow stability improvements is on)
+debugsrv::Reply shadowablate(const debugsrv::Args& a) {
+    if (!a.empty() && a[0] != "status") {
+        std::string text;
+        for (size_t i = 0; i < a.size(); i++) text += (i ? " " : "") + a[i];
+        uint32_t bits = 0;
+        if (!render::shadow_ablation::parse(text, bits))
+            return debugsrv::err("shadowablate [bits|names]  names: receiver-own normal-off normal-clamp (Consistent "
+                                 "shadow detail), lookup-single lookup-3x3 lookup-footprint middle-2x (Shadow stability "
+                                 "improvements); join with +, or hex/0");
+        gfxsw::set_shadow_ablate(bits);
+    }
+    const uint32_t bits = gfxsw::shadow_ablate();
+    const uint32_t stored = gfxsw::shadow_ablate_requested();
+    char out[320];
+    if (bits == stored)
+        std::snprintf(out, sizeof out, "shadowablate 0x%X (%s)", bits, render::shadow_ablation::describe(bits).c_str());
+    else
+        std::snprintf(out, sizeof out,
+                      "shadowablate active 0x%X (%s), stored 0x%X (%s; continuity bits need Consistent shadow detail, "
+                      "stability bits need Shadow stability improvements)",
+                      bits, render::shadow_ablation::describe(bits).c_str(), stored,
+                      render::shadow_ablation::describe(stored).c_str());
+    return debugsrv::ok(std::string(out));
+}
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
@@ -624,6 +654,10 @@ void start() {
                           shadowstability);
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
+    debugsrv::add_command("shadowablate",
+                          "shadowablate [bits|names]  (diagnostic) sun shadow ablation bits (continuity bits need "
+                          "Consistent shadow detail, stability bits need Shadow stability improvements)",
+                          shadowablate);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

@@ -2,6 +2,7 @@
 // windowed ladder/headroom hold.
 #include "gfx/shadow_crop.h"
 #include "gfx/shadow_bias.h"
+#include "gfx/shadow_ablate.h"
 
 #include <cassert>
 #include <cmath>
@@ -520,6 +521,35 @@ int main() {
         for (int i = 0; i < 2 * 45; i++) shrunk = shadow_crop_apply(s, 5500.0f, step + uint64_t(i), p);
         assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
         assert(shrunk == shadow_crop_ladder(5500.0f * p.headroom, kSteps));
+    }
+
+    // ---- per-layer shadow map scales (near-only 2x + dev middle-2x ablation)
+    {
+        using render::shadow_ablation::active_bits;
+        using render::shadow_ablation::kAll;
+        using render::shadow_ablation::kContinuityBits;
+        using render::shadow_ablation::kMiddle2x;
+        using render::shadow_ablation::kStabilityBits;
+        using render::shadow_ablation::layer_scales;
+        assert(active_bits(false, false, kAll) == 0);
+        assert(active_bits(true, false, kAll) == kStabilityBits);
+        assert(active_bits(false, true, kAll) == kContinuityBits);
+        assert(active_bits(true, true, kAll) == kAll);
+        const auto s = layer_scales(1.0f, true, 0);
+        assert(s.nearPixels == 2048 && s.middlePixels == 1024 && s.farPixels == 1024 && s.allocPixels == 2048);
+        const auto m = layer_scales(1.0f, true, kMiddle2x);
+        assert(m.nearPixels == 2048 && m.middlePixels == 2048 && m.farPixels == 1024 && m.allocPixels == 2048);
+        const auto fast = layer_scales(0.5f, true, 0);
+        assert(fast.nearPixels == 1024 && fast.middlePixels == 512 && fast.farPixels == 512 && fast.allocPixels == 1024);
+        const auto fastm = layer_scales(0.5f, true, kMiddle2x);
+        assert(fastm.nearPixels == 1024 && fastm.middlePixels == 1024 && fastm.farPixels == 512 && fastm.allocPixels == 1024);
+        const auto high = layer_scales(2.0f, true, kMiddle2x);
+        assert(high.nearPixels == 2048 && high.middlePixels == 2048 && high.farPixels == 2048 && high.allocPixels == 2048);
+        const auto unst = layer_scales(1.0f, false, 0);
+        assert(unst.nearPixels == 1024 && unst.middlePixels == 1024 && unst.farPixels == 1024 && unst.allocPixels == 1024);
+        // shared Dev option off: the middle-2x bit is inactive too
+        const auto unstm = layer_scales(1.0f, false, kMiddle2x);
+        assert(unstm.nearPixels == 1024 && unstm.middlePixels == 1024 && unstm.farPixels == 1024 && unstm.allocPixels == 1024);
     }
 
     // ---- fixed world-space constant bias units reference

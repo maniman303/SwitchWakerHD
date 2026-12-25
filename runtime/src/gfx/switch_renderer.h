@@ -2,6 +2,7 @@
 // tab (overlay/overlay.cpp), the saved options (platform/settings_switch.cpp) and the capture combo
 // (platform/input_switch.cpp). gfx/deko defines these functions.
 #pragma once
+#include <cstdint>
 #include <string>
 
 namespace gfxsw {
@@ -29,6 +30,13 @@ void set_shadow_uniform(bool on);
 // crop + side/depth holds, near grid snap/depth hold, coarse-layer minimum filter box
 bool shadow_stability();
 void set_shadow_stability(bool on);
+// dev-only diagnostic sun-shadow ablation bits (gfx/shadow_ablate.h; not saved, default 0):
+// 0 receiver-own, 1 normal-off, 2 normal-clamp (continuity; require Consistent shadow detail),
+// 3 lookup-single, 4 lookup-3x3, 5 lookup-footprint, 6 middle-2x (stability; require Shadow
+// stability improvements). shadow_ablate() returns active, shadow_ablate_requested() stored.
+uint32_t shadow_ablate();
+uint32_t shadow_ablate_requested();
+void set_shadow_ablate(uint32_t bits);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

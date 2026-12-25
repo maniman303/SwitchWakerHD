@@ -45,6 +45,7 @@
 #include "Cafe/HW/Latte/Renderer/OpenGL/OpenGLRenderer.h"
 #include "gfx/area_sample.h"
 #include "gfx/renderer.h"  // render::shadow_map_pixels (the sun shadow mask)
+#include "gfx/shadow_ablate.h"
 #include "gx2/gx2.h"
 #include "gx2/gx2_cmd.h"
 #include "platform/host.h"
@@ -102,7 +103,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 35;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 37;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
@@ -114,6 +115,8 @@ constexpr uint32_t kTransVersion = 35;  // (this fork, #37) 2: exact keys (varia
                                         // 30: receiver bias limited to near/middle (far actor layer unchanged)
                                         // 31: middle/far mask crossfade (gated by the stability option)
                                         // 35: receiver bias 2-LSB D16 floor for fixed-reference caster bias
+                                        // 36: dev-only sun mask ablation bits and middle-layer map width/config
+                                        // 37: lookup shape check accepts the clamped normal-offset form
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1370,11 +1373,14 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const int allocPixels = std::max(1, render::shadow_map_pixels());
             const int basePixels = std::max(1, render::shadow_base_map_pixels());
             const int nearPixels = std::max(1, render::shadow_near_map_pixels());
+            const int middlePixels = std::max(1, render::shadow_middle_map_pixels());
             mask = 0x9E3779B97F4A7C15ull * uint64_t(allocPixels);
             mask ^= 0xD6E8FEB86659FD93ull * uint64_t(basePixels);
             mask ^= 0xA5A3564E27F8862Full * uint64_t(nearPixels);
+            mask ^= 0x94D049BB133111EBull * uint64_t(middlePixels);
             if (render::shadow_uniform()) mask ^= 0xD1B54A32D192ED03ull;
             if (render::shadow_stability()) mask ^= 0xA24BAED4963EE407ull;
+            mask ^= 0xDB4F0B9175AE2165ull * uint64_t(render::shadow_ablate());
         }
         return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
                 (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
@@ -1467,11 +1473,14 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         // docs/shadow-near-middle-implementation.md).
         if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) {
             const int allocPixels = std::max(1, render::shadow_map_pixels());
-            const int basePixels = std::max(1, render::shadow_base_map_pixels());
+            const int farPixels = std::max(1, render::shadow_base_map_pixels());
             const int nearPixels = std::max(1, render::shadow_near_map_pixels());
+            const int middlePixels = std::max(1, render::shadow_middle_map_pixels());
             const auto nearFilter = gfx::area_sample::shadow_filter_config(nearPixels);
-            const auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
-            const float coarseRatio = std::clamp(float(basePixels) / float(allocPixels), 0.0f, 1.0f);
+            const auto middleFilter = gfx::area_sample::shadow_filter_config(middlePixels);
+            const auto farFilter = gfx::area_sample::shadow_filter_config(farPixels);
+            const float middleRatio = std::clamp(float(middlePixels) / float(allocPixels), 0.0f, 1.0f);
+            const float farRatio = std::clamp(float(farPixels) / float(allocPixels), 0.0f, 1.0f);
             const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
             // The middle/far crossfade is disabled until the far cascade contains the same
             // caster content and aligned crop/bias as the middle cascade: blending the two
@@ -1481,16 +1490,25 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const float farCrossfade = 0.0f;
             const bool coarseBox = render::shadow_stability();
             const bool receiverBias = render::shadow_uniform();
-            const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
-                                                                       crossfade, coarseBox, baseFilter, coarseRatio,
-                                                                       receiverBias, farCrossfade);
+            const uint32_t ablate = render::shadow_ablate();
+            const uint32_t recvBits = ablate & render::shadow_ablation::kContinuityBits;
+            if (recvBits && !gfx::area_sample::rewrite_shadow_receiver(glsl, ablate))
+                LOG("[shadow-ablate] receiver/normal rewrite not applied (bits 0x%X): mask shape not matched",
+                    recvBits);
+            const int filtered = gfx::area_sample::rewrite_shadow_area(
+                glsl, 1.0f / float(allocPixels), nearFilter, crossfade, coarseBox, farFilter, farRatio,
+                receiverBias, farCrossfade, middleFilter, middleRatio, ablate, nearPixels, middlePixels);
+            if (!filtered && (ablate & render::shadow_ablation::kLookupBits))
+                LOG("[shadow-ablate] lookup rewrite not applied (bits 0x%X): mask shape not matched", ablate);
             LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
-                "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
-                "far crossfade %s, coarse box %s, receiver bias %s, %zu bytes",
-                nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
-                baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
+                "middle %d px (%d taps x %d rows, %.2fx), far %d px (%d taps x %d rows, %.2fx), image %d, "
+                "%d calls rewritten, crossfade %s, far crossfade %s, coarse box %s, receiver bias %s, "
+                "ablate 0x%X (%s), %zu bytes",
+                nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), middlePixels,
+                middleFilter.taps, middleFilter.minorTaps, double(middleFilter.strength), farPixels,
+                farFilter.taps, farFilter.minorTaps, double(farFilter.strength), allocPixels, filtered,
                 crossfade > 0.0f ? "10%" : "off", farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off",
-                receiverBias ? "on" : "off", glsl.size());
+                receiverBias ? "on" : "off", ablate, render::shadow_ablation::describe(ablate).c_str(), glsl.size());
         }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)

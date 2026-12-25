@@ -201,22 +201,34 @@ int grass_distance();
 void set_grass_distance(int distance);
 // The sun shadow map array's host image width in texels (the allocation: near-only static 2x
 // uses 2048 at Original; player Shadow maps scale still applies), and the effective per-layer
-// widths: middle/far render at 1024 * player scale, near at 1024 * min(2, player scale * 2).
+// widths: far renders at 1024 * player scale, near at 1024 * min(2, player scale * 2), and
+// middle at the far width unless the dev-only middle-2x ablation bit selects the near scale.
 int shadow_map_pixels();
 void set_shadow_map_pixels(int pixels);
-int shadow_base_map_pixels();
-int shadow_near_map_pixels();
-void set_shadow_layer_pixels(int base_pixels, int near_pixels);
+int shadow_base_map_pixels();    // far/actor layer (slice 2)
+int shadow_near_map_pixels();    // near layer (slice 0)
+int shadow_middle_map_pixels();  // middle layer (slice 1)
+void set_shadow_layer_pixels(int base_pixels, int near_pixels, int middle_pixels);
 float shadow_layer_scale(int layer);  // effective scale (relative to the guest 1024 map) for slice 0/1/2
-// Consistent shadow detail (Picture tab option, on by default): tight held mode-2 crop and the
-// near/middle mask crossfade (gfx/shadow_crop.h, gfx/area_sample.h). Off is the game's hard
-// handoff with the live crop side. Any thread; shader variants are invalidated on change.
+// Dev-only sun shadow ablation bits (gfx/shadow_ablate.h, docs/shadow-pivot-implementation-plan.md):
+// stored bits requested by WWHD_SHADOW_ABLATE / shadowablate; shadow_ablate() is the active mask:
+// stability bits require Shadow stability improvements and continuity bits require Consistent
+// shadow detail (the shared shadow continuity option). 0 is the shipped picture.
+uint32_t shadow_ablate();
+uint32_t shadow_ablate_requested();
+void set_shadow_ablate(uint32_t bits);
+// Consistent shadow detail (Picture tab option, on by default; the shared shadow continuity
+// option): tight held mode-2 crop and the near/middle mask crossfade (gfx/shadow_crop.h,
+// gfx/area_sample.h), near/middle caster-bias scaling and the receiver-plane bias, and the
+// continuity-group ablation bits (receiver/normal). Off is the game's hard handoff with the
+// live crop side. Any thread; shader variants are invalidated on change.
 bool shadow_uniform();
 void set_shadow_uniform(bool on);
-// Shadow stability improvements (Dev tab A/B option, on by default): the full-slice mode-2 crop
-// geometry with side/depth-span holds and grid anchor, the near mode-1 grid snap/depth hold,
-// and the coarse-layer minimum filter box. Off restores the previous live crop/filter for an A/B
-// test. Any thread; shader variants are invalidated on change.
+// Shadow stability improvements (Dev tab A/B option, on by default; the single shared dev
+// option): the full-slice mode-2 crop geometry with side/depth-span holds and grid anchor, the
+// near mode-1 grid snap/depth hold, the coarse-layer minimum filter box, the stability-group
+// ablation bits (lookup/filter and middle-2x resolution). Off restores the previous live
+// crop/filter for an A/B test. Any thread; shader variants are invalidated on change.
 bool shadow_stability();
 void set_shadow_stability(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both

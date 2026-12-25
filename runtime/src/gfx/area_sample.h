@@ -107,6 +107,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "shadow_ablate.h"
 
 namespace gfx::area_sample {
 
@@ -462,91 +463,145 @@ inline const std::string& twin_scale() {
     static const std::string scale = std::to_string(kShadowTwinScale);
     return scale;
 }
+struct SourceAnchor {
+    size_t at = std::string::npos, size = 0;
+    explicit operator bool() const { return at != std::string::npos; }
+};
+inline SourceAnchor find_source_anchor(const std::string& src, const char* const* forms, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        if (const size_t at = src.find(forms[i]); at != std::string::npos) return {at, std::strlen(forms[i])};
+    return {};
+}
+// The decompiler's strict multiply (mul_nonIEEE1/mul_nonIEEE) and the plain form saved in older mask dumps.
+inline SourceAnchor farthest_depth_anchor(const std::string& src) {
+    static const char* const kForms[] = {
+        "R2i.z = floatBitsToInt(mul_nonIEEE1(intBitsToFloat(backupReg1i), -(intBitsToFloat(uf_remappedPS[0].x))));",
+        "R2i.z = floatBitsToInt(-(intBitsToFloat(uf_remappedPS[0].x)) * intBitsToFloat(backupReg1i));",
+    };
+    return find_source_anchor(src, kForms, sizeof kForms / sizeof kForms[0]);
+}
+inline SourceAnchor normal_norm_anchor(const std::string& src) {
+    static const char* const kForms[] = {
+        "R126i.z = floatBitsToInt(mul_nonIEEE(intBitsToFloat(R126i.z), intBitsToFloat(PS0i)));",
+        "R126i.z = floatBitsToInt(intBitsToFloat(R126i.z) * intBitsToFloat(PS0i));",
+    };
+    return find_source_anchor(src, kForms, sizeof kForms / sizeof kForms[0]);
+}
+inline const std::string& own_receiver_helpers(bool key) {
+    static const std::string plain =
+        "// own depth and normal for the shadow mask receiver (runtime/src/gfx/area_sample.h)\n"
+        "float wwhdViewZ(sampler2D depth, ivec2 p, float c0x, float c0y) {\n"
+        "    p = clamp(p, ivec2(0), textureSize(depth, 0) - 1);\n"
+        "    return (1.0 / (1.0 - texelFetch(depth, p, 0).x * c0y)) * -c0x;\n"
+        "}\n"
+        "float wwhdOwnDepth(sampler2D depth, float c0x, float c0y) {\n"
+        "    return wwhdViewZ(depth, ivec2(gl_FragCoord.xy / " + twin_scale() + " + 0.001), c0x, c0y);\n"
+        "}\n"
+        "// the edge from P0 along one ray direction: forward, or backward where the forward neighbour is the\n"
+        "// discontinuity (its depth twice as far from P0's as the backward one's)\n"
+        "vec3 wwhdOwnEdge(sampler2D depth, ivec2 p, ivec2 o, vec2 r0, vec2 dr, float z0, float c0x, float c0y) {\n"
+        "    float zf = wwhdViewZ(depth, p + o, c0x, c0y), zb = wwhdViewZ(depth, p - o, c0x, c0y);\n"
+        "    vec3 p0 = vec3(r0 * z0, z0);\n"
+        "    if (abs(zf - z0) > 2.0 * abs(zb - z0)) return p0 - vec3((r0 - dr) * zb, zb);\n"
+        "    return vec3((r0 + dr) * zf, zf) - p0;\n"
+        "}\n"
+        "// N = cross(P2 - P0, P1 - P0) as the game builds it, from the pixel's own side of any silhouette\n"
+        "vec3 wwhdOwnNormal(sampler2D depth, float c0x, float c0y, vec2 r0, vec2 r1, vec2 r2, vec3 game) {\n"
+        // the change of the unmoved ray (the moved one, wwhdSem0, steps by a different amount per pixel)
+        "    mat2 j = mat2(dFdx(passParameterSem0.xy), dFdy(passParameterSem0.xy)) * " + twin_scale() +
+        ";  // the view ray's change per depth pixel\n"
+        "    if (abs(determinant(j)) < 1e-20) return game;\n"
+        "    mat2 ji = inverse(j);\n"
+        "    ivec2 o1 = ivec2(round(ji * (r1 - r0))), o2 = ivec2(round(ji * (r2 - r0)));\n"
+        "    if (o1 == ivec2(0) || o2 == ivec2(0) || o1 == o2) return game;\n"
+        "    ivec2 p = ivec2(gl_FragCoord.xy / " + twin_scale() + " + 0.001);\n"
+        "    float z0 = wwhdViewZ(depth, p, c0x, c0y);\n"
+        "    vec3 e1 = wwhdOwnEdge(depth, p, o1, r0, j * vec2(o1), z0, c0x, c0y);\n"
+        "    vec3 e2 = wwhdOwnEdge(depth, p, o2, r0, j * vec2(o2), z0, c0x, c0y);\n"
+        "    vec3 n = cross(e2, e1);\n"
+        "    float l = length(n);\n"
+        "    return l > 1e-12 ? n / l : game;\n"
+        "}\n";
+    static const std::string keyed = plain +
+        "// the depth key at 16 bits: (the fraction of a step for R, the 8-bit steps for A)\n"
+        "vec2 wwhdShadowKey(float z) {\n"
+        "    float k = clamp((log2(max(abs(z), 1e-6)) + 4.0) / 24.0, 0.0, 1.0) * 255.0;\n"
+        "    float steps = floor(k);\n"
+        "    return vec2(k - steps, steps / 255.0);\n"
+        "}\n";
+    return key ? keyed : plain;
+}
+// The pixel takes its depth from one scene pixel (wwhdOwnDepth): its rays (every varying) move to that pixel's
+// centre, so the position they rebuild lies on the surface that depth came from (off it, at an outline, the
+// pixel took the shadow of a point beside the object: a lit speck along a wall's top against the sky)
+inline void shift_varyings(std::string& src) {
+    const size_t open = src.find('{', src.find("void main("));
+    if (open == std::string::npos) return;
+    std::string body = src.substr(open + 1), header =
+        "\nvec2 wwhdShift = (floor(gl_FragCoord.xy / " + twin_scale() + " + 0.001) + 0.5) * " + twin_scale() +
+        " - gl_FragCoord.xy;\n";
+    for (int i = 0; i < 8; i++) {
+        const std::string name = "passParameterSem" + std::to_string(i), moved = "wwhdSem" + std::to_string(i);
+        bool used = false;
+        for (size_t at = body.find(name); at != std::string::npos; at = body.find(name, at + moved.size())) {
+            body.replace(at, name.size(), moved);
+            used = true;
+        }
+        if (used)
+            header += "vec4 " + moved + " = " + name + " + dFdx(" + name + ") * wwhdShift.x + dFdy(" + name +
+                      ") * wwhdShift.y;\n";
+    }
+    src = src.substr(0, open + 1) + header + body;
+}
 inline bool shadow_key(std::string& src) {
     const size_t entry = src.find("void main(");
-    const std::string farthest = "R2i.z = floatBitsToInt(mul_nonIEEE1(intBitsToFloat(backupReg1i), -(intBitsToFloat(uf_remappedPS[0].x))));";
-    const std::string normal = "R126i.z = floatBitsToInt(mul_nonIEEE(intBitsToFloat(R126i.z), intBitsToFloat(PS0i)));";
+    const SourceAnchor far = farthest_depth_anchor(src), norm = normal_norm_anchor(src);
     const ColourOutput out = find_colour_output(src, "vec4(intBitsToFloat(R4i.x), intBitsToFloat(R4i.y), intBitsToFloat(R4i.z), "
                                                      "intBitsToFloat(R4i.x))");
-    const size_t f = src.find(farthest), n = src.find(normal), ex = out.at;
-    if (entry == std::string::npos || f == std::string::npos || ex == std::string::npos || ex < f) return false;
-    const bool ownNormal = n != std::string::npos && n > f && n < ex;
+    const size_t ex = out.at;
+    if (entry == std::string::npos || !far || ex == std::string::npos || ex < far.at) return false;
+    const bool ownNormal = norm && norm.at > far.at && norm.at < ex;
     // the later places first, so the earlier positions stay valid
     src.replace(ex, out.size,
                 "vec2 wwhdKey = wwhdShadowKey(intBitsToFloat(R2i.z));\n" +
                     colour_output("vec4(wwhdKey.x, intBitsToFloat(R4i.y), intBitsToFloat(R4i.z), wwhdKey.y)", out.finite));
     if (ownNormal)  // the normalized N is (R127i.x, R127i.y, R126i.z) after this line
-        src.insert(n + normal.size(),
+        src.insert(norm.at + norm.size,
                    "\n{\n"
                    "vec3 wwhdN = wwhdOwnNormal(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x), intBitsToFloat(uf_remappedPS[0].y), "
                    "passParameterSem0.xy, intBitsToFloat(R1i.xy), intBitsToFloat(R2i.xy), "
                    "vec3(intBitsToFloat(R127i.x), intBitsToFloat(R127i.y), intBitsToFloat(R126i.z)));\n"
                    "R127i.x = floatBitsToInt(wwhdN.x); R127i.y = floatBitsToInt(wwhdN.y); R126i.z = floatBitsToInt(wwhdN.z);\n"
                    "}");
-    src.insert(f + farthest.size(),
+    src.insert(far.at + far.size,
                "\nR2i.z = floatBitsToInt(wwhdOwnDepth(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x),"
                " intBitsToFloat(uf_remappedPS[0].y)));");
-    src.insert(entry,
-               "// own depth, normal and depth key for the edge-aware shadow softening (runtime/src/gfx/area_sample.h)\n"
-               "float wwhdViewZ(sampler2D depth, ivec2 p, float c0x, float c0y) {\n"
-               "    p = clamp(p, ivec2(0), textureSize(depth, 0) - 1);\n"
-               "    return (1.0 / (1.0 - texelFetch(depth, p, 0).x * c0y)) * -c0x;\n"
-               "}\n"
-               "float wwhdOwnDepth(sampler2D depth, float c0x, float c0y) {\n"
-               "    return wwhdViewZ(depth, ivec2(gl_FragCoord.xy / " + twin_scale() + " + 0.001), c0x, c0y);\n"
-               "}\n"
-               "// the edge from P0 along one ray direction: forward, or backward where the forward neighbour is the\n"
-               "// discontinuity (its depth twice as far from P0's as the backward one's)\n"
-               "vec3 wwhdOwnEdge(sampler2D depth, ivec2 p, ivec2 o, vec2 r0, vec2 dr, float z0, float c0x, float c0y) {\n"
-               "    float zf = wwhdViewZ(depth, p + o, c0x, c0y), zb = wwhdViewZ(depth, p - o, c0x, c0y);\n"
-               "    vec3 p0 = vec3(r0 * z0, z0);\n"
-               "    if (abs(zf - z0) > 2.0 * abs(zb - z0)) return p0 - vec3((r0 - dr) * zb, zb);\n"
-               "    return vec3((r0 + dr) * zf, zf) - p0;\n"
-               "}\n"
-               "// N = cross(P2 - P0, P1 - P0) as the game builds it, from the pixel's own side of any silhouette\n"
-               "vec3 wwhdOwnNormal(sampler2D depth, float c0x, float c0y, vec2 r0, vec2 r1, vec2 r2, vec3 game) {\n"
-               // the change of the unmoved ray (the moved one, wwhdSem0, steps by a different amount per pixel)
-               "    mat2 j = mat2(dFdx(passParameterSem0.xy), dFdy(passParameterSem0.xy)) * " + twin_scale() +
-               ";  // the view ray's change per depth pixel\n"
-               "    if (abs(determinant(j)) < 1e-20) return game;\n"
-               "    mat2 ji = inverse(j);\n"
-               "    ivec2 o1 = ivec2(round(ji * (r1 - r0))), o2 = ivec2(round(ji * (r2 - r0)));\n"
-               "    if (o1 == ivec2(0) || o2 == ivec2(0) || o1 == o2) return game;\n"
-               "    ivec2 p = ivec2(gl_FragCoord.xy / " + twin_scale() + " + 0.001);\n"
-               "    float z0 = wwhdViewZ(depth, p, c0x, c0y);\n"
-               "    vec3 e1 = wwhdOwnEdge(depth, p, o1, r0, j * vec2(o1), z0, c0x, c0y);\n"
-               "    vec3 e2 = wwhdOwnEdge(depth, p, o2, r0, j * vec2(o2), z0, c0x, c0y);\n"
-               "    vec3 n = cross(e2, e1);\n"
-               "    float l = length(n);\n"
-               "    return l > 1e-12 ? n / l : game;\n"
-               "}\n"
-               "// the depth key at 16 bits: (the fraction of a step for R, the 8-bit steps for A)\n"
-               "vec2 wwhdShadowKey(float z) {\n"
-               "    float k = clamp((log2(max(abs(z), 1e-6)) + 4.0) / 24.0, 0.0, 1.0) * 255.0;\n"
-               "    float steps = floor(k);\n"
-               "    return vec2(k - steps, steps / 255.0);\n"
-               "}\n");
-    // the pixel takes its depth from one scene pixel (wwhdOwnDepth): its rays (every varying) move to that pixel's
-    // centre, so the position they rebuild lies on the surface that depth came from (off it, at an outline, the
-    // pixel took the shadow of a point beside the object: a lit speck along a wall's top against the sky)
-    const size_t open = src.find('{', src.find("void main("));
-    if (open != std::string::npos) {
-        std::string body = src.substr(open + 1), header =
-            "\nvec2 wwhdShift = (floor(gl_FragCoord.xy / " + twin_scale() + " + 0.001) + 0.5) * " + twin_scale() +
-            " - gl_FragCoord.xy;\n";
-        for (int i = 0; i < 8; i++) {
-            const std::string name = "passParameterSem" + std::to_string(i), moved = "wwhdSem" + std::to_string(i);
-            bool used = false;
-            for (size_t at = body.find(name); at != std::string::npos; at = body.find(name, at + moved.size())) {
-                body.replace(at, name.size(), moved);
-                used = true;
-            }
-            if (used)
-                header += "vec4 " + moved + " = " + name + " + dFdx(" + name + ") * wwhdShift.x + dFdy(" + name +
-                          ") * wwhdShift.y;\n";
-        }
-        src = src.substr(0, open + 1) + header + body;
-    }
+    src.insert(entry, own_receiver_helpers(true));
+    shift_varyings(src);
+    return true;
+}
+// Diagnostic receiver-own ablation: the primary mask's receiver uses one scene pixel's own depth
+// and the normal rebuilt on its own side of a silhouette (the same helpers the twins use), with
+// the game's export untouched (no depth key). Fails closed: source left unchanged when the
+// decompiled mask shape does not match.
+inline bool shadow_receiver_own(std::string& src) {
+    const size_t entry = src.find("void main(");
+    const SourceAnchor far = farthest_depth_anchor(src), norm = normal_norm_anchor(src);
+    if (entry == std::string::npos || !far || !norm || norm.at < far.at) return false;
+    std::string work = src;
+    work.insert(norm.at + norm.size,
+                "\n{\n"
+                "vec3 wwhdN = wwhdOwnNormal(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x), intBitsToFloat(uf_remappedPS[0].y), "
+                "passParameterSem0.xy, intBitsToFloat(R1i.xy), intBitsToFloat(R2i.xy), "
+                "vec3(intBitsToFloat(R127i.x), intBitsToFloat(R127i.y), intBitsToFloat(R126i.z)));\n"
+                "R127i.x = floatBitsToInt(wwhdN.x); R127i.y = floatBitsToInt(wwhdN.y); R126i.z = floatBitsToInt(wwhdN.z);\n"
+                "}");
+    work.insert(far.at + far.size,
+                "\nR2i.z = floatBitsToInt(wwhdOwnDepth(textureUnitPS0, intBitsToFloat(uf_remappedPS[0].x),"
+                " intBitsToFloat(uf_remappedPS[0].y)));");
+    work.insert(entry, own_receiver_helpers(false));
+    shift_varyings(work);
+    src.swap(work);
     return true;
 }
 }  // namespace detail
@@ -718,6 +773,28 @@ inline bool shadow_keyable(const std::string& glsl) {
     return detail::shadow_key(probe);
 }
 
+// Dev-only receiver ablation (docs/shadow-pivot-implementation-plan.md bits 0-2): the primary
+// mask can take its own depth/normal instead of the farthest-of-four gather + normal, and the
+// normal offset can be removed (bit 1) or capped at 2 world units (bit 2). All requested edits
+// apply to a copy; any missing exact mask anchor leaves src unchanged and returns false.
+inline bool rewrite_shadow_receiver(std::string& src, uint32_t ablate) {
+    const uint32_t bits = ablate & render::shadow_ablation::kContinuityBits;
+    if (!bits) return true;
+    std::string work = src;
+    if ((bits & render::shadow_ablation::kReceiverOwn) && !detail::shadow_receiver_own(work)) return false;
+    if (bits & (render::shadow_ablation::kNormalOffsetOff | render::shadow_ablation::kNormalClamp)) {
+        const std::string line = "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));";
+        const size_t at = work.find(line);
+        if (at == std::string::npos) return false;
+        if (bits & render::shadow_ablation::kNormalOffsetOff)
+            work.replace(at, line.size(), "PV0ix = 0;");
+        else
+            work.replace(at, line.size(), "PV0ix = floatBitsToInt(min(20.0 * intBitsToFloat(R2i.w), 2.0));");
+    }
+    src.swap(work);
+    return true;
+}
+
 // Built-in, always-on footprint-aware filter for the sun shadow mask (Default layout only; no
 // player option). The game's two dithered compares are each a single 2x2 bilinear depth-compare at
 // one UV; when a screen pixel's footprint on the shadow map is larger than 2 host texels (far
@@ -845,7 +922,9 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
-                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f) {
+                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f,
+                               const ShadowFilterConfig& middle_config = {}, float middle_uv_ratio = 0.0f,
+                               uint32_t ablate = 0, int near_pixels = 0, int middle_pixels = 0) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     if (!(far_crossfade_fraction >= 0.0f) || !std::isfinite(far_crossfade_fraction) || far_crossfade_fraction > 0.5f)
@@ -854,13 +933,23 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
                                      coarse_config.strength > 0.0f)
                                         ? coarse_config
                                         : config;
+    const ShadowFilterConfig mcfg = (middle_config.taps >= 2 && middle_config.minorTaps >= 2 &&
+                                     middle_config.strength > 0.0f)
+                                        ? middle_config
+                                        : ccfg;
     const float ratio = (coarse_uv_ratio > 0.0f && std::isfinite(coarse_uv_ratio) && coarse_uv_ratio <= 1.0f)
                             ? coarse_uv_ratio
                             : 1.0f;
+    const float mratio = (middle_uv_ratio > 0.0f && std::isfinite(middle_uv_ratio) && middle_uv_ratio <= 1.0f)
+                             ? middle_uv_ratio
+                             : ratio;
     const int taps = std::min(config.taps, 64);
     const int minorTaps = std::min(config.minorTaps, 64);
     const int coarseTaps = std::min(ccfg.taps, 64);
     const int coarseMinorTaps = std::min(ccfg.minorTaps, 64);
+    const int middleTaps = std::min(mcfg.taps, 64);
+    const int middleMinorTaps = std::min(mcfg.minorTaps, 64);
+    const uint32_t lookupAblate = ablate & render::shadow_ablation::kLookupBits;
     const std::string decl = "uniform sampler2DArrayShadow textureUnitPS";
     const size_t at = src.find(decl);
     if (at == std::string::npos) return 0;
@@ -874,9 +963,11 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     const size_t entry = src.find("void main(");
     if (entry == std::string::npos) return 0;
     const std::string from = "texture(textureUnitPS" + unit + ", vec4(";
-    // Both the normal-offset form (20.0 * normal shadow term) and the normal-offset-removed variant
-    // (PV0ix = 0) reach the same two texture calls; the shape check only needs the mask's base UV.
+    // Both the normal-offset form (20.0 * normal shadow term) and the normal-offset ablation
+    // variants (PV0ix = 0, or min(20.0 * normal shadow term, 2.0)) reach the same two texture
+    // calls; the shape check only needs the mask's base UV.
     if (src.find("floatBitsToInt(20.0 * intBitsToFloat(") == std::string::npos &&
+        src.find("floatBitsToInt(min(20.0 * intBitsToFloat(") == std::string::npos &&
         src.find("PV0ix = 0;") == std::string::npos)
         return 0;
     struct Hit {
@@ -940,17 +1031,48 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         if (markerPos == std::string::npos || mainBrace == std::string::npos) return 0;
     }
 
-    char texelLit[32], pixelsLit[32], coarsePixelsLit[32], ratioLit[32], strengthLit[32], coarseStrengthLit[32],
-        crossLit[32], farCrossLit[32];
+    char texelLit[32], ratioLit[32], middleRatioLit[32], strengthLit[32], coarseStrengthLit[32],
+        middleStrengthLit[32], crossLit[32], farCrossLit[32];
     const float mapPixels = texel > 0.0f ? 1.0f / texel : 1024.0f;
     std::snprintf(texelLit, sizeof texelLit, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
-    std::snprintf(pixelsLit, sizeof pixelsLit, "%.10g", double(mapPixels));
-    std::snprintf(coarsePixelsLit, sizeof coarsePixelsLit, "%.10g", double(mapPixels * ratio));
     std::snprintf(ratioLit, sizeof ratioLit, "%.10g", double(ratio));
+    std::snprintf(middleRatioLit, sizeof middleRatioLit, "%.10g", double(mratio));
     std::snprintf(strengthLit, sizeof strengthLit, "%.2f", double(config.strength));
     std::snprintf(coarseStrengthLit, sizeof coarseStrengthLit, "%.2f", double(ccfg.strength));
+    std::snprintf(middleStrengthLit, sizeof middleStrengthLit, "%.2f", double(mcfg.strength));
     std::snprintf(crossLit, sizeof crossLit, "%.4g", double(crossfade_fraction));
     std::snprintf(farCrossLit, sizeof farCrossLit, "%.4g", double(far_crossfade_fraction));
+    // Per-layer effective widths: the legacy near-only-2x path has near == allocation and
+    // middle == far (the same coarse sub-rect); bit 6 (or a near sub-rect) makes it 3-way.
+    const float nearPixels = near_pixels > 0 ? float(near_pixels) : mapPixels;
+    const float middlePixels = middle_pixels > 0 ? float(middle_pixels) : mapPixels * mratio;
+    const float farPixels = mapPixels * ratio;
+    const float nearRatio = (mapPixels > 0.0f && std::isfinite(mapPixels))
+                                ? std::clamp(nearPixels / mapPixels, 0.0f, 1.0f)
+                                : 1.0f;
+    const bool nearScaled = std::fabs(nearRatio - 1.0f) > 1e-4f;
+    const bool middleDiff = std::fabs(mratio - ratio) > 1e-6f || mcfg.taps != ccfg.taps ||
+                            mcfg.minorTaps != ccfg.minorTaps || std::fabs(mcfg.strength - ccfg.strength) > 1e-6f;
+    const bool threeWay = nearScaled || middleDiff;
+    char nearPixelsLit[32], middlePixelsLit[32], farPixelsLit[32], nearRatioLit[32];
+    std::snprintf(nearPixelsLit, sizeof nearPixelsLit, "%.10g", double(nearPixels));
+    std::snprintf(middlePixelsLit, sizeof middlePixelsLit, "%.10g", double(middlePixels));
+    std::snprintf(farPixelsLit, sizeof farPixelsLit, "%.10g", double(farPixels));
+    std::snprintf(nearRatioLit, sizeof nearRatioLit, "%.10g", double(nearRatio));
+    std::string lookupConsts;
+    if (lookupAblate) {
+        lookupConsts += std::string("const bool wwhdLookupSingle = ") +
+                        ((lookupAblate & render::shadow_ablation::kLookupSingle) ? "true" : "false") + ";\n";
+        lookupConsts += std::string("const bool wwhdLookup3x3 = ") +
+                        ((lookupAblate & render::shadow_ablation::kLookup3x3) ? "true" : "false") + ";\n";
+        lookupConsts += std::string("const bool wwhdForceFootprint = ") +
+                        ((lookupAblate & render::shadow_ablation::kLookupFootprint) ? "true" : "false") + ";\n";
+    }
+    const std::string ratioConsts =
+        threeWay ? "const float wwhdNearUvRatio = " + std::string(nearRatioLit) + ";\n" +
+                       "const float wwhdMiddleUvRatio = " + std::string(middleRatioLit) + ";\n" +
+                       "const float wwhdFarUvRatio = " + std::string(ratioLit) + ";\n"
+                 : "const float wwhdCoarseUvRatio = " + std::string(ratioLit) + ";\n";
 
     if (!crossfade) {
         // Replace back to front: the replacement is longer than the original.
@@ -1065,7 +1187,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         src.insert(mainBrace + 1, "\nvec4 wwhdShadowP = vec4(0.0);\n");
     }
 
-    char body[16384];
+    char body[32768];
     int n = 0;
     const char* projectHelper =
         "vec4 wwhdShadowProject(vec4 p, ivec4 r0, ivec4 r1, ivec4 r2, ivec4 r3) {\n"
@@ -1082,7 +1204,8 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
     n += std::snprintf(body + n, sizeof body - size_t(n),
         "const bool wwhdCoarseBox = %s;\n"
-        "const float wwhdCoarseUvRatio = %s;\n"
+        "%s"
+        "%s"
         "const bool wwhdReceiverBias = %s;\n"
         "float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, float ts) {\n"
         "    vec2 d = vec2(0.5) * ts;\n"
@@ -1105,7 +1228,22 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    float gv = (dx.x * dwdy - dy.x * dwdx) / det;\n"
         "    return min((abs(gu) + abs(gv)) * radius + floorBias, 0.005);\n"
         "}\n",
-        coarse_box ? "true" : "false", ratioLit, receiver_bias ? "true" : "false");
+        coarse_box ? "true" : "false", ratioConsts.c_str(), lookupConsts.c_str(),
+        receiver_bias ? "true" : "false");
+    const std::string lookupEarly =
+        lookupAblate ? "    if (wwhdLookupSingle) return texture(t, p);\n"
+                       "    if (wwhdLookup3x3) return wwhdShadowBox(t, p, ts);\n"
+                       "    float boxLimit = 2.0 + 1.0 / strength;\n"
+                       "    if (!wwhdForceFootprint && coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
+                       "    if (!(smax > (wwhdForceFootprint ? 0.5 : 2.0)))\n"
+                       "        return wwhdForceFootprint && coarse ? wwhdShadowBox(t, p, ts) : texture(t, p);\n"
+                     : "    float boxLimit = 2.0 + 1.0 / strength;\n"
+                       "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
+                       "    if (!(smax > 2.0)) return texture(t, p);\n";
+    const std::string blurCond = lookupAblate ? "if (!wwhdForceFootprint && coarse && smax < boxLimit + 0.5) {"
+                                              : "if (coarse && smax < boxLimit + 0.5) {";
+    const std::string biasInit = lookupAblate ? "float biasRadius = (coarse || wwhdLookup3x3) ? 1.5 : 1.0;"
+                                              : "float biasRadius = coarse ? 1.5 : 1.0;";
     auto append_kernel = [&](const char* name, int ktaps, int kminorTaps, const char* kstrength,
                              const char* ktexels, const char* kcoarse) {
         n += std::snprintf(body + n, sizeof body - size_t(n),
@@ -1137,15 +1275,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "    // blends into the footprint kernel over one texel of smax, so changing distance does not\n"
             "    // switch filters abruptly.\n"
             "    const bool coarse = %s;\n"
-            "    float biasRadius = coarse ? 1.5 : 1.0;\n"
+            "    %s\n"
             "    if (smax > 2.0) {\n"
             "        biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smax - 2.0)));\n"
             "        if (smin > 2.0) biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smin - 2.0)));\n"
             "    }\n"
             "    if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
-            "    float boxLimit = 2.0 + 1.0 / strength;\n"
-            "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
-            "    if (!(smax > 2.0)) return texture(t, p);\n"
+            "%s"
             "    float W1 = 2.0 + strength * (smax - 2.0);\n"
             "    float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
             "    float m00 = j00 * j00 + j01 * j01;\n"
@@ -1183,27 +1319,49 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "        }\n"
             "        wide = sum / float(taps);\n"
             "    }\n"
-            "    if (coarse && smax < boxLimit + 0.5) {\n"
+            "    %s\n"
             "        float w = clamp(smax - (boxLimit - 0.5), 0.0, 1.0);\n"
             "        w = w * w * (3.0 - 2.0 * w);\n"
             "        wide = mix(wwhdShadowBox(t, p, ts), wide, w);\n"
             "    }\n"
             "    return wide;\n"
             "}\n",
-            name, texelLit, ktexels, ktaps, kminorTaps, kstrength, kcoarse);
+            name, texelLit, ktexels, ktaps, kminorTaps, kstrength, kcoarse, biasInit.c_str(), lookupEarly.c_str(),
+            blurCond.c_str());
     };
-    append_kernel("wwhdShadowKernelNear", taps, minorTaps, strengthLit, pixelsLit, "false");
-    append_kernel("wwhdShadowKernelCoarse", coarseTaps, coarseMinorTaps, coarseStrengthLit, coarsePixelsLit,
-                  coarse_box ? "wwhdCoarseBox" : "false");
+    if (threeWay) {
+        append_kernel("wwhdShadowKernelNear", taps, minorTaps, strengthLit, nearPixelsLit, "false");
+        append_kernel("wwhdShadowKernelMiddle", middleTaps, middleMinorTaps, middleStrengthLit, middlePixelsLit,
+                      coarse_box ? "wwhdCoarseBox" : "false");
+        append_kernel("wwhdShadowKernelFar", coarseTaps, coarseMinorTaps, coarseStrengthLit, farPixelsLit,
+                      coarse_box ? "wwhdCoarseBox" : "false");
+        n += std::snprintf(body + n, sizeof body - size_t(n),
+            "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
+            "    if (p.z < 0.5) return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+            "    if (p.z < 1.5) return wwhdShadowKernelMiddle(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+            "    return wwhdShadowKernelFar(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+            "}\n"
+            "vec4 wwhdShadowLayerUv(vec4 p) {\n"
+            "    if (p.z < 0.5) p.xy *= wwhdNearUvRatio;\n"
+            "    else if (p.z < 1.5) p.xy *= wwhdMiddleUvRatio;\n"
+            "    else p.xy *= wwhdFarUvRatio;\n"
+            "    return p;\n"
+            "}\n");
+    } else {
+        append_kernel("wwhdShadowKernelNear", taps, minorTaps, strengthLit, nearPixelsLit, "false");
+        append_kernel("wwhdShadowKernelCoarse", coarseTaps, coarseMinorTaps, coarseStrengthLit, farPixelsLit,
+                      coarse_box ? "wwhdCoarseBox" : "false");
+        n += std::snprintf(body + n, sizeof body - size_t(n),
+            "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
+            "    if (p.z > 0.5) return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+            "    return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+            "}\n"
+            "vec4 wwhdShadowLayerUv(vec4 p) {\n"
+            "    if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;\n"
+            "    return p;\n"
+            "}\n");
+    }
     n += std::snprintf(body + n, sizeof body - size_t(n),
-        "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
-        "    if (p.z > 0.5) return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-        "    return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-        "}\n"
-        "vec4 wwhdShadowLayerUv(vec4 p) {\n"
-        "    if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;\n"
-        "    return p;\n"
-        "}\n"
         "float wwhdShadowWide(sampler2DArrayShadow t, vec4 p, vec2 baseUv) {\n"
         "    return wwhdShadowKernel(t, wwhdShadowLayerUv(p), dFdx(baseUv), dFdy(baseUv), dFdx(p.w), dFdy(p.w));\n"
         "}\n"
