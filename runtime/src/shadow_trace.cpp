@@ -231,15 +231,14 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
     matrix_text(cpm, sizeof cpm, cp);
     const int mapPx = render::shadow_map_pixels();
     const int nearPx = render::shadow_near_map_pixels();
-    const int midPx = render::shadow_middle_map_pixels();
     const int basePx = render::shadow_base_map_pixels();
     const float used = usedDiam > 0.0f ? usedDiam : gameDiam;
     emit("[shadow-trace] B seq=%llu ms=%llu step=%llu pass=%llu t=%.3f ctx=%08X mode=%u w=%d h=%d crop=%d "
-        "low=%d game=%.3f need=%.3f used=%.3f diamNow=%.3f mapPx=%d nearPx=%d midPx=%d basePx=%d minD=%.2f maxD=%.2f "
+        "low=%d game=%.3f need=%.3f used=%.3f diamNow=%.3f mapPx=%d nearPx=%d basePx=%d minD=%.2f maxD=%.2f "
         "cropO=%.6f,%.6f cropS=%.6f,%.6f cp=%s",
         (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass,
         double(t), ctx, realMode, (int)width, (int)height, crop ? 1 : 0, lowMiddle ? 1 : 0, double(gameDiam),
-        double(needDiam), double(used), double(diam), mapPx, nearPx, midPx, basePx, double(minD), double(maxD),
+        double(needDiam), double(used), double(diam), mapPx, nearPx, basePx, double(minD), double(maxD),
         double(cropOx), double(cropOy), double(cropSx), double(cropSy), cpm);
 }
 

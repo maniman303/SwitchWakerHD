@@ -11,7 +11,7 @@ records: [shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-id
 [shadow-far-edge-waves.md](shadow-far-edge-waves.md),
 [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
 
-Detailed pivot findings and the ready diagnostic/implementation spec:
+Root-cause analysis and the implemented mask receiver center-depth/normal fix:
 [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
 
 ## Course correction after the Dec 23-25 fixes (why visible impact stayed small)
@@ -47,26 +47,22 @@ but they do not change the dominant edge artifact for three reasons:
    metric, so changes were bundled and judged as a whole; the artifact's dominant share is in
    a stage no recent fix touched.
 
-### Pivot (diagnose by ablation before more fixes)
+### Pivot outcome (2026-12-25)
 
-Add one diagnostic build with independent dev-only A/B switches and test each at the
-reported camera angle/terrain view:
-
-1. **Receiver path:** game max-depth/normal + normal offset vs `wwhdOwnDepth`/`wwhdOwnNormal`
-   in the primary mask vs normal offset off/clamped. If this removes most shimmer, make the
-   robust receiver reconstruction the fix.
-2. **Lookup/filter:** game single compare vs current 3x3 coarse box vs forced footprint kernel
-   (lower box limit) vs shadow map resolution: near+middle 2048 in the existing 2048
-   allocation (far 1024) — no extra VRAM — to separate resolution from filtering.
-3. **Mask resolution:** render the shadow mask at output resolution (1280x720) instead of
-   960x540, or bypass the blur chain, to quantify screen-space alias share.
-4. **Map state (control):** `shadowstability 0/1` and `shadowuniform 0/1`; expected minimal
-   visual change on the base shimmer, confirming the map-state fixes are not the lever.
-
-Only after ablation identifies the largest share should code be changed: expected highest-win
-order is primary-mask own-depth/normal reconstruction, then middle-map effective resolution /
-mask resolution, then temporal filtering. Bias/crop work should stay frozen except for
-regressions.
+A diagnostic ablation build was used to isolate the stages and was then removed. Result: the
+mask draws at 960x540 while the scene depth is 1280x720, so the mask pixel centers sit at
+fractional depth-texel phases 1/6, 1/2, 5/6 repeating every three pixels. The game's mask
+pairs one corner of the 2x2 `textureGather` quad with the center ray `R0` (and the other
+corners with offset rays), and originally used the farthest of the four gathered depths for
+`R2i.z`. At grazing angles a single depth-texel step is tens of world units, so the receiver
+lookup slides several shadow texels along the view ray in a screen-fixed 3-pixel pattern that
+the moving world shadow edge sweeps across. Filter-kernel, normal-offset and resolution
+ablations changed little at steep angles (middle-2x helped the top-down view only); the base
+`R4i.x` fix alone left the corner-vs-center mismatch and did not remove the waves. Fix:
+`rewrite_shadow_receiver` bilinear-interpolates the center depth from an exact 3x3
+`texelFetch` neighborhood and rebuilds the matching normal, under the Dev option **Shadow
+stability improvements** (default on). Details:
+[shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
 
 ## A/B gating rule
 
@@ -77,10 +73,10 @@ or a new Dev-tab A/B checkbox for a change that must be tested separately. Turni
 off restores the previous behavior. No player-facing option is added for a stability
 fix; the changes must not be always-on outside the Dev switch. **Decision (2026-12-25):
 all new shadow changes use the existing shared options and no extra checkbox: stability
-changes (map resolution, mask lookup/filter, crop/holds) go behind the single Dev option
-**Shadow stability improvements**; continuity changes (crossfade/bias, receiver reconstruction,
-normal offset) go behind the single shared **Consistent shadow detail** (shadow continuity)
-option. The diagnostic ablation bits are grouped the same way and filtered by their option.**
+changes (map resolution, mask lookup/filter, receiver center-depth/normal reconstruction, crop/holds)
+go behind the single Dev option **Shadow stability improvements**; continuity changes
+(crossfade/bias) go behind the single shared **Consistent shadow detail** (shadow continuity)
+option.**
 The current depth-span/hold change is under **Shadow stability improvements** together with
 **Consistent shadow detail** (`stability = shadow_uniform() && shadow_stability()` in
 `hook_027C8270`); `shadowstability 0` disables it.

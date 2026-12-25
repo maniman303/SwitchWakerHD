@@ -40,8 +40,8 @@ records and still describe removed modes as if they existed:
 [shadow-multipass-rewrite.md](shadow-multipass-rewrite.md).
 
 Stop-at-each-gate stabilization plan and acceptance criteria:
-[shadow-stabilization-plan.md](shadow-stabilization-plan.md). Detailed postmortem and
-implementation-ready diagnostic plan for the remaining edge shimmer:
+[shadow-stabilization-plan.md](shadow-stabilization-plan.md). Root-cause analysis and the
+mask receiver center-depth/normal fix for edge waves:
 [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
 
 Near/middle detail mismatch and pop-in root causes and implementation review:
@@ -104,16 +104,16 @@ Consistent shadow detail option:
   - the near/middle mask crossfade (`rewrite_shadow_area` with `kShadowCrossfadeBand = 0.10`,
     smoothstep over ±10% of the first split; see section 4) and caster-bias scaling; the
     receiver-plane bias on layers 0/1; the far-cascade world/extra caster lists;
-  - the continuity-group dev ablation bits: primary-mask receiver-own (own depth/normal
-    instead of the farthest-of-four gather) and normal-offset off/clamp;
   - required together with **Shadow stability improvements** for the near/middle stability
     crop/depth holds (`stability = shadow_uniform() && shadow_stability()` in `hook_027C8270`).
 - **Shadow stability improvements** (Dev tab A/B, default on; the single shared dev option):
   - static near-only 2x resolution, full-slice mode-2 crop geometry with side/depth-span holds
     and grid anchor, near mode-1 x/y extent hold/grid snap/depth hold;
   - the coarse-layer minimum filter box in the mask rewrite (see section 4);
-  - the stability-group dev ablation bits: lookup-single/3x3/footprint and middle-2x
-    (middle cascade at 2048 inside the existing allocation).
+  - the primary-mask receiver center-depth/normal fix (`rewrite_shadow_receiver`: bilinear
+    center depth from the exact 3x3 depth neighborhood instead of a gather corner paired with
+    the center ray, plus a matching rebuilt normal; see
+    [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md)).
 - the far-cascade texel-quantized projection (`stabilize_far_cascades`);
 - the mode-2 crop-origin snap to the **host** map texel grid for scaled maps (`hook_027C8270`);
 - the 60 fps interpolation of cascade split distances and fade ranges.
@@ -492,20 +492,27 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
     with no transition pop;
   - the average is returned as the compare result (the game's `0.8/0.2` weighting is outside
     the helper).
-- **Coarse-layer minimum box floor** (when the Dev tab's **Shadow stability improvements** is
-  on, `wwhdCoarseBox = true`): for the middle/far layers (`p.z > 0.5`) when the footprint
-  is magnified (`smax <= boxLimit - 0.5`, `boxLimit = 2 + 1/strength`), the kernel samples a
-  uniform 3x3-host-texel box (four bilinear compares at +-0.5 texel) instead of the game's
-  single 2x2 compare; between `boxLimit - 0.5` and `boxLimit + 0.5` it smoothstep-blends the
-  box with the footprint kernel. The near layer keeps its `smax <= 2` single compare. This
-  targets the magnified coarse middle/far map seen face-on while walking/running (e.g. 0.68 /
-  0.13 host texels per mask pixel in the captured run).
+- **Fixed box floor** (when the Dev tab's **Shadow stability improvements** is on,
+  `wwhdCoarseBox = true`):
+  - near and middle layers (`p.z < 1.5`) use a fixed 3x3-tap, 5-texel tent
+    (`wwhdShadowBox5`, nine bilinear compares at +-1/0 texels) for `smax <= 4`, and blend to
+    the footprint kernel over `smax` 4..5. The fixed kernel is independent of the view, so
+    thin moving/animated caster shadows (grass, palm fronds) keep the same shape while the
+    camera walks instead of following a rotating/expanding anisotropic kernel; the footprint
+    kernel remains for extreme grazing footprints `smax > 5`;
+  - the far layer (`p.z >= 1.5`) keeps the fixed 3x3-host-texel box (four bilinear compares
+    at +-0.5 texel) when magnified (`smax <= boxLimit - 0.5`, `boxLimit = 2 + 1/strength`),
+    blending to the footprint kernel over `boxLimit +- 0.5`;
+  - when the two compare UVs are equal (the measured `mNoiseWidth = 0` case, both dithered
+    compares at the same UV), the second filtered compare reuses the first result
+    (`all(equal(wwhd_q2, wwhd_q1)) ? wwhd_s1 : ...`), keeping the extra fixed box cost close
+    to the previous double compare.
 - The map widths and texel literals are baked at translation time from
   `render::shadow_map_pixels()` (allocation), `render::shadow_base_map_pixels()` and
   `render::shadow_near_map_pixels()`. The mask variant key in `shaders_dk.cpp` mixes all three
   widths for `!vertex && size == 2112`; changing any of them calls
   `invalidate_shader_variants()` (drops draw memos, keeps translated programs/compiled codes).
-  `kTransVersion` is currently 35; bump it if the generated helper source changes.
+  `kTransVersion` is currently 41; bump it if the generated helper source changes.
 - **Middle/far crossfade** (`kShadowFarCrossfadeBand = 0.25f`, **DISABLED in the shipped
   shader since 2026-12-25**, `kTransVersion` 33; `docs/shadow-middle-far-handoff.md`):
   the experiment is kept in `rewrite_shadow_area` (third projection `uf[14..17]`, far-side
@@ -593,33 +600,27 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   receiver bias to layers 0/1; `31` adds the middle/far mask crossfade; `32` makes it far-side
   only; `33` disables it in the shipped shader pending far-map alignment; `34` applies the
   receiver-plane bias to the far layer too; `35` adds the 2-LSB D16 receiver-plane floor for
-  the fixed world-space caster bias; `36` adds the dev-only ablation bits and the per-layer
-  middle width/config; `37` accepts the clamped normal-offset form in the lookup shape check).
-  The dev-only ablation bits 0-6 (default `0`) are toggled with
-  `WWHD_SHADOW_ABLATE` or `raw shadowablate`; see
-  [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
+  the fixed world-space caster bias; `39` added the base gathered depth `R4i.x` instead of
+  the farthest-of-four max, `40` replaces it with the center-bilinear receiver depth and
+  matching normal under Shadow stability improvements, and `41` adds the fixed 5-texel
+  near/middle box and duplicate-compare reuse for thin moving casters).
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x),
-  middle 1024 px (8 taps x 2 rows, 1.00x), far 1024 px (8 taps x 2 rows, 1.00x), image 2048,
-  2 calls rewritten, crossfade 10%, far crossfade off, coarse box on, receiver bias on,
-  ablate 0x0 (none), NNNN bytes` (`middle` is 2048 under the dev `middle-2x` ablation bit;
-  `coarse box off` when **Shadow stability improvements** is off; `far crossfade off` and
-  `receiver bias off`/`crossfade off` when **Consistent shadow detail** is off). The
-  `[shadow-map]` line likewise reports `near N, middle N, far N, image N (player Fx,
-  stability on/off, ablate 0x...)`.
+  middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%,
+  far crossfade off, coarse box on, receiver bias on, NNNN bytes` (`coarse box off` when
+  **Shadow stability improvements** is off; `far crossfade off` and `receiver bias off`/
+  `crossfade off` when **Consistent shadow detail** is off).
 
 Host tests in `runtime/tools/area_sample_test.cpp` cover the config boundaries (512/1024 ->
 8x2/1.0; 2048/4096 -> 12x2/1.25), the eigen/SVD plan (line/grid/cap/clamp), the generated
-source shape and both texture calls, the normal-offset-removed and clamped forms, the off
-config leaving the source untouched, the crossfade block and fail-closed shapes, the
-coarse-layer box helper, the near/coarse per-layer config and UV ratio, the dev ablation
-parser/names, receiver-own (both decompiler spellings), normal-off/clamp, lookup-single/3x3/
-footprint branches, and 3-way middle/far widths/configs. Build with the pinned zig C++20:
+source shape and both texture calls, the normal-offset-removed form, the off config leaving
+the source untouched, the crossfade block and fail-closed shapes, the coarse-layer box
+helper, the near/coarse per-layer config and UV ratio, and the receiver center-depth/normal
+rewrite and its fail-closed shape. Build with the pinned zig C++20:
 `zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src runtime/tools/area_sample_test.cpp`.
 `runtime/tools/shadow_crop_test.cpp` tests the crop side/depth-span holds, diameter side,
-slice bounds, coverage, projection patch, grid anchor/snap, near mode-1 translation snap and
-the `shadow_ablation::layer_scales` per-layer scale rules (`ctest -R shadow_crop`). The
-removed `shadow_distance` and old `shadow_fit` tests do not exist.
+slice bounds, coverage, projection patch, grid anchor/snap and near mode-1 translation snap
+(`ctest -R shadow_crop`). The removed `shadow_distance` and old `shadow_fit` tests do not exist.
 
 Known limits of the filter (do not treat as fixed):
 
@@ -627,17 +628,10 @@ Known limits of the filter (do not treat as fixed):
   footprints at the captured Outset failure view are `smax ~1.2-2.2` host texels/mask
   pixel. Coarse layers return the fixed 3x3 box for `smax <= 2.5` and the near layer returns
   one 2x2 compare for `smax <= 2`, so the v2 footprint-aware kernel is barely/not active
-  there; it was tuned on removed 4608-map modes at `4.21` texels/px. The remaining edge
-  shimmer is therefore mostly screen-space mask sampling and receiver reconstruction
-  (farthest-of-four depth + noisy normal offset), not map-grid state. See
-  [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
-- **Diagnostic build available for the regime question (2026-12-25):** dev-only bits 0-6
-  (`raw shadowablate`, default `0`) isolate receiver-own, normal offset off/clamp (continuity
-  bits; active only while **Consistent shadow detail** is on), lookup single/3x3/footprint and
-  middle 2048 in the existing 2048 allocation (stability bits; active only while the shared Dev
-  option **Shadow stability improvements** is on). Baseline `0` is the shipped 32285-byte mask.
-  Mask-resolution scaling (bit 7) is deferred until bits 0-6 show screen-space aliasing is the
-  remaining share; see the implementation record in
+  there; it was tuned on removed 4608-map modes at `4.21` texels/px. The receiver
+  center-depth/normal fix removes the 960x540-mask against 1280x720-depth corner mismatch and
+  normal error at grazing angles; any remaining edge shimmer is screen-space mask sampling or
+  moving-caster coverage. See
   [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
 - The fixed tap count caps support at `taps + 1` host texels along the major axis and
   `minorTaps + 1` along the minor (9/3 at 1x, 13/3 at 2x). Extremely grazing/far receivers
@@ -695,8 +689,8 @@ Known limits of the filter (do not treat as fixed):
 | Control | Effect |
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
-| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1; the shared shadow continuity option) | live player option, saved; gates near/middle mask crossfade, near/middle caster-bias scaling, receiver-plane bias on layers 0/1, far world/extra caster lists, the continuity-group dev ablation bits (receiver-own, normal-off, normal-clamp), and is required for the stability crop/depth-span/near changes (the far/actor cascade is left on the game's values in both states); toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
-| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | Single shared Dev A/B switch saved in `settings.ini`; gates static near-only 2x resolution plus the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 x/y extent hold/grid snap/depth hold, coarse-layer box floor) and the stability-group dev ablation bits (lookup-single/3x3/footprint, middle-2x; active mask group forced to 0 when off); toggling logs `[shadow] stability improvements on/off`, invalidates shader variants, clears the crop hold state and rescales the shadow map (`[shadow-map]` log); applies from the next shadow pass |
+| Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1; the shared shadow continuity option) | live player option, saved; gates near/middle mask crossfade, near/middle caster-bias scaling, receiver-plane bias on layers 0/1, far world/extra caster lists, and is required for the stability crop/depth-span/near changes (the far/actor cascade is left on the game's values in both states); toggling logs `[shadow] consistent shadow detail on/off` and invalidates shader variants |
+| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1; behind Show developer options) | Single shared Dev A/B switch saved in `settings.ini`; gates static near-only 2x resolution plus the `79ad3cd`/`df12cfd` stability work (full-slice mode-2 crop/side/depth hold/anchor, near mode-1 x/y extent hold/grid snap/depth hold, coarse-layer box floor) and the primary-mask receiver center-depth/normal fix; toggling logs `[shadow] stability improvements on/off`, invalidates shader variants, clears the crop hold state and rescales the shadow map (`[shadow-map]` log); applies from the next shadow pass |
 | debug server `shadowscale [0.5\|1\|2]` | live test, not saved; reports current scale |
 | debug server `shadowstability [0\|1]` | A/B: same as the Dev tab's Shadow stability improvements switch, not saved; reports on/off |
 | debug server `shadowuniform [0\|1]` | A/B: same as the Picture tab's Consistent shadow detail switch, not saved; reports on/off |
@@ -727,9 +721,8 @@ off, no picture change):
 Log lines to look for in a Default verification boot:
 
 ```
-[shadow-ablate] mask 0x0 (none)
-[shadow-map] shadow maps: near 2048, middle 1024, far 1024, image 2048 (player 1.00x, stability on, ablate 0x0)
-[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x), middle 1024 px (8 taps x 2 rows, 1.00x), far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%, far crossfade off, coarse box on, receiver bias on, ablate 0x0 (none), 32285 bytes
+[shadow-map] shadow maps: near 2048, middle/far 1024, image 2048 (player 1.00x)
+[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x), middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%, far crossfade off, coarse box on, receiver bias on, NNNN bytes
 [shadow-crop] 3B5A71CC crop side A -> B (game G, tight T, band far F)
 [shadow-crop] 3B5A71CC depth span A -> B (need N, band far F)
 [shadow] consistent shadow detail on/off

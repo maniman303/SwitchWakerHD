@@ -31,7 +31,6 @@
 #include "scene_report.h"
 #include "gfx/render_mips.h"
 #include "gfx/renderer.h"  // render::shadow_map_pixels / shadow_base_map_pixels (per-layer shadow map widths)
-#include "gfx/shadow_ablate.h"
 #include "dk_draw.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
@@ -798,35 +797,29 @@ bool is_shadow_map(const Surface* s) {
 }
 float wanted_scale_uncached(const Surface* s) {
     if (is_shadow_map(s)) {
-        // Near-only 2x (recommended point 1), gated by the Dev tab's **Shadow stability
-        // improvements** A/B switch: far renders at the player's **Shadow maps** factor
-        // (0.5x/1x/2x), near renders at up to 2x (Original 1x -> near 2048, far 1024; High 2x ->
-        // all 2048; Fast 0.5x -> near 1024, far 512). With the switch off all layers use the
-        // player scale (the old behavior: Original 1024). The dev-only middle-2x ablation bit
-        // raises the middle layer to the near scale inside the same allocation (Original:
-        // near 2048, middle 2048, far 1024, image 2048). The array image is allocated at the
-        // largest layer scale; the draw path renders each slice at its effective scale and the
-        // mask samples every sub-rect through its own UV ratio.
-        const uint32_t ablate = render::shadow_ablate();
-        const auto scales = render::shadow_ablation::layer_scales(g_shadowFrame, render::shadow_stability(), ablate);
-        const int pixels = scales.allocPixels;
-        const int basePixels = scales.farPixels;
-        const int nearPixels = scales.nearPixels;
-        const int middlePixels = scales.middlePixels;
-        static std::atomic<uint32_t> loggedAblate{~0u};
-        if (loggedAblate.exchange(ablate, std::memory_order_relaxed) != ablate)
-            LOG("[shadow-ablate] mask 0x%X (%s)", ablate, render::shadow_ablation::describe(ablate).c_str());
+        // Static near-only 2x (recommended point 1), gated by the Dev tab's **Shadow stability
+        // improvements** A/B switch: middle/far render at the player's **Shadow maps** factor
+        // (0.5x/1x/2x), while the near cascade renders at up to 2x (Original 1x -> near 2048,
+        // middle/far 1024; High 2x -> all 2048; Fast 0.5x -> near 1024, middle/far 512). With
+        // the switch off all layers use the player scale (the old behavior: Original 1024).
+        // The array image is allocated at the largest layer scale; the draw path renders each
+        // slice at its effective scale and the mask samples the middle/far sub-rect through its
+        // UV ratio.
+        const float base = std::min(g_shadowFrame, 2.0f);
+        const float nearScale = render::shadow_stability() ? std::min(2.0f, base * 2.0f) : base;
+        const float alloc = std::max(base, nearScale);
+        const int pixels = int(1024.0f * alloc + 0.5f);
+        const int basePixels = int(1024.0f * base + 0.5f);
+        const int nearPixels = int(1024.0f * nearScale + 0.5f);
         if (render::shadow_map_pixels() != pixels || render::shadow_base_map_pixels() != basePixels ||
-            render::shadow_near_map_pixels() != nearPixels || render::shadow_middle_map_pixels() != middlePixels) {
+            render::shadow_near_map_pixels() != nearPixels) {
             render::set_shadow_map_pixels(pixels);
-            render::set_shadow_layer_pixels(basePixels, nearPixels, middlePixels);
+            render::set_shadow_layer_pixels(basePixels, nearPixels);
             invalidate_shader_variants();  // the sun mask bakes the per-layer map widths
-            LOG("[shadow-map] shadow maps: near %d, middle %d, far %d, image %d (player %.2fx, stability %s, "
-                "ablate 0x%X)",
-                nearPixels, middlePixels, basePixels, pixels, double(g_shadowFrame),
-                render::shadow_stability() ? "on" : "off", ablate);
+            LOG("[shadow-map] shadow maps: near %d, middle/far %d, image %d (player %.2fx)", nearPixels,
+                basePixels, pixels, double(g_shadowFrame));
         }
-        return scales.allocScale;
+        return alloc;
     }
     if (s->img.valid) return s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f;
     if (g_resFrame == 1.0f) return 1.0f;
@@ -854,14 +847,12 @@ float wanted_scale(const Surface* s) {
         uint32_t imgType, fmtImage;
         bool fmtCompressed;
         bool shadowStability;
-        uint32_t shadowAblate;
         bool operator==(const Key& o) const {
             return s == o.s && width == o.width && height == o.height && slices == o.slices && mips == o.mips &&
                    format == o.format && dim == o.dim && resBits == o.resBits && shadowBits == o.shadowBits &&
                    renderTarget == o.renderTarget && isDepth == o.isDepth &&
                    hudFull == o.hudFull && scalable == o.scalable && imgValid == o.imgValid && imgType == o.imgType &&
-                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed && shadowStability == o.shadowStability &&
-                   shadowAblate == o.shadowAblate;
+                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed && shadowStability == o.shadowStability;
         }
     };
     struct Slot {
@@ -881,8 +872,7 @@ float wanted_scale(const Surface* s) {
     memcpy(&shadowBits, &g_shadowFrame, 4);
     const Key key{s, s->width, s->height, s->slices, s->mips, s->format, s->dim, resBits, shadowBits,
                   s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
-                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed, render::shadow_stability(),
-                  render::shadow_ablate()};
+                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed, render::shadow_stability()};
     Slot& slot = cache[(uintptr_t(s) >> 4) & 255];
     if (slot.used && slot.key == key) return slot.value;
     const float v = wanted_scale_uncached(s);

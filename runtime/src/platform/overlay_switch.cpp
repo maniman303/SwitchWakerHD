@@ -538,10 +538,9 @@ void tab_developer() {
         help("On (the default): static near-only 2x shadow map resolution (near 2048, middle/far 1024 at\n"
              "Original), the stable full-slice middle/actor shadow crop with side/depth-span holds, the\n"
              "near shadow grid snap/depth hold, and the coarse-layer minimum filter box. Off: the game's\n"
-             "own shadow resolution/crop/filter before those fixes, for an A/B test. This shared option\n"
-             "also gates the stability-group dev ablation bits (debug server shadowablate); the\n"
-             "continuity-group bits follow Consistent shadow detail (Picture tab). Applies from the next\n"
-             "shadow pass; saved.");
+             "own shadow resolution/crop/filter before those fixes, for an A/B test. Consistent shadow\n"
+             "detail (Picture tab) still controls its crossfade and caster-bias scaling independently.\n"
+             "Applies from the next shadow pass; saved.");
     }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",

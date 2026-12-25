@@ -39,7 +39,6 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "audio_out.h"
 #include "gfx/renderer.h"
 #include "gfx/renderer_ext.h"
-#include "gfx/shadow_ablate.h"
 #include "gx2/shader_key_dirty.h"
 #include "gfx/switch_renderer.h"
 #include "gx2/gx2.h"
@@ -2113,24 +2112,6 @@ void set_shadow_stability(bool on) {
     if (render::shadow_stability() != was) {
         gfxdk::invalidate_shader_variants();  // the mask's coarse-layer box source variant changes
         LOG("[shadow] stability improvements %s (from the next shadow pass)", on ? "on" : "off");
-    }
-}
-uint32_t shadow_ablate() { return render::shadow_ablate(); }
-uint32_t shadow_ablate_requested() { return render::shadow_ablate_requested(); }
-void set_shadow_ablate(uint32_t bits) {
-    const uint32_t was = render::shadow_ablate_requested();
-    render::set_shadow_ablate(bits);
-    if (render::shadow_ablate_requested() != was) {
-        gfxdk::invalidate_shader_variants();  // mask source bits and/or per-layer map widths change
-        if (render::shadow_ablate() == render::shadow_ablate_requested())
-            LOG("[shadow-ablate] mask 0x%X (%s) (diagnostic, not saved; continuity gate Consistent shadow detail, "
-                "stability gate Shadow stability improvements on for its bits; from the next shadow pass)",
-                bits, render::shadow_ablation::describe(bits).c_str());
-        else
-            LOG("[shadow-ablate] stored mask 0x%X (%s), active 0x%X (%s) (diagnostic, not saved; continuity bits need "
-                "Consistent shadow detail, stability bits need Shadow stability improvements)",
-                bits, render::shadow_ablation::describe(bits).c_str(), render::shadow_ablate(),
-                render::shadow_ablation::describe(render::shadow_ablate()).c_str());
     }
 }
 bool aniso() { return gfxdk::aniso_enabled(); }
