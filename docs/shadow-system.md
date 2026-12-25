@@ -270,9 +270,14 @@ and `df12cfd`). The far/actor cascade (surface view index 2, mode 2) is recorded
 always-on host-map origin snap and far-cascade texel-quantized projection still apply). Under
 `shadow_stability()` the far cascade gets the **full-slice crop centre and full-slice
 light-space depth bounds** (origin snapped to the host texel grid, side kept at the game's
-`mDiameter`, constant caster-bias units scaled by clipped/full depth span): without that, the
+`mDiameter`, constant caster-bias units scaled by clipped/held depth span) and since
+2026-12-25 holds its **depth span** on the same rotation-invariant diameter need (1.5
+headroom / 90-step window, centred on the full-slice z bounds): without that, the
 game's clipped visible-caster bounds can slide or cut the far crop window and clamp receiver
-depth when a cliff/wall is only partly in view, making far wall shadows pop in and out. The
+depth when a cliff/wall is only partly in view, making far wall shadows pop in and out, and
+the far depth span/D16 bias would breathe as the camera turns (console-verified 2026-12-25:
+far `cp10` single-valued over a 203-row ~281-degree turn trace, 53 unique with
+`shadowstability 0`). The
 mode-2 crop for near/middle is computed from the unclipped frustum slice
 (`mWorkspace.mCorners`), not from the clipped caster-bounds workspace. Console verification
 2026-12-25: a scripted Outset-village rotation/walk produced 18 `[shadow-crop]` events before
@@ -492,7 +497,7 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   `render::shadow_near_map_pixels()`. The mask variant key in `shaders_dk.cpp` mixes all three
   widths for `!vertex && size == 2112`; changing any of them calls
   `invalidate_shader_variants()` (drops draw memos, keeps translated programs/compiled codes).
-  `kTransVersion` is currently 32; bump it if the generated helper source changes.
+  `kTransVersion` is currently 35; bump it if the generated helper source changes.
 - **Middle/far crossfade** (`kShadowFarCrossfadeBand = 0.25f`, **DISABLED in the shipped
   shader since 2026-12-25**, `kTransVersion` 33; `docs/shadow-middle-far-handoff.md`):
   the experiment is kept in `rewrite_shadow_area` (third projection `uf[14..17]`, far-side
@@ -526,7 +531,9 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   footprint Jacobian (`dx`/`dy`) and the receiver depth derivatives (`dFdx/dFdy(p.w)` for the
   primary lookup, explicit `dFdx/dFdy` of the alternate projection depth in the crossfade),
   multiplies by the tap-support radius (1.0 single compare, 1.5 coarse box, `0.5*W1`/`0.5*W2`
-  footprint) and subtracts `min((|gu|+|gv|)*radius, 0.005)` from the compare reference `p.w`.
+  footprint), adds a constant 2-LSB D16 floor (`2.0 / 65535.0`, required with the fixed
+  world-space caster-bias reference; a degenerate Jacobian returns that floor) and subtracts
+  `min((|gu|+|gv|)*radius + floor, 0.005)` from the compare reference `p.w`.
   It applies to the near, middle and far layers (`p.z` 0/1/2): far now receives world casters
   and a near-reference caster bias under **Consistent shadow detail**, and its receiver-plane
   bias is needed to stop far self-shadowing/acne when that caster bias is scaled down.
@@ -543,9 +550,21 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   depth-bias units/slope are scaled by the near/middle depth-span and texel ratios read from
   the cascades' `mCroppedProjection` (near slice 0 is the reference). The far slice 2 uses the
   middle slice's normalized scales (same depth-bias floor; the near/far world-span ratio sits
-  below D16 quantization and made unshadowed far surfaces partially self-shadow). The
-  stability-only far coverage patch preserves the game's game-depth constant scaling only when
-  Consistent shadow detail is off. With near-only 2x the near map renders at a different
+  below D16 quantization and made unshadowed far surfaces partially self-shadow). Gate 2
+  (`shadow_bias_fixed_units`, `kShadowBiasReferenceSpan = 790`) fixes only the **constant
+  polygon-offset term** to a world-space span reference under `shadow_stability()`
+  (`shadowstability 0` falls back to near-relative units for A/B). The **slope term** is always
+  geometry-derived (`nearSlope = nearPixels/1024`, `middleSlope = near.texel/middle.texel *
+  basePixels/1024`) because it must cover the current held texel footprint; fixing it to the
+  low-band reference reduced middle/far slope from 0.149 to 0.089 at band far 3425 and caused
+  terrain-angle acne. The first constant-term attempt also fell below the D16 quantization
+  floor, fixed on the receiver side: `wwhdShadowReceiverBias` adds a constant 2-LSB D16 floor
+  (`floorBias = 2.0 / 65535.0`) to its slope term in both the normal and degenerate-determinant
+  paths (`kTransVersion` 35). Console check 2026-12-25: mask bytecode 32,285 bytes compiled
+  once (1796 ms, 0 failed); bias scales log fixed constant units with geometry slope
+  (`near units 1.683 slope 2.000`, `middle/far units 0.546 slope 0.162` at the boot band);
+  player visual confirmation pending. The stability-only far coverage patch preserves the
+  game's game-depth constant scaling only when Consistent shadow detail is off. With near-only 2x the near map renders at a different
   effective width, so the near slice's slope scale is compensated by `nearPixels / 1024` and
   middle/far slopes are the 1024-reference side ratio times `basePixels / 1024`: all cascades
   keep the game's 1024-map world-space slope bias (the first console build omitted this
@@ -565,7 +584,8 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   near-only 2x per-layer widths/UV ratio; `29` adds the receiver-plane depth bias; `30` limits
   receiver bias to layers 0/1; `31` adds the middle/far mask crossfade; `32` makes it far-side
   only; `33` disables it in the shipped shader pending far-map alignment; `34` applies the
-  receiver-plane bias to the far layer too).
+  receiver-plane bias to the far layer too; `35` adds the 2-LSB D16 receiver-plane floor for
+  the fixed world-space caster bias).
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x),
   middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%,

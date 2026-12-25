@@ -1,6 +1,7 @@
 // Tests for gfx/shadow_crop.h: full-slice crop bounds, the rotation-invariant side and the
 // windowed ladder/headroom hold.
 #include "gfx/shadow_crop.h"
+#include "gfx/shadow_bias.h"
 
 #include <cassert>
 #include <cmath>
@@ -519,6 +520,15 @@ int main() {
         for (int i = 0; i < 2 * 45; i++) shrunk = shadow_crop_apply(s, 5500.0f, step + uint64_t(i), p);
         assert(shrunk < held && shrunk >= 5500.0f && on_ladder(shrunk));
         assert(shrunk == shadow_crop_ladder(5500.0f * p.headroom, kSteps));
+    }
+
+    // ---- fixed world-space constant bias units reference
+    {
+        using namespace render;
+        assert(close(shadow_bias_fixed_units(790.0f), 1.0f, 1e-4f));
+        assert(close(shadow_bias_fixed_units(2435.5f), 790.0f / 2435.5f, 1e-4f));
+        assert(close(shadow_bias_fixed_units(395.0f), 2.0f, 1e-4f));
+        assert(shadow_bias_fixed_units(0.0f) == 1.0f);
     }
 
     std::puts("shadow_crop: ok");

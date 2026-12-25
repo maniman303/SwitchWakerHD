@@ -1094,13 +1094,16 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "// Receiver-plane depth bias: the receiver's shadow-space depth changes across the tap\n"
         "// footprint, so comparing the centre depth against the filter's neighbouring texels would\n"
         "// self-shadow a lit slope. gu/gv are the depth gradients per effective shadow texel; the\n"
-        "// radius covers the tap support including bilinear footprints.\n"
+        "// radius covers the tap support including bilinear footprints. The constant 2-LSB D16\n"
+        "// floor covers the depth quantization/rounding margin when the fixed world-space caster\n"
+        "// bias is below one shadow-map depth step (docs/shadow-stabilization-plan.md Gate 2).\n"
         "float wwhdShadowReceiverBias(vec2 dx, vec2 dy, float dwdx, float dwdy, float radius) {\n"
+        "    float floorBias = 2.0 / 65535.0;\n"
         "    float det = dx.x * dy.y - dx.y * dy.x;\n"
-        "    if (abs(det) < 1e-12) return 0.0;\n"
+        "    if (abs(det) < 1e-12) return floorBias;\n"
         "    float gu = (dy.y * dwdx - dx.y * dwdy) / det;\n"
         "    float gv = (dx.x * dwdy - dy.x * dwdx) / det;\n"
-        "    return min((abs(gu) + abs(gv)) * radius, 0.005);\n"
+        "    return min((abs(gu) + abs(gv)) * radius + floorBias, 0.005);\n"
         "}\n",
         coarse_box ? "true" : "false", ratioLit, receiver_bias ? "true" : "false");
     auto append_kernel = [&](const char* name, int ktaps, int kminorTaps, const char* kstrength,

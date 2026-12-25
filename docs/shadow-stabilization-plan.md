@@ -120,6 +120,20 @@ live span/texel.
 `runtime/src/gfx/shadow_bias.h`; calibrate on Outset rocks/bushes/sloped ground;
 keep a temporary A/B until accepted.
 
+**Status (2026-12-25): implemented and deployed, visual confirmation pending.** Gate 2 fixes
+only the **constant polygon-offset term** with the world-space span reference
+(`kShadowBiasReferenceSpan = 790`) under `shadow_stability()` (`shadowstability 0` =
+near-relative units for A/B). The **slope term** stays geometry-derived
+(`nearPixels/1024`, `near.texel/middle.texel * basePixels/1024`): a fixed slope reference
+dropped middle/far slope from 0.149 to 0.089 at band far 3425 and caused terrain-angle acne.
+The constant-term D16 deficit is covered on the receiver side: `wwhdShadowReceiverBias` adds
+a 2-LSB D16 floor (`2.0 / 65535.0`) in the normal and degenerate-Jacobian paths
+(`kTransVersion` 35). Console check 2026-12-25: mask 32,285 bytes compiled once (1796 ms, 0
+failed); bias logs show fixed constant units + geometry slope (`near 1.683/2.000`,
+`middle/far 0.546/0.162` at boot band); 0 failed shaders, stock clocks; host tests
+`shadow_crop: ok`, `area_sample: ok`; NRO built/deployed. Far depth hold retained (all
+contexts `cp10` one unique value across the turn trace). Player visual check pending.
+
 **Gate:**
 - `[shadow-bias]` scales constant across an orbit/walk at fixed band; no acne or
   peter-panning; player confirms edge/contact stability.

@@ -395,10 +395,15 @@ they do not follow the same policy:
 
 The recent far full-slice patch (`farCoverage`, `hook_027C8270`) is active for both
 option states whenever `shadow_stability()` is on: it centres far on the unclipped
-slice, uses the full-slice light-space depth bounds, and scales the normalized caster
-bias constant by `game_depth / slice_depth` so the game's world-space constant bias is
-preserved after the depth-span change. The far side itself stays the game's
-`mDiameter`; Consistent shadow detail's side/depth holds still exclude the far cascade.
+slice, holds its light-space depth span on the rotation-invariant diameter need (1.5
+headroom / 90-step window, 2026-12-25), and scales the normalized caster bias constant
+by `game_depth / held_depth` so the game's world-space constant bias is preserved
+after the depth-span change. The far side itself stays the game's `mDiameter`; the far
+cascade's side and bias-to-near normalization remain excluded; slice 2 uses the middle
+slice's normalized scale under **Consistent shadow detail**. Gate 2 fixes only the constant
+world-space caster-bias term under `shadow_stability()` with a 2-LSB D16 receiver-plane floor;
+the slope term stays geometry-derived so terrain slopes do not self-shadow. Far `cp10` stays
+held single-valued across a camera-turn trace.
 
 ### 6.2 What Consistent shadow detail fixed for near/middle
 

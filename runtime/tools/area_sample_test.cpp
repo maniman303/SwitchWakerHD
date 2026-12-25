@@ -431,7 +431,9 @@ void test_shadow_filter_rewrite() {
     assert(src.find("if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") !=
            std::string::npos);
     assert(src.find("if (wwhdReceiverBias && p.z < 1.5)") == std::string::npos);
-    assert(src.find("return min((abs(gu) + abs(gv)) * radius, 0.005);") != std::string::npos);
+    assert(src.find("float floorBias = 2.0 / 65535.0;") != std::string::npos);
+    assert(src.find("if (abs(det) < 1e-12) return floorBias;") != std::string::npos);
+    assert(src.find("return min((abs(gu) + abs(gv)) * radius + floorBias, 0.005);") != std::string::npos);
     assert(src.find("const bool coarse = false;") != std::string::npos);
     assert(src.find("const bool coarse = wwhdCoarseBox;") != std::string::npos);
     assert(src.find("float boxLimit = 2.0 + 1.0 / strength;") != std::string::npos);

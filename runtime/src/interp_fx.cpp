@@ -3826,17 +3826,28 @@ extern "C" void hook_027C8270(Cpu* c) {
         const float cp10 = (float)ldf32(ctx + kShadowCtxCroppedProjection + 10 * 4);
         const float game_depth = (std::fabs(cp10) > 1e-12f && std::isfinite(cp10)) ? 2.0f / std::fabs(cp10) : 0.0f;
         float cx = slice.bounds.center_x, cy = slice.bounds.center_y;
-        if (snap_w > 0.0f && snap_h > 0.0f) {
+        // Hold the far depth span on the same rotation-invariant diameter need as near/middle
+        // (under the stability switch only; the far side/crop reference stays the game's).
+        depth_need = std::max(slice.bounds.depth, slice.bounds.diameter);
+        {
             std::lock_guard<std::mutex> lock(g_crop_lock);
             if (g_crop_state.size() > 16) g_crop_state.clear();
             render::ShadowCropState& state = g_crop_state[ctx];
-            render::shadow_crop_update_anchor(state, slice.bounds, game, snap_w, snap_h);
-            render::shadow_crop_snap_center(state, slice.bounds, game, snap_w, snap_h, cx, cy);
+            if (snap_w > 0.0f && snap_h > 0.0f) {
+                render::shadow_crop_update_anchor(state, slice.bounds, game, snap_w, snap_h);
+                render::shadow_crop_snap_center(state, slice.bounds, game, snap_w, snap_h, cx, cy);
+            }
+            if (depth_need > 0.0f && std::isfinite(depth_need)) {
+                depth_before = state.held_depth;
+                depth_use = render::shadow_crop_apply_depth(state, depth_need, interp::logic_steps());
+                depth_changed = state.held_depth != depth_before;
+            }
         }
-        patch_crop_projection(ctx, slice, game, cx, cy, 0.0f);
+        if (!(depth_use >= depth_need) || !std::isfinite(depth_use)) depth_use = depth_need;
+        patch_crop_projection(ctx, slice, game, cx, cy, depth_use);
         float unitsScale = 1.0f;
-        if (game_depth > 0.0f && std::isfinite(game_depth) && slice.bounds.depth > 0.0f)
-            unitsScale = game_depth / slice.bounds.depth;
+        if (game_depth > 0.0f && std::isfinite(game_depth) && depth_use > 0.0f && std::isfinite(depth_use))
+            unitsScale = game_depth / depth_use;
         if (!(unitsScale > 0.0f) || !std::isfinite(unitsScale)) unitsScale = 1.0f;
         // Consistent shadow detail scales far bias to the same near world reference in
         // update_shadow_bias_scales; keep that. Otherwise (stability-only coverage patch)
@@ -3851,7 +3862,7 @@ extern "C" void hook_027C8270(Cpu* c) {
         const float clipped_cx = xy_identity ? -raw_tx * game * 0.5f : 0.0f;
         const float clipped_cy = xy_identity ? -raw_ty * game * 0.5f : 0.0f;
         shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
-                                       slice.bounds.extent_y, slice.bounds.depth, slice.bounds.depth, clipped_cx,
+                                       slice.bounds.extent_y, slice.bounds.depth, depth_use, clipped_cx,
                                        clipped_cy, game);
     } else if (farActor && !render::shadow_uniform()) {
         render::set_shadow_bias_scale(2, 1.0f, 1.0f);
@@ -3947,16 +3958,36 @@ void update_shadow_bias_scales(uint32_t layer) {
     const int nearPixels = render::shadow_near_map_pixels();
     const int basePixels = render::shadow_base_map_pixels();
     if (nearPixels <= 0 || basePixels <= 0) return;
-    float units = near.span / middle.span;
-    float slope = near.texel / middle.texel;
-    if (!(units > 0.0f) || !(slope > 0.0f) || !std::isfinite(units) || !std::isfinite(slope)) return;
-    float nearSlope = float(nearPixels) / 1024.0f;
-    float middleSlope = slope * float(basePixels) / 1024.0f;
-    if (!(nearSlope > 0.0f) || !(middleSlope > 0.0f) || !std::isfinite(nearSlope) || !std::isfinite(middleSlope)) return;
-    units = std::clamp(units, 0.02f, 4.0f);
-    nearSlope = std::clamp(nearSlope, 0.02f, 4.0f);
-    middleSlope = std::clamp(middleSlope, 0.02f, 4.0f);
-    render::set_shadow_bias_scale(0, 1.0f, nearSlope);
+    const bool fixedReference = render::shadow_stability();
+    float nearUnits = 1.0f, units = 1.0f, nearSlope = 1.0f, middleSlope = 1.0f;
+    if (fixedReference) {
+        // Gate 2 fixes only the constant world-space span term; the mask's receiver-plane bias
+        // carries a 2-LSB D16 floor for the reduced constant offset. The slope term stays
+        // geometry-derived below because it must cover the current held texel footprint.
+        nearUnits = render::shadow_bias_fixed_units(near.span);
+        units = render::shadow_bias_fixed_units(middle.span);
+        nearSlope = float(nearPixels) / 1024.0f;
+        const float slope = near.texel / middle.texel;
+        middleSlope = slope * float(basePixels) / 1024.0f;
+        if (!(nearUnits > 0.0f) || !(units > 0.0f) || !(nearSlope > 0.0f) || !(middleSlope > 0.0f) ||
+            !std::isfinite(nearUnits) || !std::isfinite(units) || !std::isfinite(nearSlope) ||
+            !std::isfinite(middleSlope))
+            return;
+        nearSlope = std::clamp(nearSlope, 0.02f, 4.0f);
+        middleSlope = std::clamp(middleSlope, 0.02f, 4.0f);
+    } else {
+        units = near.span / middle.span;
+        const float slope = near.texel / middle.texel;
+        if (!(units > 0.0f) || !(slope > 0.0f) || !std::isfinite(units) || !std::isfinite(slope)) return;
+        nearSlope = float(nearPixels) / 1024.0f;
+        middleSlope = slope * float(basePixels) / 1024.0f;
+        if (!(nearSlope > 0.0f) || !(middleSlope > 0.0f) || !std::isfinite(nearSlope) || !std::isfinite(middleSlope))
+            return;
+        units = std::clamp(units, 0.02f, 4.0f);
+        nearSlope = std::clamp(nearSlope, 0.02f, 4.0f);
+        middleSlope = std::clamp(middleSlope, 0.02f, 4.0f);
+    }
+    render::set_shadow_bias_scale(0, nearUnits, nearSlope);
     render::set_shadow_bias_scale(1, units, middleSlope);
     if (capacity >= 3 && views < 0x50000000u - 0x5B4u * 3) {
         const Metric far = metric(2);
@@ -3968,11 +3999,18 @@ void update_shadow_bias_scales(uint32_t layer) {
             // picked up partial self-shadowing/darkening that vanished when they moved into
             // middle. The middle scale keeps far caster bias at the same normalized reach as
             // middle (far world offset is still larger from its bigger span/texel, but no
-            // uniform acne), and the receiver-plane bias also runs on layer 2 for footprint
-            // slope protection.
+            // uniform acne); with the far depth span held under stability it no longer
+            // breathes as the camera turns, and the receiver-plane bias also runs on layer 2
+            // for footprint slope protection.
             render::set_shadow_bias_scale(2, units, middleSlope);
         }
     }
+    static std::atomic<int> loggedReference{-1};
+    const int referenceMode = fixedReference ? 1 : 0;
+    if (loggedReference.exchange(referenceMode) != referenceMode)
+        LOG("[shadow-bias] reference %s: near units %.3f slope %.3f, middle/far units %.3f slope %.3f",
+            fixedReference ? "fixed world-space" : "near-relative", double(nearUnits), double(nearSlope),
+            double(units), double(middleSlope));
 }
 }  // namespace
 
