@@ -428,8 +428,9 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const float strength = 1.00;") != std::string::npos);
     assert(src.find("const bool wwhdCoarseBox = true;") != std::string::npos);
     assert(src.find("const bool wwhdReceiverBias = true;") != std::string::npos);
-    assert(src.find("if (wwhdReceiverBias && p.z < 1.5) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") !=
+    assert(src.find("if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") !=
            std::string::npos);
+    assert(src.find("if (wwhdReceiverBias && p.z < 1.5)") == std::string::npos);
     assert(src.find("return min((abs(gu) + abs(gv)) * radius, 0.005);") != std::string::npos);
     assert(src.find("const bool coarse = false;") != std::string::npos);
     assert(src.find("const bool coarse = wwhdCoarseBox;") != std::string::npos);
@@ -530,10 +531,15 @@ void test_shadow_filter_rewrite() {
     assert(farCross.find("float wwhdTF = max(min(wwhdT1, wwhdT2), min(max(wwhdT1, wwhdT2), wwhdT3));") !=
            std::string::npos);
     assert(farCross.find("float wwhdHalfF = max(2.0, 0.25 * wwhdTF);") != std::string::npos);
-    assert(farCross.find("vec4 wwhdAltF = (wwhdLayer == 1) ? wwhdProj2 : wwhdProj1;") != std::string::npos);
-    assert(farCross.find("float wwhdAltFLayer = (wwhdLayer == 1) ? 2.0 : 1.0;") != std::string::npos);
-    assert(farCross.find("if (wwhdLayer == 1 && wwhdAltFIn < 0.5) wwhdMix = mix(wwhdMix, 1.0, wwhdWF);") !=
+    assert(farCross.find("float wwhdWF = clamp((wwhdDepth - wwhdTF) / (2.0 * wwhdHalfF), 0.0, 1.0);") !=
            std::string::npos);
+    assert(farCross.find("if (wwhdTF > 0.0 && wwhdLayer == 2 && wwhdWF < 1.0) {") != std::string::npos);
+    assert(farCross.find("vec4 wwhdAltF = wwhdProj1;") != std::string::npos);
+    assert(farCross.find("float wwhdAltFLayer = 1.0;") != std::string::npos);
+    assert(farCross.find("float wwhdBlendF = (1.0 - wwhdWF) * wwhdAltFIn;") != std::string::npos);
+    // Middle-side pixels (< Tfar) are never blended toward far/lit by the far crossfade.
+    assert(farCross.find("wwhdLayer == 1) ? wwhdProj2") == std::string::npos);
+    assert(farCross.find("if (wwhdLayer == 1 && wwhdAltFIn < 0.5)") == std::string::npos);
     assert(farCross.find("float wwhdW =") == std::string::npos);
     assert(farCross.find("texture(textureUnitPS1") == std::string::npos);
     // Both bands enabled (default option state): both projections are generated.

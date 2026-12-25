@@ -795,7 +795,7 @@ inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10
 }
 
 constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-band as a fraction of split 1
-constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far crossfade half-band as a fraction of split 2
+constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradient width as a fraction of split 2 (2x this band beyond it)
 
 // The sun shadow mask's lookup, footprint-aware (docs/shadow-sampling-breakdown.md 5 B0 and section 8,
 // docs/shadow-far-edge-waves.md): replaces both of the game's dithered compares with wwhdShadowWide,
@@ -826,13 +826,22 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far crossfade half-b
 // width; the near layer keeps the full allocation and `config`.
 // receiver_bias: add the receiver-plane depth bias (slope of the receiver's shadow-space depth
 // across the tap footprint) to the comparison, so a lit receiver is not self-shadowed by the
-// neighbouring texels the filter samples even when the caster polygon offset is small.
+// neighbouring texels the filter samples even when the caster polygon offset is small. Applies
+// to all layers (including far now that Consistent shadow detail gives it world casters and a
+// reduced near-reference caster bias; without it far surfaces self-shadow / acne).
 // far_crossfade_fraction > 0 adds the middle/far crossfade (docs/shadow-middle-far-handoff.md):
-// around the second split (the median of uf_remappedPS[1..3].x) layers 1/2 blend over
-// +/- fraction*split with the same dither-offset transfer and derivative handling; when the
-// middle-side pixel's far alternate is outside the far crop/depth range (the far slice starts
-// at the far split), the middle-side blend fades toward the lit result instead of keeping a
-// hard middle-only step.
+// the far layer (2) blends from the middle map (1) just past the second split (the median of
+// uf_remappedPS[1..3].x) to the far map over 2 * fraction * split. Middle-side pixels (< split)
+// stay on the middle map, so a middle-cascade world shadow below the far split does not fade
+// with view depth (which would slide along a wall as the camera moves); where the middle
+// alternate projection is outside its crop/depth range the far layer keeps the far map result.
+//
+// DISABLED in the shipped shader (shaders_dk passes 0.0f): blending the middle and far maps by
+// view depth is only safe when both maps contain the same casters, crop and bias. The far
+// cascade is models-only and each cascade culls its own band, so the crossfade slid shadows
+// along cliff walls as camera distance changed and made far actor shadows vanish near the
+// split (docs/shadow-middle-far-handoff.md section 6). Re-enable only after the far cascade is
+// aligned with middle in content/crop/bias.
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
@@ -1020,20 +1029,24 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         if (farCrossfade) {
             alt += "float wwhdTF = max(min(wwhdT1, wwhdT2), min(max(wwhdT1, wwhdT2), wwhdT3));\n";
             alt += std::string("float wwhdHalfF = max(2.0, ") + farCrossLit + " * wwhdTF);\n";
-            alt += "float wwhdWF = clamp((wwhdDepth - (wwhdTF - wwhdHalfF)) / (2.0 * wwhdHalfF), 0.0, 1.0);\n";
+            // Far-side-only handoff: middle-side pixels (< Tfar) stay on the middle map, so a
+            // world-caster shadow below the far split does not fade with view depth (a depth
+            // band crossing a wall would otherwise slide the shadow along it as the camera
+            // moves). At the split the far layer starts out fully in the middle map (if its
+            // alternate projection is in range) and fades to the far map over the far side.
+            alt += "float wwhdWF = clamp((wwhdDepth - wwhdTF) / (2.0 * wwhdHalfF), 0.0, 1.0);\n";
             alt += "wwhdWF = wwhdWF * wwhdWF * (3.0 - 2.0 * wwhdWF);\n";
-            alt += "if (wwhdTF > 0.0 && (wwhdLayer == 1 || wwhdLayer == 2) && "
-                   "((wwhdLayer == 1 && wwhdWF > 0.0) || (wwhdLayer == 2 && wwhdWF < 1.0))) {\n";
-            alt += "    vec4 wwhdAltF = (wwhdLayer == 1) ? wwhdProj2 : wwhdProj1;\n";
+            alt += "if (wwhdTF > 0.0 && wwhdLayer == 2 && wwhdWF < 1.0) {\n";
+            alt += "    vec4 wwhdAltF = wwhdProj1;\n";
             alt += "    float wwhdAltFIn = (wwhdAltF.w > 0.0 && wwhdAltF.x >= 0.0 && wwhdAltF.x <= 1.0 &&\n";
             alt += "                        wwhdAltF.y >= 0.0 && wwhdAltF.y <= 1.0 && wwhdAltF.z >= 0.0 && wwhdAltF.z <= 1.0) ? 1.0 : 0.0;\n";
             alt += "    vec2 wwhdAltFBase = clamp(wwhdAltF.xy, 0.0, 1.0);\n";
             alt += "    float wwhdAltFZ = clamp(wwhdAltF.z, 0.0, 1.0);\n";
-            alt += "    vec2 wwhdAltFDx = (wwhdLayer == 1) ? wwhdDx2 : wwhdDx1;\n";
-            alt += "    vec2 wwhdAltFDy = (wwhdLayer == 1) ? wwhdDy2 : wwhdDy1;\n";
-            alt += "    float wwhdAltFDwx = (wwhdLayer == 1) ? wwhdDz2x : wwhdDz1x;\n";
-            alt += "    float wwhdAltFDwy = (wwhdLayer == 1) ? wwhdDz2y : wwhdDz1y;\n";
-            alt += "    float wwhdAltFLayer = (wwhdLayer == 1) ? 2.0 : 1.0;\n";
+            alt += "    vec2 wwhdAltFDx = wwhdDx1;\n";
+            alt += "    vec2 wwhdAltFDy = wwhdDy1;\n";
+            alt += "    float wwhdAltFDwx = wwhdDz1x;\n";
+            alt += "    float wwhdAltFDwy = wwhdDz1y;\n";
+            alt += "    float wwhdAltFLayer = 1.0;\n";
             alt += "    vec2 wwhdOffF1 = wwhd_q1.xy - wwhdBase;\n";
             alt += "    vec2 wwhdOffF2 = wwhd_q2.xy - wwhdBase;\n";
             alt += "    vec4 wwhdAltFQ1 = vec4(wwhdAltFBase + wwhdOffF1, wwhdAltFLayer, wwhdAltFZ);\n";
@@ -1041,13 +1054,8 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             alt += "    float wwhdAltFS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltFQ1, wwhdAltFDx, wwhdAltFDy, wwhdAltFDwx, wwhdAltFDwy);\n";
             alt += "    float wwhdAltFS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltFQ2, wwhdAltFDx, wwhdAltFDy, wwhdAltFDwx, wwhdAltFDwy);\n";
             alt += "    float wwhdAltFMix = 0.8 * wwhdAltFS1 + 0.2 * wwhdAltFS2;\n";
-            alt += "    float wwhdBlendF = (wwhdLayer == 1) ? wwhdWF : (1.0 - wwhdWF);\n";
-            alt += "    wwhdBlendF *= wwhdAltFIn;  // keep the primary when the other map is outside its crop/depth range\n";
+            alt += "    float wwhdBlendF = (1.0 - wwhdWF) * wwhdAltFIn;  // keep the primary far map when the middle alternate is out of range\n";
             alt += "    wwhdMix = mix(wwhdMix, wwhdAltFMix, wwhdBlendF);\n";
-            alt += "    // The far slice starts at the far split, so middle-side pixels can be before the far map's\n";
-            alt += "    // depth range; fade them toward the lit far look (the far layer's result for world casters)\n";
-            alt += "    // instead of leaving a hard middle-only step at the split.\n";
-            alt += "    if (wwhdLayer == 1 && wwhdAltFIn < 0.5) wwhdMix = mix(wwhdMix, 1.0, wwhdWF);\n";
             alt += "}\n";
         }
         alt += "R3i.x = floatBitsToInt(wwhdMix);\n";
@@ -1131,7 +1139,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "        biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smax - 2.0)));\n"
             "        if (smin > 2.0) biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smin - 2.0)));\n"
             "    }\n"
-            "    if (wwhdReceiverBias && p.z < 1.5) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
+            "    if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
             "    float boxLimit = 2.0 + 1.0 / strength;\n"
             "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
             "    if (!(smax > 2.0)) return texture(t, p);\n"

@@ -7,15 +7,20 @@
 //   C  full-slice vs clipped-workspace crop centre/extents, depth (full/held) and raw coverage
 //   M  once per shadow pass: each cascade's view mode and the uploaded 4x4 shadow matrix
 //   N  ShadowPrePass mNoiseWidth (dither world-width) when it changes
+// Rows are kept in memory (last 8 MiB) so tracing adds no log-file or network load while playing;
+// pull them with "shadowtrace dump" and clear with "shadowtrace clear".
 // Nothing changes the picture; when off this is one atomic load per hooked call.
 #pragma once
 #include <cstdint>
+#include <string>
 
 namespace shadow_trace {
 bool active();
 void start();
 void stop();
 void mark(const char* text);
+std::string dump();
+void clear();
 // hook_027C8270 after configureProjection returns: the context has the written projection/crop fields.
 void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam, float usedDiam, bool lowMiddle,
                      bool cropEnabled, int32_t width, int32_t height);

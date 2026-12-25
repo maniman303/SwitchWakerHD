@@ -5,9 +5,11 @@ Status: **Default-only** as of 2026-12-23. The Picture tab has two shadow option
 single **Consistent shadow detail** checkbox (saved as `switchShadowUniform`; default **on**)
 that controls the near/middle mask crossfade and caster-bias scaling (and is also required for
 the stability improvements below). The far/actor cascade (cascade 2 / mask layer 2) deliberately
-keeps the game's own crop, depth span, caster bias and mask lookup (apart from the fixes listed
-below) whether this option is on or off, so the middle/far handoff stays the game's. The Dev tab
-(behind **Show developer options**) has a single
+keeps the game's side, crop depth span and caster-bias reference (apart from the fixes listed
+below) whether this option is on or off, so the middle/far handoff stays the game's; under the
+Dev stability switch its crop centre/depth bounds use the unclipped full slice so scene caster
+bounds cannot slide the far window and pop shadows on walls when geometry is partly off-screen.
+The Dev tab (behind **Show developer options**) has a single
 **Shadow stability improvements** checkbox (saved as `switchShadowStability`; default **on**)
 that gates the shadow stability work as one A/B switch: static near-only 2x resolution (near
 2048, middle/far 1024 at Original; off restores all layers at the player's **Shadow maps**
@@ -149,9 +151,11 @@ All paths are the HD renderer's `hdLayerShadow_c`
   `mCascadeCount` (`+0x254`) and split array (`+0x264`); the depth is stored at
   `mpDistances[count]`.
 - **Which casters**: `drawShadowCascade` (`02737D54`) draws the model list for every cascade;
-  cascades 0 and 1 also draw world/extra/opaque/translucent/effect/last lists (unless
-  `sLayerShadowDrawExtraCascades` is set, which the port does not change). **Cascade 2 is
-  models-only** — the original reason far foliage/world shadows pop out at the far handoff.
+  cascades 0 and 1 also draw world/extra/opaque/translucent/effect/last lists. The game's
+  retail Default leaves cascade 2 models-only (`sLayerShadowDrawExtraCascades` at
+  `0x101F89DC` off), which is why far foliage/world shadows pop out/lit at the far handoff.
+  While **Consistent shadow detail** is on the port sets that flag for the shadow pass, so
+  cascade 2 draws the same world/extra/etc caster lists as middle (see section 3.2/3.4).
 - **Caster depth bias**: one state for the whole surface, set before the cascade loop:
   `setShadowDepthBias(layer->mFadeDistance = 3)` and
   `setShadowDepthSlope(layer->mDistance = 80)` (`3/80` in normalized depth). Its world-space
@@ -261,9 +265,15 @@ The stable crop geometry, side/depth holds and near grid snap are applied to the
 cascades through `gfx/shadow_crop.h` and this hook while **Consistent shadow detail** and the
 Dev tab's **Shadow stability improvements** option are on (both default on; commits `79ad3cd`
 and `df12cfd`). The far/actor cascade (surface view index 2, mode 2) is recorded from
-`updateShadowSurface` and skips these holds so its crop side, depth span, normalized caster bias
-and mask lookup stay the game's in both option states (the always-on host-map origin snap and
-far-cascade texel-quantized projection still apply). The mode-2 crop is computed from the unclipped frustum slice
+`updateShadowSurface` and skips the side/depth holds and bias normalization to near so its side
+(`mDiameter`), depth-span reference and mask lookup stay the game's in both option states (the
+always-on host-map origin snap and far-cascade texel-quantized projection still apply). Under
+`shadow_stability()` the far cascade gets the **full-slice crop centre and full-slice
+light-space depth bounds** (origin snapped to the host texel grid, side kept at the game's
+`mDiameter`, constant caster-bias units scaled by clipped/full depth span): without that, the
+game's clipped visible-caster bounds can slide or cut the far crop window and clamp receiver
+depth when a cliff/wall is only partly in view, making far wall shadows pop in and out. The
+mode-2 crop for near/middle is computed from the unclipped frustum slice
 (`mWorkspace.mCorners`), not from the clipped caster-bounds workspace. Console verification
 2026-12-25: a scripted Outset-village rotation/walk produced 18 `[shadow-crop]` events before
 the depth-need fix (middle depth span ping-ponging `3158 -> 4096 -> 1878 -> 2435 -> 3158 ->
@@ -482,19 +492,16 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   `render::shadow_near_map_pixels()`. The mask variant key in `shaders_dk.cpp` mixes all three
   widths for `!vertex && size == 2112`; changing any of them calls
   `invalidate_shader_variants()` (drops draw memos, keeps translated programs/compiled codes).
-  `kTransVersion` is currently 31; bump it if the generated helper source changes.
-- **Middle/far crossfade** (`kShadowFarCrossfadeBand = 0.25f`,
-  `docs/shadow-middle-far-handoff.md`): around the second split (the median of
-  `uf_remappedPS[1..3].x`) layers 1 and 2 blend over ±25% of the far split (~700 world units
-  total at the normal layout) with the same dither-offset transfer and explicit derivative
-  pairs as the near/middle band. The third cascade projection (`uf[14..17]`) and its
-  `dFdx/dFdy` pairs are computed unconditionally when this band is enabled. If the far
-  alternate is outside its crop/depth range for a middle-side pixel (the far slice starts at
-  the far split), that middle-side blend fades toward the lit result instead of keeping a
-  hard middle-only step; on the far side an invalid middle alternate keeps the primary far
-  sample. Gated by the Dev tab's **Shadow stability improvements** alone (not **Consistent
-  shadow detail**), so middle/far behaves the same with Consistent off/on and
-  `shadowstability 0` restores the game's hard far seam for an A/B.
+  `kTransVersion` is currently 32; bump it if the generated helper source changes.
+- **Middle/far crossfade** (`kShadowFarCrossfadeBand = 0.25f`, **DISABLED in the shipped
+  shader since 2026-12-25**, `kTransVersion` 33; `docs/shadow-middle-far-handoff.md`):
+  the experiment is kept in `rewrite_shadow_area` (third projection `uf[14..17]`, far-side
+  only blend, dither transfer, range guard) but `shaders_dk.cpp` passes `0`. Blending
+  middle/far by view depth requires both maps to contain the same casters and aligned
+  crop/bias; the far cascade is models-only and cascades 1/2 cull different actor bands,
+  so the blend made cliff-wall shadows slide with camera distance and dropped far actor
+  shadows near the split. Gating when re-enabled must follow the far alignment plan
+  (section 6 of the page); do not turn it on before that.
 - **Near/middle crossfade** (`rewrite_shadow_area(..., kShadowCrossfadeBand = 0.10f)`):
   around the first split (the smallest of the three distance thresholds in `uf_remappedPS[1..3].x`; the mask only counts them, so their slot order is not fixed) the rewrite computes both near and middle
   projected shadow UV/depth unconditionally with `wwhdShadowProject`, takes their
@@ -520,8 +527,9 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   primary lookup, explicit `dFdx/dFdy` of the alternate projection depth in the crossfade),
   multiplies by the tap-support radius (1.0 single compare, 1.5 coarse box, `0.5*W1`/`0.5*W2`
   footprint) and subtracts `min((|gu|+|gv|)*radius, 0.005)` from the compare reference `p.w`.
-  It applies to the near and middle layers only (`p.z < 1.5`): the far/actor layer keeps the
-  game's lookup in both option states so the middle/far handoff is unchanged.
+  It applies to the near, middle and far layers (`p.z` 0/1/2): far now receives world casters
+  and a near-reference caster bias under **Consistent shadow detail**, and its receiver-plane
+  bias is needed to stop far self-shadowing/acne when that caster bias is scaled down.
   With **Consistent shadow detail** off the generated mask bakes `wwhdReceiverBias = false`
   (the A/B keeps the game's larger caster bias there). This is a receiver-side comparison
   fix, not a caster polygon-offset increase; the crossfade alternate sample passes its own
@@ -532,14 +540,22 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   span and coarser texels give it a several-times-larger world-space caster bias than the near
   map. That suppresses middle wall/bush self-shadowing and makes it appear suddenly when the
   near cascade takes over. While **Consistent shadow detail** is on, the middle slice's deko
-  depth-bias units/slope are scaled by the near/middle depth-span and texel ratios read from the
-  cascades' `mCroppedProjection` (near slice 0 is the reference; far slice 2 stays the game's).
-  With near-only 2x the near map renders at a different effective width, so the near slice's
-  slope scale is compensated by `nearPixels / 1024` and the middle slope is the 1024-reference
-  side ratio times `basePixels / 1024`: both cascades keep the game's 1024-map world-space
-  slope bias (the first console build omitted this compensation, halving the middle slope bias
-  at Original and producing middle self-shadow acne). Option off resets the scales to 1 (the
-  game's normalized bias). This is gated by the same option as the tight crop and crossfade.
+  depth-bias units/slope are scaled by the near/middle depth-span and texel ratios read from
+  the cascades' `mCroppedProjection` (near slice 0 is the reference). The far slice 2 uses the
+  middle slice's normalized scales (same depth-bias floor; the near/far world-span ratio sits
+  below D16 quantization and made unshadowed far surfaces partially self-shadow). The
+  stability-only far coverage patch preserves the game's game-depth constant scaling only when
+  Consistent shadow detail is off. With near-only 2x the near map renders at a different
+  effective width, so the near slice's slope scale is compensated by `nearPixels / 1024` and
+  middle/far slopes are the 1024-reference side ratio times `basePixels / 1024`: all cascades
+  keep the game's 1024-map world-space slope bias (the first console build omitted this
+  compensation, halving the middle slope bias at Original and producing middle self-shadow
+  acne). Under **Consistent shadow detail** `hook_02736C10` also sets the game's
+  `sLayerShadowDrawExtraCascades` flag (`0x101F89DC`) for the shadow pass so cascade 2 draws
+  the world/extra/opaque/translucent/effect/last caster lists too (bushes/foliage/terrain
+  shadows exist in the far map instead of far being models-only/lit); this is gated by
+  Consistent shadow detail, not the stability switch. Option off resets the scales to 1 and
+  leaves cascade 2 models-only (the game's normalized bias).
 - **Alternate-cascade range guard:** `wwhdShadowProject` returns raw `(u, v, z, w)`; before the
   crossfade samples the alternate cascade it requires `w > 0`, UV inside `[0,1]` and raw z inside
   `[0,1]`. Outside that range the alternate compare would hit the shadow-map border and return lit,
@@ -547,7 +563,9 @@ Algorithm (`rewrite_shadow_area` -> generated GLSL helper `wwhdShadowWide`):
   blend is multiplied by 0 there, keeping the primary cascade. Inside the range the crossfade still
   blends normally. `kTransVersion` 26 (`27` adds the coarse-box stability gate; `28` adds the
   near-only 2x per-layer widths/UV ratio; `29` adds the receiver-plane depth bias; `30` limits
-  receiver bias to layers 0/1; `31` adds the middle/far mask crossfade).
+  receiver bias to layers 0/1; `31` adds the middle/far mask crossfade; `32` makes it far-side
+  only; `33` disables it in the shipped shader pending far-map alignment; `34` applies the
+  receiver-plane bias to the far layer too).
 - Log on translation:
   `[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x),
   middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%,

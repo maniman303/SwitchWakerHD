@@ -5,8 +5,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
 
 #include "guest_addr.h"
 #include "gfx/renderer.h"
@@ -24,6 +28,45 @@ namespace {
 
 std::atomic<bool> g_active{false};
 std::atomic<uint64_t> g_seq{0};
+
+// Trace rows stay in memory (a bounded ring of lines) and are pulled with
+// "shadowtrace dump": no per-row log writes, SD-card flushes or debug-server
+// streaming while the player is reproducing an issue.
+std::mutex g_bufMu;
+std::deque<std::string> g_buf;
+size_t g_bufBytes = 0;
+constexpr size_t kBufMax = 8u << 20;
+
+void emit(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void emit(const char* fmt, ...) {
+    char small[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = std::vsnprintf(small, sizeof small, fmt, ap);
+    va_end(ap);
+    if (n <= 0) {
+        va_end(ap2);
+        return;
+    }
+    std::string line;
+    if (size_t(n) < sizeof small) {
+        line.assign(small, size_t(n));
+    } else {
+        line.resize(size_t(n) + 1);
+        std::vsnprintf(line.data(), line.size(), fmt, ap2);
+        line.resize(size_t(n));
+    }
+    va_end(ap2);
+    std::lock_guard<std::mutex> lk(g_bufMu);
+    g_bufBytes += line.size() + 1;
+    g_buf.push_back(std::move(line));
+    while (g_bufBytes > kBufMax && g_buf.size() > 1) {
+        g_bufBytes -= g_buf.front().size() + 1;
+        g_buf.pop_front();
+    }
+}
 
 uint64_t now_ms() {
     static const auto t0 = std::chrono::steady_clock::now();
@@ -117,8 +160,26 @@ void matrix_text(char* out, size_t n, const float m[16]) {
 
 bool active() { return g_active.load(std::memory_order_relaxed); }
 
+std::string dump() {
+    std::lock_guard<std::mutex> lk(g_bufMu);
+    std::string out;
+    out.reserve(g_bufBytes);
+    for (const std::string& line : g_buf) {
+        out += line;
+        out.push_back('\n');
+    }
+    return out;
+}
+
+void clear() {
+    std::lock_guard<std::mutex> lk(g_bufMu);
+    g_buf.clear();
+    g_bufBytes = 0;
+}
+
 void start() {
     if (g_active.exchange(true, std::memory_order_relaxed)) return;
+    clear();
     LOG("[shadow-trace] START seq=%llu ms=%llu step=%llu pass=%llu", (unsigned long long)seq_next(),
         (unsigned long long)now_ms(), (unsigned long long)interp::logic_steps(),
         (unsigned long long)interp::pass_count());
@@ -137,7 +198,7 @@ void mark(const char* text) {
     size_t j = 0;
     for (const char* p = text ? text : ""; *p && j + 1 < sizeof clean; p++) clean[j++] = (*p == '\n' || *p == '\r') ? ' ' : *p;
     clean[j] = 0;
-    LOG("[shadow-trace] MARK seq=%llu ms=%llu step=%llu pass=%llu text=%s", (unsigned long long)seq_next(),
+    emit("[shadow-trace] MARK seq=%llu ms=%llu step=%llu pass=%llu text=%s", (unsigned long long)seq_next(),
         (unsigned long long)now_ms(), (unsigned long long)interp::logic_steps(),
         (unsigned long long)interp::pass_count(), clean);
 }
@@ -154,7 +215,7 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
     const uint64_t pass = interp::pass_count();
     const float t = interp::pass_t();
     if (!mem_ok(ctx, 0x5B4)) {
-        LOG("[shadow-trace] B seq=%llu ms=%llu step=%llu pass=%llu t=%.3f ctx=%08X invalid", (unsigned long long)seq,
+        emit("[shadow-trace] B seq=%llu ms=%llu step=%llu pass=%llu t=%.3f ctx=%08X invalid", (unsigned long long)seq,
             (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, double(t), ctx);
         return;
     }
@@ -172,7 +233,7 @@ void note_projection(uint32_t ctx, uint32_t mode, float gameDiam, float needDiam
     const int nearPx = render::shadow_near_map_pixels();
     const int basePx = render::shadow_base_map_pixels();
     const float used = usedDiam > 0.0f ? usedDiam : gameDiam;
-    LOG("[shadow-trace] B seq=%llu ms=%llu step=%llu pass=%llu t=%.3f ctx=%08X mode=%u w=%d h=%d crop=%d "
+    emit("[shadow-trace] B seq=%llu ms=%llu step=%llu pass=%llu t=%.3f ctx=%08X mode=%u w=%d h=%d crop=%d "
         "low=%d game=%.3f need=%.3f used=%.3f diamNow=%.3f mapPx=%d nearPx=%d basePx=%d minD=%.2f maxD=%.2f "
         "cropO=%.6f,%.6f cropS=%.6f,%.6f cp=%s",
         (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass,
@@ -191,7 +252,7 @@ void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, fl
     const float half = side > 0.0f ? side * 0.5f : 0.0f;
     const float dx = std::fabs(clippedCx - fullCx), dy = std::fabs(clippedCy - fullCy);
     const float cover = half > 0.0f ? std::max((dx + fullEx * 0.5f) / half, (dy + fullEy * 0.5f) / half) : 0.0f;
-    LOG("[shadow-trace] C seq=%llu ms=%llu step=%llu pass=%llu ctx=%08X fullC=%.3f,%.3f fullE=%.3f,%.3f "
+    emit("[shadow-trace] C seq=%llu ms=%llu step=%llu pass=%llu ctx=%08X fullC=%.3f,%.3f fullE=%.3f,%.3f "
         "depth=%.3f usedDepth=%.3f clipC=%.3f,%.3f offset=%.3f,%.3f side=%.3f cover=%.3f",
         (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, ctx,
         double(fullCx), double(fullCy), double(fullEx), double(fullEy), double(fullDepth), double(usedDepth),
@@ -259,7 +320,7 @@ void note_pass(uint32_t layer) {
     }
     char light[512];
     format_light(light, sizeof light);
-    LOG("[shadow-trace] S seq=%llu ms=%llu step=%llu pass=%llu t=%.3f hold=%d %s %s", (unsigned long long)seq,
+    emit("[shadow-trace] S seq=%llu ms=%llu step=%llu pass=%llu t=%.3f hold=%d %s %s", (unsigned long long)seq,
         (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, double(t), hold ? 1 : 0, ltxt,
         light);
 
@@ -270,7 +331,7 @@ void note_pass(uint32_t layer) {
     format_player(plt, sizeof plt);
     format_camera(lct, sizeof lct, "cam", lcam);
     format_camera(sct, sizeof sct, "scam", scam);
-    LOG("[shadow-trace] V seq=%llu ms=%llu step=%llu pass=%llu t=%.3f %s %s %s", (unsigned long long)seq,
+    emit("[shadow-trace] V seq=%llu ms=%llu step=%llu pass=%llu t=%.3f %s %s %s", (unsigned long long)seq,
         (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, double(t), plt, lct, sct);
 
     // M: per-cascade view mode and the uploaded 4x4 matrix (environment mMatrices).
@@ -292,7 +353,7 @@ void note_pass(uint32_t layer) {
             mp += std::snprintf(mtxt + mp, sizeof(mtxt) - mp, " c%d[mode=%u cap=%u view=%08X m=%s]", i, vmode, capacity,
                                 view, mm);
         }
-        LOG("[shadow-trace] M seq=%llu ms=%llu step=%llu pass=%llu t=%.3f env=%08X%s", (unsigned long long)seq,
+        emit("[shadow-trace] M seq=%llu ms=%llu step=%llu pass=%llu t=%.3f env=%08X%s", (unsigned long long)seq,
             (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, double(t), envp, mtxt);
     }
 }

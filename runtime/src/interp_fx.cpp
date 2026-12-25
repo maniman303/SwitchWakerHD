@@ -3636,14 +3636,18 @@ extern "C" void hook_027C8270(Cpu* c) {
     const int nearPixels = render::shadow_near_map_pixels();
     // Both sets of stability fixes (79ad3cd full-slice crop/hold and df12cfd depth hold / near
     // grid snap / diameter side) are gated by Consistent shadow detail and the Dev tab's
-    // "Shadow stability improvements" A/B option. The far/actor cascade (view 2) is excluded so
-    // its crop, depth span and caster bias stay identical whether the option is on or off.
-    const bool stability = render::shadow_uniform() && render::shadow_stability();
-    if (!stability) {
+    // "Shadow stability improvements" A/B option. The far/actor cascade (view 2) keeps its game
+    // side/depth span/caster bias (option state independent), but under the stability switch it
+    // uses the full-slice crop centre and depth bounds so clipped/visible caster bounds cannot
+    // slide its window or cut receivers off at the map edge (the cliff-wall far shadow pop).
+    const bool uniformStability = render::shadow_uniform() && render::shadow_stability();
+    if (!uniformStability) {
         std::lock_guard<std::mutex> lock(g_crop_lock);
         if (!g_crop_state.empty()) g_crop_state.clear();
     }
+    const bool stability = uniformStability;
     const bool farActor = is_far_shadow_context(ctx);
+    const bool farCoverage = farActor && render::shadow_stability();
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
         // Near cascade (fit mode 1/0; the trace's mode field) on the same stability gate: snap
@@ -3754,7 +3758,7 @@ extern "C" void hook_027C8270(Cpu* c) {
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
     CropSlice slice;
     const bool applyStability = stability && !farActor;
-    const bool have_slice = applyStability && read_crop_slice(ctx, slice);
+    const bool have_slice = (applyStability || farCoverage) && read_crop_slice(ctx, slice);
     const float snap_w = float(dimFixed ? basePixels : (dimW ? dimW : uint32_t(basePixels)));
     const float snap_h = float(dimFixed ? basePixels : (dimH ? dimH : uint32_t(basePixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
@@ -3809,6 +3813,48 @@ extern "C" void hook_027C8270(Cpu* c) {
         const float clipped_cy = xy_identity ? -raw_ty * use * 0.5f : 0.0f;
         shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
                                        slice.bounds.extent_y, slice.bounds.depth, depth_use, clipped_cx, clipped_cy, use);
+    } else if (farCoverage && have_slice && std::isfinite(game) && game > 0.0f && slice.bounds.valid &&
+               slice.bounds.depth > 0.0f) {
+        // Far/actor cascade: keep the game's side (mDiameter, already the full-slice world
+        // diameter) and full-slice light-space depth bounds, but centre on the unclipped slice
+        // and snap the origin to the host texel grid. Visible caster bounds that change when a
+        // wall/cliff is partly off-screen then cannot slide the crop window over receivers or
+        // clamp their lookup depth. Preserve the game's world-space constant caster bias: the
+        // projection depth span changed from the game's clipped span to the full-slice span, so
+        // scale the normalized constant offset by old/new (the slope term does not depend on
+        // depth span; the crop x/y scale is unchanged).
+        const float cp10 = (float)ldf32(ctx + kShadowCtxCroppedProjection + 10 * 4);
+        const float game_depth = (std::fabs(cp10) > 1e-12f && std::isfinite(cp10)) ? 2.0f / std::fabs(cp10) : 0.0f;
+        float cx = slice.bounds.center_x, cy = slice.bounds.center_y;
+        if (snap_w > 0.0f && snap_h > 0.0f) {
+            std::lock_guard<std::mutex> lock(g_crop_lock);
+            if (g_crop_state.size() > 16) g_crop_state.clear();
+            render::ShadowCropState& state = g_crop_state[ctx];
+            render::shadow_crop_update_anchor(state, slice.bounds, game, snap_w, snap_h);
+            render::shadow_crop_snap_center(state, slice.bounds, game, snap_w, snap_h, cx, cy);
+        }
+        patch_crop_projection(ctx, slice, game, cx, cy, 0.0f);
+        float unitsScale = 1.0f;
+        if (game_depth > 0.0f && std::isfinite(game_depth) && slice.bounds.depth > 0.0f)
+            unitsScale = game_depth / slice.bounds.depth;
+        if (!(unitsScale > 0.0f) || !std::isfinite(unitsScale)) unitsScale = 1.0f;
+        // Consistent shadow detail scales far bias to the same near world reference in
+        // update_shadow_bias_scales; keep that. Otherwise (stability-only coverage patch)
+        // preserve the game's world constant bias after changing the depth span.
+        if (!render::shadow_uniform()) render::set_shadow_bias_scale(2, std::clamp(unitsScale, 0.02f, 4.0f), 1.0f);
+        const float* p = slice.projection;
+        const bool xy_identity = std::fabs(p[0] - 1.0f) < 1e-4f && std::fabs(p[1]) < 1e-4f && std::fabs(p[2]) < 1e-4f &&
+                                 std::fabs(p[3]) < 1e-3f && std::fabs(p[4]) < 1e-4f && std::fabs(p[5] - 1.0f) < 1e-4f &&
+                                 std::fabs(p[6]) < 1e-4f && std::fabs(p[7]) < 1e-3f &&
+                                 std::fabs(p[12]) < 1e-6f && std::fabs(p[13]) < 1e-6f && std::fabs(p[14]) < 1e-6f &&
+                                 std::fabs(p[15] - 1.0f) < 1e-6f;
+        const float clipped_cx = xy_identity ? -raw_tx * game * 0.5f : 0.0f;
+        const float clipped_cy = xy_identity ? -raw_ty * game * 0.5f : 0.0f;
+        shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
+                                       slice.bounds.extent_y, slice.bounds.depth, slice.bounds.depth, clipped_cx,
+                                       clipped_cy, game);
+    } else if (farActor && !render::shadow_uniform()) {
+        render::set_shadow_bias_scale(2, 1.0f, 1.0f);
     }
     shadow_trace::note_projection(ctx, mode, game, need, use, false, true, (int32_t)dimW, (int32_t)dimH);
     if (dimFixed) {
@@ -3861,9 +3907,14 @@ namespace {
 // near slice kept scale 1 its world slope bias would halve (self-shadow acne, seen in the
 // middle cascade when the middle scale was matched to the finer near map), so the near slice's
 // slope scale is nearPixels / 1024 and the middle slice is scaled to match that near world
-// reach (side ratio * basePixels / 1024). Slice 2/far stays the game's. Only the shadow-map
-// draws are affected (draw.cpp reads the thread-local scale while recording a shadow-target
-// draw).
+// reach (side ratio * basePixels / 1024). With **Consistent shadow detail** on, the far slice
+// (2) uses the middle slice's normalized bias scale too (not near.span/far.span, which sits
+// below the D16 depth-quantization floor and made unshadowed far surfaces partially self-shadow
+// / uniformly darker until they moved into middle). Without scaling far at all the far
+// cascade's much larger light-space depth span and texel size gave it an order-of-magnitude
+// larger world-space caster offset than middle, making far bushes peter-pan/read lit while
+// middle self-shadowed them. Only the shadow-map draws are affected (draw.cpp reads the
+// shadow-target scale). When Consistent shadow detail is off the game's single bias is kept.
 void update_shadow_bias_scales(uint32_t layer) {
     if (!render::shadow_uniform()) {
         render::reset_shadow_bias_scales();
@@ -3871,6 +3922,7 @@ void update_shadow_bias_scales(uint32_t layer) {
     }
     render::set_shadow_bias_scale(0, 1.0f, 1.0f);
     render::set_shadow_bias_scale(1, 1.0f, 1.0f);
+    render::set_shadow_bias_scale(2, 1.0f, 1.0f);
     if (layer < 0x10000000u || layer >= 0x50000000u - 0x1BE4u) return;
     const uint32_t surface = layer + 0x610;  // hdLayerShadow_c::mSurface
     const uint32_t views = ld32(surface + 0x2C0);  // mpViews
@@ -3906,6 +3958,21 @@ void update_shadow_bias_scales(uint32_t layer) {
     middleSlope = std::clamp(middleSlope, 0.02f, 4.0f);
     render::set_shadow_bias_scale(0, 1.0f, nearSlope);
     render::set_shadow_bias_scale(1, units, middleSlope);
+    if (capacity >= 3 && views < 0x50000000u - 0x5B4u * 3) {
+        const Metric far = metric(2);
+        if (far.ok && far.span > 0.0f && far.texel > 0.0f && std::isfinite(far.span) && std::isfinite(far.texel)) {
+            // Far uses the middle slice's normalized bias scale, not the near/far ratio: the
+            // game's polygon offset is in normalized depth, so its numerical floor is set by
+            // D16 depth quantization, not by world span. Scaling far to near.span/far.span
+            // (~0.08) put the far map's depth bias below that floor, so unshadowed far surfaces
+            // picked up partial self-shadowing/darkening that vanished when they moved into
+            // middle. The middle scale keeps far caster bias at the same normalized reach as
+            // middle (far world offset is still larger from its bigger span/texel, but no
+            // uniform acne), and the receiver-plane bias also runs on layer 2 for footprint
+            // slope protection.
+            render::set_shadow_bias_scale(2, units, middleSlope);
+        }
+    }
 }
 }  // namespace
 
@@ -3925,6 +3992,26 @@ extern "C" void hook_02736C10(Cpu* c) {
             LOG("[shadow-fit] build/gen has no 027C8270 hook (translated before tools/recomp/hooks.txt listed it): "
                 "the shadow crop is not adjusted; rebuild with make_sd.py");
     }
+    // Consistent shadow detail: draw the far/actor cascade's world/extra/opaque/translucent/
+    // effect/last caster lists too (the game's sLayerShadowDrawExtraCascades flag at
+    // 0x101F89DC, normally off for cascade 2 which draws models only). Without those lists the
+    // far map has no bushes/foliage/world shadows, so middle (dark, detailed) switches to a
+    // very lit far lookup; the old mask crossfade only faded that mismatch by view depth, which
+    // slid shadows along walls. This makes the far map contain the same caster classes as
+    // middle, gated by the Picture tab's Consistent shadow detail option (not stability).
+    const uint32_t extraFlag = GD(0x101F89DC);
+    uint8_t extraSaved = 0;
+    bool extraSet = false;
+    if (render::shadow_uniform() && extraFlag >= 0x10000000u && extraFlag < 0x50000000u) {
+        extraSaved = ld8(extraFlag);
+        if (extraSaved != 1) {
+            st8(extraFlag, 1);
+            extraSet = true;
+            static std::atomic<bool> logged{false};
+            if (!logged.exchange(true))
+                LOG("[shadow] far cascade caster lists: world/extra lists enabled (Consistent shadow detail)");
+        }
+    }
     const bool saved_in = g_in_shadow_pass;
     g_in_shadow_pass = true;
     {
@@ -3932,6 +4019,7 @@ extern "C" void hook_02736C10(Cpu* c) {
         f_02736C10_orig(c);
     }
     g_in_shadow_pass = saved_in;
+    if (extraSet) st8(extraFlag, extraSaved);
     for (const auto& [a, v] : g_split_put_back) st32(a, v);
     g_split_put_back.clear();
     if (pass == 0) shadow_trace::note_pass(layer);

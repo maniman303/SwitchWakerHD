@@ -481,7 +481,12 @@ debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
         shadow_trace::mark(text.c_str());
         return debugsrv::ok("shadowtrace mark: " + text);
     }
-    return debugsrv::err("shadowtrace [on|off|mark TEXT]");
+    if (a[0] == "dump") return debugsrv::ok(shadow_trace::dump());
+    if (a[0] == "clear") {
+        shadow_trace::clear();
+        return debugsrv::ok("shadowtrace cleared");
+    }
+    return debugsrv::err("shadowtrace [on|off|mark TEXT|dump|clear]");
 }
 debugsrv::Reply aniso(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_aniso_level(atoi(a[0].c_str()));
@@ -619,7 +624,7 @@ void start() {
                           shadowstability);
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
-    debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT]  (diagnostic) sun-shadow trace to the log", shadowtrace);
+    debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);
     debugsrv::add_command("miiverse", "miiverse [0|1]         (test) 0 parks the Miiverse thread", miiverse);

@@ -166,7 +166,30 @@ rewrite, gated by **Shadow stability improvements**, built and deployed; host te
 offline mask DKSH compile 0 failed, NRO built/deployed (`crc32 ok`); player visual check
 pending as the gate for this work.
 
-**Goal:** Make the models-only far cascade handoff continuous.
+**Follow-up (2026-12-25):** player reported a shadow on a cliff wall moving top-to-bottom
+when getting closer and bottom-to-top when getting farther, present with stability ON and
+gone with stability OFF at either **Consistent shadow detail** setting. Root cause: the
+far crossfade itself was the bad call — blending middle and far maps by view depth moves
+the blend boundary across surfaces as camera distance changes, and the maps do not hold the
+same casters (far models-only, cascade 1/2 cull different actor bands) or crop/bias. The
+centered band faded valid middle world shadows toward lit and slid them along the wall; the
+far-side-only follow-up made far-layer pixels read the missing-middle map, dropping far
+actor shadows ("many far shadows gone") and still sliding. **Disposition: middle/far mask
+crossfade disabled in the shipped shader (`far_crossfade_fraction = 0`), `kTransVersion`
+33; `docs/shadow-middle-far-handoff.md` section 6 records the failure and the far-cascade
+alignment solution (hold/bias/caster content) needed before any safe blend can return.**
+The earlier far full-slice patch stays (draw/lookup consistent). Host tests pass; rebuild
+and deploy pending player check that cliff shadows stay fixed and far shadows return.
+
+**Goal:** Make the far-cascade handoff continuous.
+
+**Status (2026-12-25):** first implementation (centered/far-side mask crossfade) was a bad
+idea and caused cliff shadows to slide with camera distance plus missing far actor shadows;
+disabled in `shaders_dk.cpp` (`kTransVersion` 33). Replacement gated by the Picture tab's
+**Consistent shadow detail** (not stability): far cascade now draws the same world/extra
+caster lists as middle and its caster bias is scaled to the near/middle world reference
+(`hook_02736C10` extra-cascades flag, `update_shadow_bias_scales` slice 2). Built and
+deployed (`crc32 ok`); player visual check and draw/perf cost measurement pending.
 
 **Work:** measure per-caster-class fade overlap; either fade world casters out before
 the far split or draw world casters in cascade 2 during the fade (measure extra draws).
