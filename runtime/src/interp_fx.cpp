@@ -40,6 +40,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "guest_addr.h"
@@ -3559,6 +3560,30 @@ constexpr uint32_t kShadowCtxCropSpanY = 0x5B0;
 constexpr float kShadowCropMargin = 1.06f;       // 3% a side for the mask's dither/normal offset
 std::mutex g_crop_lock;
 std::unordered_map<uint32_t, render::ShadowCropState> g_crop_state;  // ShadowContext -> held side
+// The far/actor cascade (surface view index 2) keeps the game's own mode-2 crop, depth span,
+// caster bias and mask lookup: Consistent shadow detail only tightens the near/middle handoff.
+// Its ShadowContexts are recorded from updateShadowSurface, before collectProjectedBounds calls
+// configureProjection for them.
+std::mutex g_far_ctx_lock;
+std::unordered_set<uint32_t> g_far_shadow_ctx;
+
+void note_far_shadow_context(uint32_t ctx) {
+    if (!ctx) return;
+    std::lock_guard<std::mutex> lock(g_far_ctx_lock);
+    if (g_far_shadow_ctx.size() > 32) g_far_shadow_ctx.clear();
+    g_far_shadow_ctx.insert(ctx);
+}
+bool is_far_shadow_context(uint32_t ctx) {
+    std::lock_guard<std::mutex> lock(g_far_ctx_lock);
+    return g_far_shadow_ctx.count(ctx) != 0;
+}
+void note_shadow_surface_contexts(uint32_t surface) {
+    if (surface < 0x10000000u || surface >= 0x50000000u - 0x2C4u) return;
+    const uint32_t capacity = ld32(surface + 0x2BC);
+    const uint32_t views = ld32(surface + 0x2C0);
+    if (capacity < 3 || views < 0x10000000u || views >= 0x50000000u - 0x5B4u * 3u) return;
+    note_far_shadow_context(views + 2u * 0x5B4u);
+}
 
 struct CropSlice {
     float corners[8][3] = {};
@@ -3611,12 +3636,14 @@ extern "C" void hook_027C8270(Cpu* c) {
     const int nearPixels = render::shadow_near_map_pixels();
     // Both sets of stability fixes (79ad3cd full-slice crop/hold and df12cfd depth hold / near
     // grid snap / diameter side) are gated by Consistent shadow detail and the Dev tab's
-    // "Shadow stability improvements" A/B option.
+    // "Shadow stability improvements" A/B option. The far/actor cascade (view 2) is excluded so
+    // its crop, depth span and caster bias stay identical whether the option is on or off.
     const bool stability = render::shadow_uniform() && render::shadow_stability();
     if (!stability) {
         std::lock_guard<std::mutex> lock(g_crop_lock);
         if (!g_crop_state.empty()) g_crop_state.clear();
     }
+    const bool farActor = is_far_shadow_context(ctx);
     if (!f_027C8270_orig || ctx < 0x10000000 || ctx >= 0x50000000 || mode != 2 || !ld8(ctx + kShadowCtxCrop)) {
         if (f_027C8270_orig) f_027C8270_orig(c);
         // Near cascade (fit mode 1/0; the trace's mode field) on the same stability gate: snap
@@ -3689,13 +3716,14 @@ extern "C" void hook_027C8270(Cpu* c) {
     }
     const float game = (float)ldf32(ctx + kShadowCtxDiameter);
     CropSlice slice;
-    const bool have_slice = stability && read_crop_slice(ctx, slice);
+    const bool applyStability = stability && !farActor;
+    const bool have_slice = applyStability && read_crop_slice(ctx, slice);
     const float snap_w = float(dimFixed ? basePixels : (dimW ? dimW : uint32_t(basePixels)));
     const float snap_h = float(dimFixed ? basePixels : (dimH ? dimH : uint32_t(basePixels)));
     float need = game, use = game, heldBefore = game, snap_cx = 0.0f, snap_cy = 0.0f;
     float depth_use = 0.0f, depth_need = 0.0f, depth_before = 0.0f;
     bool changed = false, depth_changed = false, diameterSet = false;
-    if (std::isfinite(game) && game > 0.0f && stability) {
+    if (std::isfinite(game) && game > 0.0f && applyStability) {
         need = have_slice ? slice.stable : game;
         if (!(need > 0.0f) || !std::isfinite(need)) need = game;
         if (need > game * 2.0f) need = game;  // a degenerate slice bound falls back to the game's side
@@ -3811,6 +3839,7 @@ void update_shadow_bias_scales(uint32_t layer) {
     const uint32_t views = ld32(surface + 0x2C0);  // mpViews
     const uint32_t capacity = ld32(surface + 0x2BC);
     if (capacity < 2 || views < 0x10000000u || views >= 0x50000000u - 0x5B4u * 2) return;
+    if (capacity >= 3 && views < 0x50000000u - 0x5B4u * 3) note_far_shadow_context(views + 2u * 0x5B4u);
     struct Metric { float span = 0.0f, texel = 0.0f; bool ok = false; };
     auto metric = [&](uint32_t index) {
         const uint32_t ctx = views + index * 0x5B4u;
@@ -3873,6 +3902,7 @@ extern "C" void hook_02736C10(Cpu* c) {
 
 extern "C" void f_027987BC_orig(Cpu*);
 extern "C" void hook_027987BC(Cpu* c) {
+    note_shadow_surface_contexts(c->r[3]);  // far cascade context for hook_027C8270
     // The game's Default three-cascade layout is unchanged; on blended passes the split distances are
     // interpolated between the previous logic step and this one. The culling path and passes with
     // interpolation off take the untouched game path.

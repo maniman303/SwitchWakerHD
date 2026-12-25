@@ -119,7 +119,9 @@ Explicitly **not** revisited (already reviewed and rejected in
   computes both derivative pairs unconditionally, samples the alternate cascade
   (`wwhdShadowWideD`) with the same dither offsets, range-guards the alternate UV/depth, and
   writes the mixed result to both `R3i.x` and `R0i.x` so the game's `0.8/0.2 + farFade` tail
-  stays intact. Only layers 0/1 crossfade; layer 2/far is unchanged.
+  stays intact. This paragraph describes the original near/middle band; the middle/far band
+  (`kShadowFarCrossfadeBand = 0.25f`, layers 1/2) was added later, see
+  `docs/shadow-middle-far-handoff.md`.
 - **Mask chain** (guest code, not a port rewrite beyond console-grid taps): the mask G channel
   is Gaussian-blurred in place (3 taps at 0, ±1.36 mask texels), then copied/shrunk to 240x135,
   blurred and enlarged to 480x270; lit materials sample that level. It is a uniform,

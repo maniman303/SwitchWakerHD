@@ -795,6 +795,7 @@ inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10
 }
 
 constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-band as a fraction of split 1
+constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far crossfade half-band as a fraction of split 2
 
 // The sun shadow mask's lookup, footprint-aware (docs/shadow-sampling-breakdown.md 5 B0 and section 8,
 // docs/shadow-far-edge-waves.md): replaces both of the game's dithered compares with wwhdShadowWide,
@@ -826,12 +827,20 @@ constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-ban
 // receiver_bias: add the receiver-plane depth bias (slope of the receiver's shadow-space depth
 // across the tap footprint) to the comparison, so a lit receiver is not self-shadowed by the
 // neighbouring texels the filter samples even when the caster polygon offset is small.
+// far_crossfade_fraction > 0 adds the middle/far crossfade (docs/shadow-middle-far-handoff.md):
+// around the second split (the median of uf_remappedPS[1..3].x) layers 1/2 blend over
+// +/- fraction*split with the same dither-offset transfer and derivative handling; when the
+// middle-side pixel's far alternate is outside the far crop/depth range (the far slice starts
+// at the far split), the middle-side blend fades toward the lit result instead of keeping a
+// hard middle-only step.
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
-                               bool receiver_bias = true) {
+                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
+    if (!(far_crossfade_fraction >= 0.0f) || !std::isfinite(far_crossfade_fraction) || far_crossfade_fraction > 0.5f)
+        return 0;
     const ShadowFilterConfig ccfg = (coarse_config.taps >= 2 && coarse_config.minorTaps >= 2 &&
                                      coarse_config.strength > 0.0f)
                                         ? coarse_config
@@ -879,7 +888,9 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
     if (hits.size() != 2) return 0;
     const char* baseUv = "vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w))";
-    const bool crossfade = crossfade_fraction > 0.0f;
+    const bool nearCrossfade = crossfade_fraction > 0.0f;
+    const bool farCrossfade = far_crossfade_fraction > 0.0f;
+    const bool crossfade = nearCrossfade || farCrossfade;
     struct Stmt {
         size_t start = 0, end = 0;
         std::string args, q;
@@ -921,7 +932,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
 
     char texelLit[32], pixelsLit[32], coarsePixelsLit[32], ratioLit[32], strengthLit[32], coarseStrengthLit[32],
-        crossLit[32];
+        crossLit[32], farCrossLit[32];
     const float mapPixels = texel > 0.0f ? 1.0f / texel : 1024.0f;
     std::snprintf(texelLit, sizeof texelLit, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
     std::snprintf(pixelsLit, sizeof pixelsLit, "%.10g", double(mapPixels));
@@ -930,6 +941,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     std::snprintf(strengthLit, sizeof strengthLit, "%.2f", double(config.strength));
     std::snprintf(coarseStrengthLit, sizeof coarseStrengthLit, "%.2f", double(ccfg.strength));
     std::snprintf(crossLit, sizeof crossLit, "%.4g", double(crossfade_fraction));
+    std::snprintf(farCrossLit, sizeof farCrossLit, "%.4g", double(far_crossfade_fraction));
 
     if (!crossfade) {
         // Replace back to front: the replacement is longer than the original.
@@ -949,47 +961,95 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         alt += "float wwhd_s2 = wwhdShadowWide(textureUnitPS" + unit + ", " + q2 + ", " + baseUv + ");\n";
         alt += "float wwhdMix = 0.8 * wwhd_s1 + 0.2 * wwhd_s2;\n";
         alt += "int wwhdLayer = int(roundEven(intBitsToFloat(R3i.z)));\n";
-        alt += "vec4 wwhdProj0 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8], uf_remappedPS[9]);\n";
+        if (nearCrossfade)
+            alt += "vec4 wwhdProj0 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8], uf_remappedPS[9]);\n";
         alt += "vec4 wwhdProj1 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12], uf_remappedPS[13]);\n";
-        alt += "vec2 wwhdDx0 = dFdx(wwhdProj0.xy);\n";
-        alt += "vec2 wwhdDy0 = dFdy(wwhdProj0.xy);\n";
+        if (farCrossfade)
+            alt += "vec4 wwhdProj2 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16], uf_remappedPS[17]);\n";
+        if (nearCrossfade) {
+            alt += "vec2 wwhdDx0 = dFdx(wwhdProj0.xy);\n";
+            alt += "vec2 wwhdDy0 = dFdy(wwhdProj0.xy);\n";
+        }
         alt += "vec2 wwhdDx1 = dFdx(wwhdProj1.xy);\n";
         alt += "vec2 wwhdDy1 = dFdy(wwhdProj1.xy);\n";
-        alt += "float wwhdDz0x = dFdx(wwhdProj0.z);\n";
-        alt += "float wwhdDz0y = dFdy(wwhdProj0.z);\n";
+        if (nearCrossfade) {
+            alt += "float wwhdDz0x = dFdx(wwhdProj0.z);\n";
+            alt += "float wwhdDz0y = dFdy(wwhdProj0.z);\n";
+        }
         alt += "float wwhdDz1x = dFdx(wwhdProj1.z);\n";
         alt += "float wwhdDz1y = dFdy(wwhdProj1.z);\n";
+        if (farCrossfade) {
+            alt += "vec2 wwhdDx2 = dFdx(wwhdProj2.xy);\n";
+            alt += "vec2 wwhdDy2 = dFdy(wwhdProj2.xy);\n";
+            alt += "float wwhdDz2x = dFdx(wwhdProj2.z);\n";
+            alt += "float wwhdDz2y = dFdy(wwhdProj2.z);\n";
+        }
         alt += "float wwhdT1 = intBitsToFloat(uf_remappedPS[1].x);\n";
         alt += "float wwhdT2 = intBitsToFloat(uf_remappedPS[2].x);\n";
         alt += "float wwhdT3 = intBitsToFloat(uf_remappedPS[3].x);\n";
-        alt += "float wwhdT = min(wwhdT1, min(wwhdT2, wwhdT3));\n";
         alt += "float wwhdDepth = -intBitsToFloat(R2i.z);\n";
-        alt += std::string("float wwhdHalf = max(2.0, ") + crossLit + " * wwhdT);\n";
-        alt += "float wwhdW = clamp((wwhdDepth - (wwhdT - wwhdHalf)) / (2.0 * wwhdHalf), 0.0, 1.0);\n";
-        alt += "wwhdW = wwhdW * wwhdW * (3.0 - 2.0 * wwhdW);\n";
-        alt += "if (wwhdT > 0.0 && (wwhdLayer == 0 || wwhdLayer == 1) && "
-               "((wwhdLayer == 0 && wwhdW > 0.0) || (wwhdLayer == 1 && wwhdW < 1.0))) {\n";
-        alt += "    vec4 wwhdAlt = (wwhdLayer == 0) ? wwhdProj1 : wwhdProj0;\n";
-        alt += "    float wwhdAltIn = (wwhdAlt.w > 0.0 && wwhdAlt.x >= 0.0 && wwhdAlt.x <= 1.0 &&\n";
-        alt += "                       wwhdAlt.y >= 0.0 && wwhdAlt.y <= 1.0 && wwhdAlt.z >= 0.0 && wwhdAlt.z <= 1.0) ? 1.0 : 0.0;\n";
-        alt += "    vec2 wwhdAltBase = clamp(wwhdAlt.xy, 0.0, 1.0);\n";
-        alt += "    float wwhdAltZ = clamp(wwhdAlt.z, 0.0, 1.0);\n";
-        alt += "    vec2 wwhdAltDx = (wwhdLayer == 0) ? wwhdDx1 : wwhdDx0;\n";
-        alt += "    vec2 wwhdAltDy = (wwhdLayer == 0) ? wwhdDy1 : wwhdDy0;\n";
-        alt += "    float wwhdAltDwx = (wwhdLayer == 0) ? wwhdDz1x : wwhdDz0x;\n";
-        alt += "    float wwhdAltDwy = (wwhdLayer == 0) ? wwhdDz1y : wwhdDz0y;\n";
-        alt += "    float wwhdAltLayer = (wwhdLayer == 0) ? 1.0 : 0.0;\n";
-        alt += "    vec2 wwhdOff1 = wwhd_q1.xy - wwhdBase;\n";
-        alt += "    vec2 wwhdOff2 = wwhd_q2.xy - wwhdBase;\n";
-        alt += "    vec4 wwhdAltQ1 = vec4(wwhdAltBase + wwhdOff1, wwhdAltLayer, wwhdAltZ);\n";
-        alt += "    vec4 wwhdAltQ2 = vec4(wwhdAltBase + wwhdOff2, wwhdAltLayer, wwhdAltZ);\n";
-        alt += "    float wwhdAltS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ1, wwhdAltDx, wwhdAltDy, wwhdAltDwx, wwhdAltDwy);\n";
-        alt += "    float wwhdAltS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ2, wwhdAltDx, wwhdAltDy, wwhdAltDwx, wwhdAltDwy);\n";
-        alt += "    float wwhdAltMix = 0.8 * wwhdAltS1 + 0.2 * wwhdAltS2;\n";
-        alt += "    float wwhdBlend = (wwhdLayer == 0) ? wwhdW : (1.0 - wwhdW);\n";
-        alt += "    wwhdBlend *= wwhdAltIn;  // the alternate map is invalid outside its crop/depth range: keep the primary\n";
-        alt += "    wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);\n";
-        alt += "}\n";
+        if (nearCrossfade) {
+            alt += "float wwhdT = min(wwhdT1, min(wwhdT2, wwhdT3));\n";
+            alt += std::string("float wwhdHalf = max(2.0, ") + crossLit + " * wwhdT);\n";
+            alt += "float wwhdW = clamp((wwhdDepth - (wwhdT - wwhdHalf)) / (2.0 * wwhdHalf), 0.0, 1.0);\n";
+            alt += "wwhdW = wwhdW * wwhdW * (3.0 - 2.0 * wwhdW);\n";
+            alt += "if (wwhdT > 0.0 && (wwhdLayer == 0 || wwhdLayer == 1) && "
+                   "((wwhdLayer == 0 && wwhdW > 0.0) || (wwhdLayer == 1 && wwhdW < 1.0))) {\n";
+            alt += "    vec4 wwhdAlt = (wwhdLayer == 0) ? wwhdProj1 : wwhdProj0;\n";
+            alt += "    float wwhdAltIn = (wwhdAlt.w > 0.0 && wwhdAlt.x >= 0.0 && wwhdAlt.x <= 1.0 &&\n";
+            alt += "                       wwhdAlt.y >= 0.0 && wwhdAlt.y <= 1.0 && wwhdAlt.z >= 0.0 && wwhdAlt.z <= 1.0) ? 1.0 : 0.0;\n";
+            alt += "    vec2 wwhdAltBase = clamp(wwhdAlt.xy, 0.0, 1.0);\n";
+            alt += "    float wwhdAltZ = clamp(wwhdAlt.z, 0.0, 1.0);\n";
+            alt += "    vec2 wwhdAltDx = (wwhdLayer == 0) ? wwhdDx1 : wwhdDx0;\n";
+            alt += "    vec2 wwhdAltDy = (wwhdLayer == 0) ? wwhdDy1 : wwhdDy0;\n";
+            alt += "    float wwhdAltDwx = (wwhdLayer == 0) ? wwhdDz1x : wwhdDz0x;\n";
+            alt += "    float wwhdAltDwy = (wwhdLayer == 0) ? wwhdDz1y : wwhdDz0y;\n";
+            alt += "    float wwhdAltLayer = (wwhdLayer == 0) ? 1.0 : 0.0;\n";
+            alt += "    vec2 wwhdOff1 = wwhd_q1.xy - wwhdBase;\n";
+            alt += "    vec2 wwhdOff2 = wwhd_q2.xy - wwhdBase;\n";
+            alt += "    vec4 wwhdAltQ1 = vec4(wwhdAltBase + wwhdOff1, wwhdAltLayer, wwhdAltZ);\n";
+            alt += "    vec4 wwhdAltQ2 = vec4(wwhdAltBase + wwhdOff2, wwhdAltLayer, wwhdAltZ);\n";
+            alt += "    float wwhdAltS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ1, wwhdAltDx, wwhdAltDy, wwhdAltDwx, wwhdAltDwy);\n";
+            alt += "    float wwhdAltS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltQ2, wwhdAltDx, wwhdAltDy, wwhdAltDwx, wwhdAltDwy);\n";
+            alt += "    float wwhdAltMix = 0.8 * wwhdAltS1 + 0.2 * wwhdAltS2;\n";
+            alt += "    float wwhdBlend = (wwhdLayer == 0) ? wwhdW : (1.0 - wwhdW);\n";
+            alt += "    wwhdBlend *= wwhdAltIn;  // the alternate map is invalid outside its crop/depth range: keep the primary\n";
+            alt += "    wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);\n";
+            alt += "}\n";
+        }
+        if (farCrossfade) {
+            alt += "float wwhdTF = max(min(wwhdT1, wwhdT2), min(max(wwhdT1, wwhdT2), wwhdT3));\n";
+            alt += std::string("float wwhdHalfF = max(2.0, ") + farCrossLit + " * wwhdTF);\n";
+            alt += "float wwhdWF = clamp((wwhdDepth - (wwhdTF - wwhdHalfF)) / (2.0 * wwhdHalfF), 0.0, 1.0);\n";
+            alt += "wwhdWF = wwhdWF * wwhdWF * (3.0 - 2.0 * wwhdWF);\n";
+            alt += "if (wwhdTF > 0.0 && (wwhdLayer == 1 || wwhdLayer == 2) && "
+                   "((wwhdLayer == 1 && wwhdWF > 0.0) || (wwhdLayer == 2 && wwhdWF < 1.0))) {\n";
+            alt += "    vec4 wwhdAltF = (wwhdLayer == 1) ? wwhdProj2 : wwhdProj1;\n";
+            alt += "    float wwhdAltFIn = (wwhdAltF.w > 0.0 && wwhdAltF.x >= 0.0 && wwhdAltF.x <= 1.0 &&\n";
+            alt += "                        wwhdAltF.y >= 0.0 && wwhdAltF.y <= 1.0 && wwhdAltF.z >= 0.0 && wwhdAltF.z <= 1.0) ? 1.0 : 0.0;\n";
+            alt += "    vec2 wwhdAltFBase = clamp(wwhdAltF.xy, 0.0, 1.0);\n";
+            alt += "    float wwhdAltFZ = clamp(wwhdAltF.z, 0.0, 1.0);\n";
+            alt += "    vec2 wwhdAltFDx = (wwhdLayer == 1) ? wwhdDx2 : wwhdDx1;\n";
+            alt += "    vec2 wwhdAltFDy = (wwhdLayer == 1) ? wwhdDy2 : wwhdDy1;\n";
+            alt += "    float wwhdAltFDwx = (wwhdLayer == 1) ? wwhdDz2x : wwhdDz1x;\n";
+            alt += "    float wwhdAltFDwy = (wwhdLayer == 1) ? wwhdDz2y : wwhdDz1y;\n";
+            alt += "    float wwhdAltFLayer = (wwhdLayer == 1) ? 2.0 : 1.0;\n";
+            alt += "    vec2 wwhdOffF1 = wwhd_q1.xy - wwhdBase;\n";
+            alt += "    vec2 wwhdOffF2 = wwhd_q2.xy - wwhdBase;\n";
+            alt += "    vec4 wwhdAltFQ1 = vec4(wwhdAltFBase + wwhdOffF1, wwhdAltFLayer, wwhdAltFZ);\n";
+            alt += "    vec4 wwhdAltFQ2 = vec4(wwhdAltFBase + wwhdOffF2, wwhdAltFLayer, wwhdAltFZ);\n";
+            alt += "    float wwhdAltFS1 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltFQ1, wwhdAltFDx, wwhdAltFDy, wwhdAltFDwx, wwhdAltFDwy);\n";
+            alt += "    float wwhdAltFS2 = wwhdShadowWideD(textureUnitPS" + unit + ", wwhdAltFQ2, wwhdAltFDx, wwhdAltFDy, wwhdAltFDwx, wwhdAltFDwy);\n";
+            alt += "    float wwhdAltFMix = 0.8 * wwhdAltFS1 + 0.2 * wwhdAltFS2;\n";
+            alt += "    float wwhdBlendF = (wwhdLayer == 1) ? wwhdWF : (1.0 - wwhdWF);\n";
+            alt += "    wwhdBlendF *= wwhdAltFIn;  // keep the primary when the other map is outside its crop/depth range\n";
+            alt += "    wwhdMix = mix(wwhdMix, wwhdAltFMix, wwhdBlendF);\n";
+            alt += "    // The far slice starts at the far split, so middle-side pixels can be before the far map's\n";
+            alt += "    // depth range; fade them toward the lit far look (the far layer's result for world casters)\n";
+            alt += "    // instead of leaving a hard middle-only step at the split.\n";
+            alt += "    if (wwhdLayer == 1 && wwhdAltFIn < 0.5) wwhdMix = mix(wwhdMix, 1.0, wwhdWF);\n";
+            alt += "}\n";
+        }
         alt += "R3i.x = floatBitsToInt(wwhdMix);\n";
         alt += "R0i.x = floatBitsToInt(wwhdMix);\n";
         src.replace(st[0].start, st[1].end - st[0].start, alt);
@@ -1071,7 +1131,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "        biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smax - 2.0)));\n"
             "        if (smin > 2.0) biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smin - 2.0)));\n"
             "    }\n"
-            "    if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
+            "    if (wwhdReceiverBias && p.z < 1.5) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
             "    float boxLimit = 2.0 + 1.0 / strength;\n"
             "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
             "    if (!(smax > 2.0)) return texture(t, p);\n"

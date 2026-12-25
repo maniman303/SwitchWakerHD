@@ -102,7 +102,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 29;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 31;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
@@ -111,6 +111,8 @@ constexpr uint32_t kTransVersion = 29;  // (this fork, #37) 2: exact keys (varia
                                         // 27: coarse-layer minimum 3x3 box floor gated by the stability option
                                         // 28: near-only 2x: per-layer shadow map width/UV ratio in the mask
                                         // 29: receiver-plane depth bias in the sun shadow mask lookup
+                                        // 30: receiver bias limited to near/middle (far actor layer unchanged)
+                                        // 31: middle/far mask crossfade (gated by the stability option)
 const char* const kOfflinePath = cache_path("shadercache_dksh.bin");
 const char* const kLocalPath =
     cache_path(dksh_dual_issue() ? "shadercache_dksh_local_dual.bin" : "shadercache_dksh_local.bin");
@@ -1470,18 +1472,22 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
             const float coarseRatio = std::clamp(float(basePixels) / float(allocPixels), 0.0f, 1.0f);
             const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
+            // The middle/far crossfade is a stability fix (docs/shadow-middle-far-handoff.md): keep it
+            // independent of Consistent shadow detail so middle/far stays the same in both option states.
+            const float farCrossfade =
+                render::shadow_stability() ? gfx::area_sample::kShadowFarCrossfadeBand : 0.0f;
             const bool coarseBox = render::shadow_stability();
             const bool receiverBias = render::shadow_uniform();
             const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
                                                                        crossfade, coarseBox, baseFilter, coarseRatio,
-                                                                       receiverBias);
+                                                                       receiverBias, farCrossfade);
             LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
-                "coarse box %s, receiver bias %s, %zu bytes",
+                "far crossfade %s, coarse box %s, receiver bias %s, %zu bytes",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
-                crossfade > 0.0f ? "10%" : "off", coarseBox ? "on" : "off", receiverBias ? "on" : "off",
-                glsl.size());
+                crossfade > 0.0f ? "10%" : "off", farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off",
+                receiverBias ? "on" : "off", glsl.size());
         }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)

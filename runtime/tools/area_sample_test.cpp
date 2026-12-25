@@ -428,7 +428,8 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const float strength = 1.00;") != std::string::npos);
     assert(src.find("const bool wwhdCoarseBox = true;") != std::string::npos);
     assert(src.find("const bool wwhdReceiverBias = true;") != std::string::npos);
-    assert(src.find("if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") != std::string::npos);
+    assert(src.find("if (wwhdReceiverBias && p.z < 1.5) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") !=
+           std::string::npos);
     assert(src.find("return min((abs(gu) + abs(gv)) * radius, 0.005);") != std::string::npos);
     assert(src.find("const bool coarse = false;") != std::string::npos);
     assert(src.find("const bool coarse = wwhdCoarseBox;") != std::string::npos);
@@ -514,6 +515,39 @@ void test_shadow_filter_rewrite() {
     assert(cross.find("R3i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("R0i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("texture(textureUnitPS1") == std::string::npos);
+    // Middle/far crossfade (stability option on, Consistent shadow detail off): only layers 1/2,
+    // the median threshold, the second cascade projection, and the middle-side lit fallback.
+    std::string farCross = crossMask;
+    assert(rewrite_shadow_area(farCross, 1.0f / 1024.0f, low, 0.0f, true, low, 1.0f, true,
+                               kShadowFarCrossfadeBand) == 2);
+    assert(farCross.find("vec4 wwhdProj0") == std::string::npos);
+    assert(farCross.find("wwhdShadowProject(wwhdShadowP, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12], uf_remappedPS[13])") !=
+           std::string::npos);
+    assert(farCross.find("wwhdShadowProject(wwhdShadowP, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16], uf_remappedPS[17])") !=
+           std::string::npos);
+    assert(farCross.find("vec2 wwhdDx2 = dFdx(wwhdProj2.xy);") != std::string::npos);
+    assert(farCross.find("float wwhdDz2y = dFdy(wwhdProj2.z);") != std::string::npos);
+    assert(farCross.find("float wwhdTF = max(min(wwhdT1, wwhdT2), min(max(wwhdT1, wwhdT2), wwhdT3));") !=
+           std::string::npos);
+    assert(farCross.find("float wwhdHalfF = max(2.0, 0.25 * wwhdTF);") != std::string::npos);
+    assert(farCross.find("vec4 wwhdAltF = (wwhdLayer == 1) ? wwhdProj2 : wwhdProj1;") != std::string::npos);
+    assert(farCross.find("float wwhdAltFLayer = (wwhdLayer == 1) ? 2.0 : 1.0;") != std::string::npos);
+    assert(farCross.find("if (wwhdLayer == 1 && wwhdAltFIn < 0.5) wwhdMix = mix(wwhdMix, 1.0, wwhdWF);") !=
+           std::string::npos);
+    assert(farCross.find("float wwhdW =") == std::string::npos);
+    assert(farCross.find("texture(textureUnitPS1") == std::string::npos);
+    // Both bands enabled (default option state): both projections are generated.
+    std::string bothCross = crossMask;
+    assert(rewrite_shadow_area(bothCross, 1.0f / 1024.0f, low, kShadowCrossfadeBand, true, low, 1.0f, true,
+                               kShadowFarCrossfadeBand) == 2);
+    assert(bothCross.find("vec4 wwhdProj0") != std::string::npos);
+    assert(bothCross.find("vec4 wwhdProj2") != std::string::npos);
+    assert(bothCross.find("wwhdMix = mix(wwhdMix, wwhdAltMix, wwhdBlend);") != std::string::npos);
+    assert(bothCross.find("wwhdMix = mix(wwhdMix, wwhdAltFMix, wwhdBlendF);") != std::string::npos);
+    std::string badFar = crossMask;
+    const std::string badFarBefore = badFar;
+    assert(rewrite_shadow_area(badFar, 1.0f / 1024.0f, low, 0.0f, true, low, 1.0f, true, 0.75f) == 0);
+    assert(badFar == badFarBefore);
     // Crossfade fails closed without its marker or exact assignment statements.
     std::string noMarker = crossMask;
     noMarker.erase(noMarker.find("predResult = (intBitsToFloat(R0i.w) == 0.0);\n"),

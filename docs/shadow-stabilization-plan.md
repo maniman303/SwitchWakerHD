@@ -140,6 +140,18 @@ bands; A/B with `WWHD_INTERP_SHADOW_SPLIT=0` on the console.
 **Trigger only if:** distant foliage/tree/wood shadows still appear, vanish or change
 abruptly at the middle/far split.
 
+**Current observation (2026-12-25):** after excluding the far cascade from the
+**Consistent shadow detail** crop/depth/bias changes and deploying, the player reports the
+transition is still too fast at the middle/far split: bushes are very lit in far and
+suddenly much darker in middle; the change must be spread over a bigger distance like a
+gradient. Trigger met. Findings and the recommended middle/far mask crossfade are in
+[shadow-middle-far-handoff.md](shadow-middle-far-handoff.md).
+
+**Status (2026-12-25):** implemented as `kShadowFarCrossfadeBand = 0.25f` in the mask
+rewrite, gated by **Shadow stability improvements**, built and deployed; host tests pass,
+offline mask DKSH compile 0 failed, NRO built/deployed (`crc32 ok`); player visual check
+pending as the gate for this work.
+
 **Goal:** Make the models-only far cascade handoff continuous.
 
 **Work:** measure per-caster-class fade overlap; either fade world casters out before
