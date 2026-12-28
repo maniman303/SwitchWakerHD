@@ -29,6 +29,8 @@ void set_shadow_uniform(bool on);
 // crop + side/depth holds, near grid snap/depth hold, coarse-layer minimum filter box
 bool shadow_stability();
 void set_shadow_stability(bool on);
+bool shadow_p0();
+void set_shadow_p0(bool on);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

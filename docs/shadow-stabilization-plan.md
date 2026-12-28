@@ -88,6 +88,17 @@ reconstruction, crop/holds) under **Shadow stability improvements**; continuity 
   still change with animation/walk; fixed `wwhdShadowBox5` (near/middle `smax<=4`) + duplicate
   compare reuse (`kTransVersion` 41) deployed. Remaining follow-up if thin animated shadows
   still change: caster-rasterisation/alpha-coverage component.
+- **P0 flat/steep-angle build (2026-12-28, `kTransVersion` 42):** implemented analytic
+  receiver-plane footprint (NEW-1), fixed map-axis bounded kernel (NEW-2/3), per-tap receiver
+  bias (NEW-4); gated by the existing Dev **Shadow stability improvements** switch. Deployed
+  to console (`crc32 ok`), mask `40500 bytes` compiled once (3893 ms, 0 failed) and stability-
+  off A/B variant `35292 bytes` compiled (1264 ms, 0 failed), restored on. Offline DKSH/UAM
+  compile both variants 0 failures; host tests `area_sample: ok`, `shadow_crop: ok`. Single-boot
+  stock-clock reference perf: lava 28.25, windfall 30.00, dragonroost 29.80 fps. Console left
+  in Outset village; **player visual approval pending** (flat/90° shimmer + no regressions). The
+  whole P0 group has one Dev A/B toggle, **Shadow P0: flat-angle stability** (`switchShadowP0`,
+  `shadowp0 [0|1]`), default on and inert while stability is off; future priority groups get
+  one toggle each.
 
 ---
 

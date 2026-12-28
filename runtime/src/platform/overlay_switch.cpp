@@ -541,6 +541,13 @@ void tab_developer() {
              "own shadow resolution/crop/filter before those fixes, for an A/B test. Consistent shadow\n"
              "detail (Picture tab) still controls its crossfade and caster-bias scaling independently.\n"
              "Applies from the next shadow pass; saved.");
+        if (check("Shadow P0: flat-angle stability", gfxsw::shadow_p0(), &on)) {
+            gfxsw::set_shadow_p0(on);
+            hostui::post([on] { hostui::set(kKeyShadowP0, on ? "1" : "0"); });
+        }
+        help("P0 flat/steep-angle shimmer group: analytic receiver-plane footprint, fixed map-axis\n"
+             "bounded lookup kernel, and per-tap receiver-plane depth bias. Inert while Shadow\n"
+             "stability improvements is off; saved.");
     }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",

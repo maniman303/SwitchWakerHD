@@ -2114,6 +2114,15 @@ void set_shadow_stability(bool on) {
         LOG("[shadow] stability improvements %s (from the next shadow pass)", on ? "on" : "off");
     }
 }
+bool shadow_p0() { return render::shadow_p0(); }
+void set_shadow_p0(bool on) {
+    const bool was = render::shadow_p0();
+    render::set_shadow_p0(on);
+    if (render::shadow_p0() != was) {
+        gfxdk::invalidate_shader_variants();
+        LOG("[shadow] P0 flat-angle stability %s (from the next shadow pass)", on ? "on" : "off");
+    }
+}
 bool aniso() { return gfxdk::aniso_enabled(); }
 void set_aniso(bool on) { gfxdk::set_aniso(on); }
 int aniso_level() { return gfxdk::aniso_level(); }

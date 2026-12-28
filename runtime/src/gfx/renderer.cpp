@@ -92,6 +92,10 @@ void set_shadow_uniform(bool on) { g_shadowUniform.store(on, std::memory_order_r
 std::atomic<bool> g_shadowStability{true};
 bool shadow_stability() { return g_shadowStability.load(std::memory_order_relaxed); }
 void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_order_relaxed); }
+// P0 flat/steep-angle shadow group (Dev tab A/B, on by default, gated under stability).
+std::atomic<bool> g_shadowP0{true};
+bool shadow_p0() { return g_shadowP0.load(std::memory_order_relaxed); }
+void set_shadow_p0(bool on) { g_shadowP0.store(on, std::memory_order_relaxed); }
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

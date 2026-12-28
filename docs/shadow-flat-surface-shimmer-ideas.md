@@ -1,10 +1,23 @@
 # Flat/steep-angle shadow shimmer: untested ideas, new directions, results and performance review
 
-Status: **research/planning record (updated 2026-12-28)**. No runtime code is changed by this
-page. Current reference: [shadow-system.md](shadow-system.md) (HEAD `250798f4`,
-`kTransVersion` 41). This page collects the remaining flat/steep-angle ideas, checks each
-against **measured results and industry-standard practice**, and rejects ideas whose cost would
-threaten the 30 fps / 1280x720 / stock-clock target.
+Status: **research/planning record (updated 2026-12-28)**. Current reference:
+[shadow-system.md](shadow-system.md) (`kTransVersion` 42). This page collects the remaining
+flat/steep-angle ideas, checks each against **measured results and industry-standard
+practice**, and rejects ideas whose cost would threaten the 30 fps / 1280x720 / stock-clock
+target.
+
+**P0 implementation status (2026-12-28):** NEW-1 analytic receiver-plane footprint, NEW-2/3
+fixed map-axis bounded kernel (line 8/12 taps, compact 3x3/4x4 grid), and NEW-4 per-tap
+receiver bias are implemented under Dev **Shadow stability improvements** and gated as one
+group by a single Dev A/B toggle, **Shadow P0: flat-angle stability** (`switchShadowP0`, on by
+default, saved, inert while stability is off); live `raw shadowp0 [0|1]`. One toggle per
+priority group (P1, P2, ... added the same way when implemented). Console deploy `crc32 ok`;
+P0 toggle tested live (0 failed shaders, mask variant compiled once); mask with P0 on `40540
+bytes`; stability-off old path still works. Offline DKSH/UAM compile of the P0 on/off
+variants 0 failures; `area_sample: ok`, `shadow_crop: ok`; reference perf lava 28.25 /
+windfall 30.00 / dragonroost 29.80 fps at stock clocks, Outset village 28.74 fps. P0.1
+branch/footprint evaluation used device logs/config plus `shadowtrace` matrix capture instead
+of a throwaway GPU readback probe. Player visual approval of the flat/90° result is pending.
 
 Scope: **when the shadow-receiving surface is seen flat/near 90° to the camera lens, the shadow
 shimmers/boils, especially while the player moves.** See §2 for the face-on vs grazing geometry
@@ -357,7 +370,7 @@ Policy: **never trade away 30 fps for an unmeasured GPU cost.** Prefer ALU/CPU-o
 tap-count changes; any tap-count or fill/mask-resolution change is rejected unless
 `perf_test.py` at stock clocks shows it fits. Stop at first gate the player accepts.
 
-### P0 — cheap, safe, direct (ALU/CPU only; bounded or no extra taps)
+### P0 — cheap, safe, direct (ALU/CPU only; bounded or no extra taps) — IMPLEMENTED below
 
 1. **Diagnostic branch/footprint probe + fixed-kernel A/B:** temporary Dev-gated experiment
    logging/recording active filter branch (`box5`/box/footprint/blend) and `smax/smin` at screen
@@ -372,8 +385,13 @@ tap-count changes; any tap-count or fill/mask-resolution change is rejected unle
 4. **NEW-4 per-tap receiver bias** (ALU-only, removes branch jump/clamp); preserve D16 floor/
    crossfade derivatives; host tests.
 
-*(All P0 changes stay behind Dev **Shadow stability improvements**; P0.1 diagnostic is temporary/
-test-only, removed or off by default before shipping.)*
+*(All P0 changes stay behind Dev **Shadow stability improvements**. Implementation 2026-12-28:
+NEW-1/2/3/4 are in `runtime/src/gfx/area_sample.h` and `shaders_dk.cpp` with `kTransVersion`
+42; P0.1 branch/footprint evaluation used the console log line fields plus a short
+`shadowtrace` capture rather than adding a temporary GPU readback probe. The fixed map-axis
+kernel stays within the existing bounded tap budget: line 8/12 compares, grid 9/16 compares.
+Per-tap bias only applies with stability+consistent detail on; stability-off keeps the legacy
+centre bias. Visual approval pending.)*
 
 ### P1 — strong result, low/measured cost (gated where GPU-visible)
 

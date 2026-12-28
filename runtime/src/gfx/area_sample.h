@@ -732,7 +732,7 @@ inline bool shadow_keyable(const std::string& glsl) {
 // surface normal from that center and the +u/+v one-texel samples with their exact rays. Keeps
 // the game's normal-offset/softness/cascade math. Fails closed: source left unchanged when the
 // mask shape differs.
-inline bool rewrite_shadow_receiver(std::string& src) {
+inline bool rewrite_shadow_receiver(std::string& src, bool analytic = true) {
     const size_t entry = src.find("void main(");
     const size_t decl = src.find("ivec4 R4i = ivec4(0);");
     const size_t gather = src.find("textureGather(textureUnitPS0,");
@@ -760,7 +760,7 @@ inline bool rewrite_shadow_receiver(std::string& src) {
         "    }\n"
         "}\n");
     work.replace(maxAt, maxLine.size(), "PV1iz = floatBitsToInt(wwhdCenterDepth);");
-    const std::string capture = R"GLSL(
+    std::string capture = R"GLSL(
 {
     vec2 wwhdUV = vec2(intBitsToFloat(R3i.x), intBitsToFloat(R3i.y));
     vec2 wwhdSz = vec2(textureSize(textureUnitPS0, 0));
@@ -795,14 +795,38 @@ inline bool rewrite_shadow_receiver(std::string& src) {
         vec3 wwhdPv = vec3((wwhdR0 + wwhdRayV) * wwhdZy, wwhdZy);
         vec3 wwhdN = cross(wwhdPu - wwhdP0, wwhdPv - wwhdP0);
         float wwhdLen = length(wwhdN);
-        if (wwhdLen > 1e-9) { wwhdReceiverN = wwhdN / wwhdLen; wwhdReceiverValid = 1.0; }
+        if (wwhdLen > 1e-9) {
+            vec3 wwhdNn = wwhdN / wwhdLen;
+            wwhdReceiverN = wwhdNn;
+            wwhdReceiverValid = 1.0;
+)GLSL";
+    if (analytic) {
+        capture += R"GLSL(
+            // Analytic receiver-plane world derivatives per screen pixel (NEW-1): the
+            // shadow-map footprint is then continuous per pixel instead of per 2x2 quad.
+            // Ray parameterization matches the receiver reconstruction above: P = ray * z.
+            vec3 wwhdRay3 = vec3(wwhdR0, 1.0);
+            float wwhdDen = dot(wwhdNn, wwhdRay3);
+            if (abs(wwhdDen) > 1e-5) {
+                vec3 wwhdRdx = vec3(dFdx(wwhdR0), 0.0);
+                vec3 wwhdRdy = vec3(dFdy(wwhdR0), 0.0);
+                wwhdReceiverPdX = wwhdZ0 * (wwhdRdx - wwhdRay3 * (dot(wwhdNn, wwhdRdx) / wwhdDen));
+                wwhdReceiverPdY = wwhdZ0 * (wwhdRdy - wwhdRay3 * (dot(wwhdNn, wwhdRdy) / wwhdDen));
+                wwhdReceiverPlane = 1.0;
+            }
+)GLSL";
+    }
+    capture += R"GLSL(
+        }
     }
 }
 )GLSL";
     work.insert(semi + 1, capture);
     const std::string declLine = "ivec4 R4i = ivec4(0);";
-    work.insert(decl + declLine.size(),
-                "\nfloat wwhdCenterDepth = 0.0; vec3 wwhdReceiverN = vec3(0.0); float wwhdReceiverValid = 0.0;");
+    std::string decls = "\nfloat wwhdCenterDepth = 0.0; vec3 wwhdReceiverN = vec3(0.0); float wwhdReceiverValid = 0.0;";
+    if (analytic)
+        decls += " vec3 wwhdReceiverPdX = vec3(0.0); vec3 wwhdReceiverPdY = vec3(0.0); float wwhdReceiverPlane = 0.0;";
+    work.insert(decl + declLine.size(), decls);
     src.swap(work);
     return true;
 }
@@ -934,7 +958,8 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
-                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f) {
+                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f,
+                               bool fixed_axis = true, bool per_tap_bias = true) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     if (!(far_crossfade_fraction >= 0.0f) || !std::isfinite(far_crossfade_fraction) || far_crossfade_fraction > 0.5f)
@@ -962,6 +987,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         return 0;
     const size_t entry = src.find("void main(");
     if (entry == std::string::npos) return 0;
+    // NEW-1: the receiver rewrite exposes analytic receiver-plane screen derivatives; use them
+    // for the shadow-UV footprint when present (stability on) and fall back to GPU derivatives.
+    const bool analytic = src.find("wwhdReceiverPdX") != std::string::npos &&
+                          src.find("wwhdReceiverPdY") != std::string::npos &&
+                          src.find("wwhdReceiverPlane") != std::string::npos;
+    const bool fixed_kernel = coarse_box && fixed_axis;
+    const bool per_tap = coarse_box && receiver_bias && per_tap_bias;
     const std::string from = "texture(textureUnitPS" + unit + ", vec4(";
     // Both the normal-offset form (20.0 * normal shadow term) and the normal-offset-removed variant
     // (PV0ix = 0) reach the same two texture calls; the shape check only needs the mask's base UV.
@@ -1042,10 +1074,47 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     std::snprintf(farCrossLit, sizeof farCrossLit, "%.4g", double(far_crossfade_fraction));
 
     if (!crossfade) {
-        // Replace back to front: the replacement is longer than the original.
-        for (size_t i = hits.size(); i-- > 0;) {
-            const Hit& h = hits[i];
-            src.replace(h.pos, h.close + 1 - h.pos, "wwhdShadowWide(" + st[i].args + ", " + baseUv + ")");
+        if (!analytic) {
+            // Replace back to front: the replacement is longer than the original.
+            for (size_t i = hits.size(); i-- > 0;) {
+                const Hit& h = hits[i];
+                src.replace(h.pos, h.close + 1 - h.pos, "wwhdShadowWide(" + st[i].args + ", " + baseUv + ")");
+            }
+        } else {
+            const size_t firstLine = src.rfind('\n', hits[0].pos);
+            const size_t insertAt = firstLine == std::string::npos ? 0 : firstLine + 1;
+            for (size_t i = hits.size(); i-- > 0;) {
+                const Hit& h = hits[i];
+                src.replace(h.pos, h.close + 1 - h.pos,
+                            "wwhdShadowWideD(" + st[i].args +
+                                ", wwhdShadowAnalyticDx, wwhdShadowAnalyticDy, wwhdShadowAnalyticWx, wwhdShadowAnalyticWy)");
+            }
+            const std::string preamble =
+                "// NEW-1 analytic receiver-plane footprint (runtime/src/gfx/area_sample.h)\n"
+                "vec2 wwhdShadowBaseUvA = " + std::string(baseUv) + ";\n"
+                "vec2 wwhdShadowAnalyticDx = dFdx(wwhdShadowBaseUvA);\n"
+                "vec2 wwhdShadowAnalyticDy = dFdy(wwhdShadowBaseUvA);\n"
+                "float wwhdShadowAnalyticWx = dFdx(intBitsToFloat(R3i.w));\n"
+                "float wwhdShadowAnalyticWy = dFdy(intBitsToFloat(R3i.w));\n"
+                "if (wwhdReceiverPlane > 0.5) {\n"
+                "    int wwhdShadowAL = int(roundEven(intBitsToFloat(R3i.z)));\n"
+                "    vec3 wwhdShadowAX = vec3(0.0), wwhdShadowAY = vec3(0.0);\n"
+                "    if (wwhdShadowAL <= 0) {\n"
+                "        wwhdShadowAX = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8]);\n"
+                "        wwhdShadowAY = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8]);\n"
+                "    } else if (wwhdShadowAL == 1) {\n"
+                "        wwhdShadowAX = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12]);\n"
+                "        wwhdShadowAY = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12]);\n"
+                "    } else {\n"
+                "        wwhdShadowAX = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16]);\n"
+                "        wwhdShadowAY = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16]);\n"
+                "    }\n"
+                "    wwhdShadowAnalyticDx = wwhdShadowAX.xy;\n"
+                "    wwhdShadowAnalyticDy = wwhdShadowAY.xy;\n"
+                "    wwhdShadowAnalyticWx = wwhdShadowAX.z;\n"
+                "    wwhdShadowAnalyticWy = wwhdShadowAY.z;\n"
+                "}\n";
+            src.insert(insertAt, preamble);
         }
     } else {
         std::string alt;
@@ -1055,10 +1124,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         alt += "vec2 wwhdBase = " + std::string(baseUv) + ";\n";
         const std::string q1 = "vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))";
         const std::string q2 = "vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))";
-        alt += "float wwhd_s1 = wwhdShadowWide(textureUnitPS" + unit + ", " + q1 + ", " + baseUv + ");\n";
-        alt += "float wwhd_s2 = all(equal(wwhd_q2, wwhd_q1)) ? wwhd_s1 : "
-               "wwhdShadowWide(textureUnitPS" + unit + ", " + q2 + ", " + baseUv + ");\n";
-        alt += "float wwhdMix = 0.8 * wwhd_s1 + 0.2 * wwhd_s2;\n";
+        const char* wideFn = analytic ? "wwhdShadowWideD" : "wwhdShadowWide";
+        if (!analytic) {
+            alt += "float wwhd_s1 = wwhdShadowWide(textureUnitPS" + unit + ", " + q1 + ", " + baseUv + ");\n";
+            alt += "float wwhd_s2 = all(equal(wwhd_q2, wwhd_q1)) ? wwhd_s1 : "
+                   "wwhdShadowWide(textureUnitPS" + unit + ", " + q2 + ", " + baseUv + ");\n";
+            alt += "float wwhdMix = 0.8 * wwhd_s1 + 0.2 * wwhd_s2;\n";
+        }
         alt += "int wwhdLayer = int(roundEven(intBitsToFloat(R3i.z)));\n";
         if (nearCrossfade)
             alt += "vec4 wwhdProj0 = wwhdShadowProject(wwhdShadowP, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8], uf_remappedPS[9]);\n";
@@ -1082,6 +1154,38 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             alt += "vec2 wwhdDy2 = dFdy(wwhdProj2.xy);\n";
             alt += "float wwhdDz2x = dFdx(wwhdProj2.z);\n";
             alt += "float wwhdDz2y = dFdy(wwhdProj2.z);\n";
+        }
+        if (analytic) {
+            alt += "vec2 wwhdPrimDx = dFdx(wwhdBase);\n";
+            alt += "vec2 wwhdPrimDy = dFdy(wwhdBase);\n";
+            alt += "float wwhdPrimDwx = dFdx(wwhd_q1.w);\n";
+            alt += "float wwhdPrimDwy = dFdy(wwhd_q1.w);\n";
+            alt += "if (wwhdReceiverPlane > 0.5) {\n";
+            alt += "    vec3 wwhdAn0x = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8]);\n";
+            alt += "    vec3 wwhdAn0y = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[6], uf_remappedPS[7], uf_remappedPS[8]);\n";
+            alt += "    vec3 wwhdAn1x = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12]);\n";
+            alt += "    vec3 wwhdAn1y = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[10], uf_remappedPS[11], uf_remappedPS[12]);\n";
+            alt += "    vec3 wwhdAn2x = wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16]);\n";
+            alt += "    vec3 wwhdAn2y = wwhdShadowProjDeriv(wwhdReceiverPdY, uf_remappedPS[14], uf_remappedPS[15], uf_remappedPS[16]);\n";
+            if (nearCrossfade) {
+                alt += "    wwhdDx0 = wwhdAn0x.xy; wwhdDy0 = wwhdAn0y.xy;\n";
+                alt += "    wwhdDz0x = wwhdAn0x.z; wwhdDz0y = wwhdAn0y.z;\n";
+            }
+            alt += "    wwhdDx1 = wwhdAn1x.xy; wwhdDy1 = wwhdAn1y.xy;\n";
+            alt += "    wwhdDz1x = wwhdAn1x.z; wwhdDz1y = wwhdAn1y.z;\n";
+            if (farCrossfade) {
+                alt += "    wwhdDx2 = wwhdAn2x.xy; wwhdDy2 = wwhdAn2y.xy;\n";
+                alt += "    wwhdDz2x = wwhdAn2x.z; wwhdDz2y = wwhdAn2y.z;\n";
+            }
+            alt += "    if (wwhdLayer <= 0) { wwhdPrimDx = wwhdAn0x.xy; wwhdPrimDy = wwhdAn0y.xy; wwhdPrimDwx = wwhdAn0x.z; wwhdPrimDwy = wwhdAn0y.z; }\n";
+            alt += "    else if (wwhdLayer == 1) { wwhdPrimDx = wwhdAn1x.xy; wwhdPrimDy = wwhdAn1y.xy; wwhdPrimDwx = wwhdAn1x.z; wwhdPrimDwy = wwhdAn1y.z; }\n";
+            alt += "    else { wwhdPrimDx = wwhdAn2x.xy; wwhdPrimDy = wwhdAn2y.xy; wwhdPrimDwx = wwhdAn2x.z; wwhdPrimDwy = wwhdAn2y.z; }\n";
+            alt += "}\n";
+            alt += "float wwhd_s1 = " + std::string(wideFn) + "(textureUnitPS" + unit + ", " + q1 +
+                   ", wwhdPrimDx, wwhdPrimDy, wwhdPrimDwx, wwhdPrimDwy);\n";
+            alt += "float wwhd_s2 = all(equal(wwhd_q2, wwhd_q1)) ? wwhd_s1 : " + std::string(wideFn) +
+                   "(textureUnitPS" + unit + ", " + q2 + ", wwhdPrimDx, wwhdPrimDy, wwhdPrimDwx, wwhdPrimDwy);\n";
+            alt += "float wwhdMix = 0.8 * wwhd_s1 + 0.2 * wwhd_s2;\n";
         }
         alt += "float wwhdT1 = intBitsToFloat(uf_remappedPS[1].x);\n";
         alt += "float wwhdT2 = intBitsToFloat(uf_remappedPS[2].x);\n";
@@ -1155,7 +1259,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         src.insert(mainBrace + 1, "\nvec4 wwhdShadowP = vec4(0.0);\n");
     }
 
-    char body[16384];
+    char body[32768];
     int n = 0;
     const char* projectHelper =
         "vec4 wwhdShadowProject(vec4 p, ivec4 r0, ivec4 r1, ivec4 r2, ivec4 r3) {\n"
@@ -1174,29 +1278,49 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "const bool wwhdCoarseBox = %s;\n"
         "const float wwhdCoarseUvRatio = %s;\n"
         "const bool wwhdReceiverBias = %s;\n"
-        "float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, float ts) {\n"
-        "    vec2 d = vec2(0.5) * ts;\n"
-        "    return 0.25 * (texture(t, vec4(p.xy + vec2(-d.x, -d.y), p.zw)) +\n"
-        "                   texture(t, vec4(p.xy + vec2( d.x, -d.y), p.zw)) +\n"
-        "                   texture(t, vec4(p.xy + vec2(-d.x,  d.y), p.zw)) +\n"
-        "                   texture(t, vec4(p.xy + vec2( d.x,  d.y), p.zw)));\n"
+        "const bool wwhdPerTapBias = %s;\n"
+        "const bool wwhdFixedAxis = %s;\n"
+        "vec3 wwhdShadowProjDeriv(vec3 dP, ivec4 r0, ivec4 r1, ivec4 r2) {\n"
+        "    return vec3(dot(dP, vec3(intBitsToFloat(r0.x), intBitsToFloat(r0.y), intBitsToFloat(r0.z))),\n"
+        "                dot(dP, vec3(intBitsToFloat(r1.x), intBitsToFloat(r1.y), intBitsToFloat(r1.z))),\n"
+        "                dot(dP, vec3(intBitsToFloat(r2.x), intBitsToFloat(r2.y), intBitsToFloat(r2.z))));\n"
+        "}\n"
+        "vec2 wwhdShadowGrad(vec2 dx, vec2 dy, float dwdx, float dwdy) {\n"
+        "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+        "    if (abs(det) < 1e-12) return vec2(0.0);\n"
+        "    return vec2((dy.y * dwdx - dx.y * dwdy) / det,\n"
+        "                (dx.x * dwdy - dy.x * dwdx) / det);\n"
+        "}\n"
+        "float wwhdShadowTapDepth(float w, vec2 grad, vec2 o) {\n"
+        "    return w + clamp(dot(grad, o), -0.005, 0.005) - (2.0 / 65535.0);\n"
+        "}\n"
+        "float wwhdShadowTap(sampler2DArrayShadow t, vec4 p, vec2 grad, vec2 o, float ts) {\n"
+        "    float ref = wwhdPerTapBias ? wwhdShadowTapDepth(p.w, grad, o) : p.w;\n"
+        "    return texture(t, vec4(p.xy + o * ts, p.z, ref));\n"
+        "}\n"
+        "float wwhdShadowBox(sampler2DArrayShadow t, vec4 p, vec2 grad, float ts) {\n"
+        "    return 0.25 * (wwhdShadowTap(t, p, grad, vec2(-0.5, -0.5), ts) +\n"
+        "                   wwhdShadowTap(t, p, grad, vec2( 0.5, -0.5), ts) +\n"
+        "                   wwhdShadowTap(t, p, grad, vec2(-0.5,  0.5), ts) +\n"
+        "                   wwhdShadowTap(t, p, grad, vec2( 0.5,  0.5), ts));\n"
         "}\n"
         "// Fixed 3x3-tap (5-texel) tent in shadow-map space: independent of the view, so grass and\n"
         "// palm shadows keep the same shape while the camera walks instead of following a rotating\n"
         "// screen-footprint kernel.\n"
-        "float wwhdShadowBox5(sampler2DArrayShadow t, vec4 p, float ts) {\n"
+        "float wwhdShadowBox5(sampler2DArrayShadow t, vec4 p, vec2 grad, float ts) {\n"
         "    float s = 0.0;\n"
         "    for (int j = -1; j <= 1; ++j)\n"
         "        for (int i = -1; i <= 1; ++i)\n"
-        "            s += texture(t, vec4(p.xy + vec2(float(i), float(j)) * ts, p.zw));\n"
+        "            s += wwhdShadowTap(t, p, grad, vec2(float(i), float(j)), ts);\n"
         "    return s * (1.0 / 9.0);\n"
         "}\n"
-        "// Receiver-plane depth bias: the receiver's shadow-space depth changes across the tap\n"
-        "// footprint, so comparing the centre depth against the filter's neighbouring texels would\n"
-        "// self-shadow a lit slope. gu/gv are the depth gradients per effective shadow texel; the\n"
-        "// radius covers the tap support including bilinear footprints. The constant 2-LSB D16\n"
-        "// floor covers the depth quantization/rounding margin when the fixed world-space caster\n"
-        "// bias is below one shadow-map depth step (docs/shadow-stabilization-plan.md Gate 2).\n"
+        "// Receiver-plane depth bias (legacy centre bias, used when stability is off): the\n"
+        "// receiver's shadow-space depth changes across the tap footprint, so comparing the centre\n"
+        "// depth against the filter's neighbouring texels would self-shadow a lit slope. gu/gv are\n"
+        "// the depth gradients per effective shadow texel; the radius covers the tap support\n"
+        "// including bilinear footprints. The constant 2-LSB D16 floor covers the depth\n"
+        "// quantization/rounding margin when the fixed world-space caster bias is below one\n"
+        "// shadow-map depth step (docs/shadow-stabilization-plan.md Gate 2).\n"
         "float wwhdShadowReceiverBias(vec2 dx, vec2 dy, float dwdx, float dwdy, float radius) {\n"
         "    float floorBias = 2.0 / 65535.0;\n"
         "    float det = dx.x * dy.y - dx.y * dy.x;\n"
@@ -1205,16 +1329,95 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    float gv = (dx.x * dwdy - dy.x * dwdx) / det;\n"
         "    return min((abs(gu) + abs(gv)) * radius + floorBias, 0.005);\n"
         "}\n",
-        coarse_box ? "true" : "false", ratioLit, receiver_bias ? "true" : "false");
+        coarse_box ? "true" : "false", ratioLit, receiver_bias ? "true" : "false",
+        per_tap ? "true" : "false", fixed_kernel ? "true" : "false");
     auto append_kernel = [&](const char* name, int ktaps, int kminorTaps, const char* kstrength,
                              const char* ktexels, const char* kcoarse) {
+        std::string wideCode;
+        if (fixed_kernel) {
+            wideCode =
+                "    // NEW-2/NEW-3: fixed map-axis kernel (no per-pixel SVD eigenvector rotation).\n"
+                "    // Bounded taps: fixed line of taps along the dominant map axis, or a compact fixed\n"
+                "    // 3x3/4x4 grid (9/16 compares) when both map-axis extents exceed 2 texels.\n"
+                "    float eu = length(vec2(dx.x, dy.x));\n"
+                "    float ev = length(vec2(dx.y, dy.y));\n"
+                "    float wide = 0.0;\n"
+                "    if (min(eu, ev) > 2.0) {\n"
+                "        int gridN = (taps >= 12) ? 4 : 3;\n"
+                "        float Wu = 2.0 + strength * (eu - 2.0);\n"
+                "        float Wv = 2.0 + strength * (ev - 2.0);\n"
+                "        float du = clamp((Wu - 2.0) / float(gridN - 1), 0.0, 1.0);\n"
+                "        float dv = clamp((Wv - 2.0) / float(gridN - 1), 0.0, 1.0);\n"
+                "        float sum = 0.0;\n"
+                "        for (int j = 0; j < gridN; ++j) {\n"
+                "            float o2 = (float(j) - 0.5 * float(gridN - 1)) * dv;\n"
+                "            for (int i = 0; i < gridN; ++i) {\n"
+                "                float o1 = (float(i) - 0.5 * float(gridN - 1)) * du;\n"
+                "                sum += wwhdShadowTap(t, p, grad, vec2(o1, o2), ts);\n"
+                "            }\n"
+                "        }\n"
+                "        wide = sum / float(gridN * gridN);\n"
+                "    } else {\n"
+                "        bool alongU = eu >= ev;\n"
+                "        float majorExt = alongU ? eu : ev;\n"
+                "        float W1 = 2.0 + strength * (majorExt - 2.0);\n"
+                "        float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
+                "        vec2 axis = alongU ? vec2(1.0, 0.0) : vec2(0.0, 1.0);\n"
+                "        float sum = 0.0;\n"
+                "        for (int i = 0; i < taps; ++i) {\n"
+                "            float o1 = (float(i) - 0.5 * float(taps - 1)) * d1;\n"
+                "            sum += wwhdShadowTap(t, p, grad, axis * o1, ts);\n"
+                "        }\n"
+                "        wide = sum / float(taps);\n"
+                "    }\n";
+        } else {
+            char legacy[4096];
+            std::snprintf(legacy, sizeof legacy,
+                "    const int minorTaps = %d;\n"
+                "    float W1 = 2.0 + strength * (smax - 2.0);\n"
+                "    float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
+                "    float m00 = dx.x * dx.x + dy.x * dy.x;\n"
+                "    float m01 = dx.x * dx.y + dy.x * dy.y;\n"
+                "    float m11 = dx.y * dx.y + dy.y * dy.y;\n"
+                "    vec2 v0 = vec2(m01, lmax - m00);\n"
+                "    vec2 v1 = vec2(lmax - m11, m01);\n"
+                "    float l0 = dot(v0, v0), l1 = dot(v1, v1);\n"
+                "    vec2 axis = vec2(1.0, 0.0);\n"
+                "    if (max(l0, l1) > 1e-12) {\n"
+                "        vec2 v = v0;\n"
+                "        if (l1 > l0) v = v1;\n"
+                "        axis = normalize(v);\n"
+                "    }\n"
+                "    float wide = 0.0;\n"
+                "    if (smin > 2.0) {\n"
+                "        float W2 = 2.0 + strength * (smin - 2.0);\n"
+                "        float d2 = clamp((W2 - 2.0) / float(minorTaps - 1), 0.0, 1.0);\n"
+                "        vec2 e2 = vec2(-axis.y, axis.x);\n"
+                "        float sum = 0.0;\n"
+                "        for (int j = 0; j < minorTaps; ++j) {\n"
+                "            float o2 = (float(j) - 0.5 * float(minorTaps - 1)) * d2;\n"
+                "            for (int i = 0; i < taps; ++i) {\n"
+                "                float o1 = (float(i) - 0.5 * float(taps - 1)) * d1;\n"
+                "                sum += wwhdShadowTap(t, p, grad, axis * o1 + e2 * o2, ts);\n"
+                "            }\n"
+                "        }\n"
+                "        wide = sum / float(taps * minorTaps);\n"
+                "    } else {\n"
+                "        float sum = 0.0;\n"
+                "        for (int i = 0; i < taps; ++i) {\n"
+                "            float o1 = (float(i) - 0.5 * float(taps - 1)) * d1;\n"
+                "            sum += wwhdShadowTap(t, p, grad, axis * o1, ts);\n"
+                "        }\n"
+                "        wide = sum / float(taps);\n"
+                "    }\n", kminorTaps);
+            wideCode = legacy;
+        }
         n += std::snprintf(body + n, sizeof body - size_t(n),
             "// the sun shadow lookup filtered by the receiver pixel's footprint (runtime/src/gfx/area_sample.h)\n"
             "float %s(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
             "    const float ts = %s;\n"
             "    const float texels = %s;\n"
             "    const int taps = %d;\n"
-            "    const int minorTaps = %d;\n"
             "    const float strength = %s;\n"
             "    vec2 dx = dUvX * texels;\n"
             "    vec2 dy = dUvY * texels;\n"
@@ -1222,83 +1425,52 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "    float lx = length(dx), ly = length(dy);\n"
             "    if (lx > limit) dx *= limit / lx;\n"
             "    if (ly > limit) dy *= limit / ly;\n"
-            "    float j00 = dx.x, j01 = dy.x, j10 = dx.y, j11 = dy.y;\n"
-            "    float A = j00 * j00 + j10 * j10;\n"
-            "    float C = j01 * j01 + j11 * j11;\n"
+            "    float A = dot(dx, dx);\n"
+            "    float C = dot(dy, dy);\n"
             "    float tr = A + C;\n"
-            "    float det = j00 * j11 - j01 * j10;\n"
+            "    float det = dx.x * dy.y - dx.y * dy.x;\n"
             "    float disc = sqrt(max(tr * tr - 4.0 * det * det, 0.0));\n"
             "    float lmax = max(0.5 * (tr + disc), 0.0);\n"
             "    float lmin = max(0.5 * (tr - disc), 0.0);\n"
             "    float smax = sqrt(lmax);\n"
             "    float smin = sqrt(lmin);\n"
             "    // Under Shadow stability, near/middle use a fixed 5-texel tent for smax <= 4 (blending\n"
-            "    // to the footprint kernel over 4..5), so thin animated caster shadows do not follow a\n"
-            "    // view-dependent rotating kernel as the camera walks. Far keeps its fixed 3x3 box for\n"
-            "    // magnified pixels; near without stability keeps the game's single compare.\n"
+            "    // to the fixed map-axis kernel over 4..5), so thin animated caster shadows do not\n"
+            "    // follow a view-dependent rotating kernel as the camera walks. Far keeps its fixed\n"
+            "    // 3x3 box for magnified pixels; near without stability keeps the game's single\n"
+            "    // compare. Per-tap receiver bias (stability) replaces the center radius bias.\n"
             "    const bool coarse = %s;\n"
             "    const bool box5 = wwhdCoarseBox && p.z < 1.5;\n"
-            "    float biasRadius = coarse ? 1.5 : 1.0;\n"
-            "    if (smax > 2.0) {\n"
-            "        biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smax - 2.0)));\n"
-            "        if (smin > 2.0) biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smin - 2.0)));\n"
+            "    vec2 grad = vec2(0.0);\n"
+            "    if (wwhdPerTapBias) {\n"
+            "        grad = wwhdShadowGrad(dx, dy, dwdx, dwdy);\n"
+            "    } else if (wwhdReceiverBias) {\n"
+            "        float biasRadius = coarse ? 1.5 : 1.0;\n"
+            "        if (smax > 2.0) {\n"
+            "            biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smax - 2.0)));\n"
+            "            if (smin > 2.0) biasRadius = max(biasRadius, 0.5 * (2.0 + strength * (smin - 2.0)));\n"
+            "        }\n"
+            "        if (box5 && smax <= 5.0) biasRadius = max(biasRadius, 2.0);\n"
+            "        p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
             "    }\n"
-            "    if (box5 && smax <= 5.0) biasRadius = max(biasRadius, 2.0);\n"
-            "    if (wwhdReceiverBias) p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
             "    float boxLimit = 2.0 + 1.0 / strength;\n"
-            "    if (box5 && smax <= 4.0) return wwhdShadowBox5(t, p, ts);\n"
-            "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, ts);\n"
-            "    if (!(smax > 2.0)) return texture(t, p);\n"
-            "    float W1 = 2.0 + strength * (smax - 2.0);\n"
-            "    float d1 = clamp((W1 - 2.0) / float(taps - 1), 0.0, 1.0);\n"
-            "    float m00 = j00 * j00 + j01 * j01;\n"
-            "    float m01 = j00 * j10 + j01 * j11;\n"
-            "    float m11 = j10 * j10 + j11 * j11;\n"
-            "    vec2 v0 = vec2(m01, lmax - m00);\n"
-            "    vec2 v1 = vec2(lmax - m11, m01);\n"
-            "    float l0 = dot(v0, v0), l1 = dot(v1, v1);\n"
-            "    vec2 axis = vec2(1.0, 0.0);\n"
-            "    if (max(l0, l1) > 1e-12) {\n"
-            "        vec2 v = v0;\n"
-            "        if (l1 > l0) v = v1;\n"
-            "        axis = normalize(v);\n"
-            "    }\n"
-            "    float wide = 0.0;\n"
-            "    if (smin > 2.0) {\n"
-            "        float W2 = 2.0 + strength * (smin - 2.0);\n"
-            "        float d2 = clamp((W2 - 2.0) / float(minorTaps - 1), 0.0, 1.0);\n"
-            "        vec2 e2 = vec2(-axis.y, axis.x);\n"
-            "        float sum = 0.0;\n"
-            "        for (int j = 0; j < minorTaps; ++j) {\n"
-            "            float o2 = (float(j) - 0.5 * float(minorTaps - 1)) * d2;\n"
-            "            for (int i = 0; i < taps; ++i) {\n"
-            "                float o1 = (float(i) - 0.5 * float(taps - 1)) * d1;\n"
-            "                vec2 q = p.xy + (axis * o1 + e2 * o2) * ts;\n"
-            "                sum += texture(t, vec4(q, p.zw));\n"
-            "            }\n"
-            "        }\n"
-            "        wide = sum / float(taps * minorTaps);\n"
-            "    } else {\n"
-            "        float sum = 0.0;\n"
-            "        for (int i = 0; i < taps; ++i) {\n"
-            "            vec2 q = p.xy + axis * ((float(i) - 0.5 * float(taps - 1)) * d1 * ts);\n"
-            "            sum += texture(t, vec4(q, p.zw));\n"
-            "        }\n"
-            "        wide = sum / float(taps);\n"
-            "    }\n"
+            "    if (box5 && smax <= 4.0) return wwhdShadowBox5(t, p, grad, ts);\n"
+            "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, grad, ts);\n"
+            "    if (!(smax > 2.0)) return wwhdShadowTap(t, p, grad, vec2(0.0), ts);\n"
+            "%s"
             "    if (box5 && smax < 5.0) {\n"
             "        float w = clamp(smax - 4.0, 0.0, 1.0);\n"
             "        w = w * w * (3.0 - 2.0 * w);\n"
-            "        wide = mix(wwhdShadowBox5(t, p, ts), wide, w);\n"
+            "        wide = mix(wwhdShadowBox5(t, p, grad, ts), wide, w);\n"
             "    }\n"
             "    if (coarse && smax < boxLimit + 0.5) {\n"
             "        float w = clamp(smax - (boxLimit - 0.5), 0.0, 1.0);\n"
             "        w = w * w * (3.0 - 2.0 * w);\n"
-            "        wide = mix(wwhdShadowBox(t, p, ts), wide, w);\n"
+            "        wide = mix(wwhdShadowBox(t, p, grad, ts), wide, w);\n"
             "    }\n"
             "    return wide;\n"
             "}\n",
-            name, texelLit, ktexels, ktaps, kminorTaps, kstrength, kcoarse);
+            name, texelLit, ktexels, ktaps, kstrength, kcoarse, wideCode.c_str());
     };
     append_kernel("wwhdShadowKernelNear", taps, minorTaps, strengthLit, pixelsLit, "false");
     append_kernel("wwhdShadowKernelCoarse", coarseTaps, coarseMinorTaps, coarseStrengthLit, coarsePixelsLit,

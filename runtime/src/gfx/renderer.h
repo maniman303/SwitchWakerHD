@@ -219,6 +219,10 @@ void set_shadow_uniform(bool on);
 // test. Any thread; shader variants are invalidated on change.
 bool shadow_stability();
 void set_shadow_stability(bool on);
+// P0 flat/steep-angle group (Dev tab A/B, on by default, gated under stability): analytic
+// receiver-plane footprint, fixed map-axis bounded kernel, per-tap receiver bias.
+bool shadow_p0();
+void set_shadow_p0(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();
