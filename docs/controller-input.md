@@ -20,6 +20,11 @@ load as 15%; other saved values are kept. Saving controls writes an
 `options.format` marker of `2`, so a deliberate 0% setting saved in the new format
 is preserved on subsequent loads.
 
+Wind Waker starts walking from a standstill only past half stick, but turns Link toward any
+smaller tilt. Small tilts that cannot start a walk are ignored while he is waiting, so a light
+tilt neither turns/fidgets him in place nor moves him; once walking, the game's own analog
+slow-walk range still applies.
+
 **Stick range** is set per stick (**Left stick range**, **Right stick range**),
 from 100% to 150%; the default 100% changes nothing. Raise it if a stick can't
 reach full deflection, for example when the Wind Waker baton's directions don't

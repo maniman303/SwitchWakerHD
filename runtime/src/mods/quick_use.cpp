@@ -500,10 +500,11 @@ extern "C" void hook_023DE7E8(Cpu* c) {
     mods::note_animation(c, link, clip, channel, epoch);
 }
 extern "C" void hook_023F32E4(Cpu* c) {
-    if (!mods::quick_use()) { f_023F32E4_orig(c); return; }
     const uint32_t link = c->r[3];
+    if (!mods::quick_use()) { f_023F32E4_orig(c); mods::clear_wait_stick(link); return; }
     f_023F32E4_orig(c);
     mods::after_input(c, link);
+    mods::clear_wait_stick(link);
 }
 // Observation only: the existing native branch still owns the actual throw and actor writes.
 extern "C" void site_023F05EC(Cpu* c) { mods::hammer_trigger(c); }

@@ -7,6 +7,21 @@
 
 extern "C" void f_02416230_orig(Cpu* c);  // daPy_lk_c::setNormalSpeedF
 
+// Wind Waker accelerates Link from a standstill only when mStickDistance > 0.5 (setSpeedAndAngleNormal's
+// accelerationThreshold at speed 0), but turns him toward any stick past 0.05. A small left-stick tilt
+// between the two therefore turns/fidgets him in place without moving (worse near the dead-zone edge,
+// where atan2 jitters the direction). Clear only the wait input: once Link is walking, the game's own
+// analog slow-walk range still works, and other left-stick uses (cannon, aiming, boat) are untouched.
+namespace mods {
+void clear_wait_stick(uint32_t link) {
+    if (!link) return;
+    const int32_t proc = int32_t(ld32(link + 0x65F0));  // mCurProc
+    if (proc != 4 /* WAIT_e */ && proc != 5 /* FREE_WAIT_e */) return;
+    const float d = u32_as_f32(ld32(link + 0x6A08));  // mStickDistance
+    if (d > 0.05f && d <= 0.5f) st32(link + 0x6A08, 0);
+}
+}  // namespace mods
+
 // daPy_lk_c::posMoveFromFootPos, `current.pos += speed` (PSVECAdd(pos, speed, pos) at 023FD39C):
 // the movement mods (speed factor, moon jump, start/trail/swim effects; mods.cpp) replace the vector
 // argument. Off, the stock path runs bit for bit.
