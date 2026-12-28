@@ -1,383 +1,263 @@
-# Making the single-pass **Continuous** (formerly Low) cheaper without losing its sharpness (research)
+# Removed Shadow details modes and Low single-pass GPU research (historical)
 
-> **Historical document (2026-12-22).** All Shadow details modes (Continuous / Continuous+ /
-> Detailed), Shadow filtering, Shadow fit and Shadow passes described here were removed; the
-> current system is Default-only plus the Picture tab's Shadow maps option. See
+> **Historical document (removed 2026-12-22).** All Shadow details modes (Default /
+> Continuous / Continuous+ / Detailed) and the associated Shadow filtering, Shadow fit,
+> Shadow passes and shadow-distance code/options were removed. The current system is
+> Default-only plus the Picture tab's **Shadow maps** option. See
 > [shadow-system.md](shadow-system.md) for the current reference. Headers/tests such as
 > `shadow_distance.h` and `shadow_fit.h` referenced below no longer exist.
+>
+> This page merges the former `shadow-distance-plan.md` (removed modes/settings/layout
+> history) with the Low single-pass GPU cost research.
 
+Related: [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) (mask/pipeline/filter),
+[shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md) (crop hold,
+host-texel grid, current stability work),
+[shadow-multipass-rewrite.md](shadow-multipass-rewrite.md) (removed four-cascade plan),
+[shadow-far-edge-waves.md](shadow-far-edge-waves.md) (grazing footprint experiments).
 
-Status: **A implemented** (2026-12-03, `gfx/deko/surfaces.cpp`); B-E are research, no implementation.
-(The Picture tab now calls this mode **Continuous**, under **Shadow details**; the older text below keeps
-the name **Low** it was written with.)
-Question: the current **Shadow details > Continuous**
-keeps one uniform world pass at 4x maps (section 1); can its **GPU cost** come down while the near
-shadows stay as sharp and the picture stays uniform (no near/middle seam, no pop-in)? This page builds
-the cost model, evaluates the techniques with their maths, and ranks them. It is not a plan for a
-specific build yet. The neighbouring pages: [shadow-distance-plan.md](shadow-distance-plan.md) (the
-setting and the layouts), [shadow-middle-pass-plan.md](shadow-middle-pass-plan.md) (the mode-2 crop and
-its stability hold), [shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) (the mask and the
-shimmer).
+---
 
-## 0. What "Continuous" (Low) is, and what must not change
+## 1. Removed Shadow details setting and layouts
 
-The current Continuous (formerly Low; commit "Add low shadow distance + higher filtering"):
+**Shadow details** was saved as `switchShadowDistance`; choices **Default / Continuous /
+Continuous+ / Detailed**. Default is the game's own three-cascade distances. The earlier
+**Shadow passes** option was tried and removed; its layout became Continuous. **Shadow
+filtering** (0 off, 1-5 footprint-aware anisotropic taps 8/12/16/20/24 with strength
+1.00/1.25/1.50/1.75/2.00) and Dev **Shadow fit** (off/quantize/tight) were removed later;
+the fixed built-in footprint filter replaced them. Removed debug/raw commands:
+`shadowdistance`, `shadowfilter`, `shadowfit`; `switchShadowDistance`,
+`switchShadowFiltering`, `shadow_pass` keys no longer read. **Shadow maps** (`switchShadowScale`
+0.5/1/2) survived as a player option that multiplied the mode factor.
 
-- `shadow_distance_apply_splits` writes `s[1] = s[0]` (`middle = near`): **cascade 0's band is empty**.
-  Cascade 1 covers `[near, far]` (the game's near + middle lengths together), cascade 2 keeps
-  `[far, depth]` (models only).
-- `hook_02737D54` (`drawShadowCascade`) **skips cascade 0's draws**: one world pass instead of two, a
-  third fewer shadow draws. The near pass's map layer is left cleared and is not used for any pixel
-  beyond the near split; a pixel closer than the near split (30 units) can select it, but the near fade
-  already zeroes the shadow there (section A).
-- `apply_fade` moves the near fade to the near plane (`f[0] = near`): shadows within ~30-230 units are
-  dimmed; the far fade moves with the merged far edge.
-- `deko/surfaces.cpp`: Low renders the shadow map array at **4x** the player's **Shadow maps** scale,
-  clamped to 4096 (`3 x 1024^2 D16` at 1x maps, ~100 MB at 4096; the array is one texture, all three
-  layers the same size).
-- The near field is clean for three reasons at once (2026-12-03 finding, see
-  [shadow-distance-plan.md](shadow-distance-plan.md) 3): the 4x map (density), the near fade, and
-  **cascade 1's world-space caster depth bias** (the game's 3/80 polygon offset is in normalized depth,
-  so its world reach scales with the cascade's texel and is several times the near pass's).
-
-The constraints this page works under:
-
-| Constraint | Meaning |
+| Setting/mode (historical) | What it did |
 |---|---|
-| **One world pass** | cascade 0 stays empty; no second world cascade, no near/middle seam to hide a pop-in |
-| **Same near sharpness** | the near field's **world units per shadow texel** and the cast-shadow edge detail must not get worse than today's Low at the same player **Shadow maps** |
-| **No pop-in** | the map's crop size/origin must keep the port's windowed-peak/ladder hold (or a fixed world-anchored crop), never a per-frame resize |
-| **Same look** | the near fade and the self-shadow (caster bias) behaviour stay; the far/actor shadows keep their current role |
+| **Default** | Game's own cascade distances (pixel-identical), map 1x. |
+| **Continuous** (formerly Low) | Removes near pass: cascade 1 covers `[near, far]` (near + middle lengths); map **3.5x**; cascade 0 draws skipped (~third fewer shadow draws); merged cascade cropped to tight footprint and held. |
+| **Continuous+** | Continuous with merged band one game near length longer (`far` + 970, ends beyond game far; actor band keeps length and moves out); map **4.5x** (4608 at maps 1x, ~127 MB) to keep density. |
+| **Detailed** (formerly Very high) | Near pass 3.5x game's near pass (3x + 0.5x); middle/actor lengths kept, shifted out; middle/far seam 5850; maps **4x** (4096, ~100 MB). |
+| **High** (removed earlier; saved "high" read as Default) | Near pass 1.5x, middle/actor lengths kept; seam 3910; map 1.5x. |
 
-## 1. The cost model
+Layouts at normal 30/1000/3425/14000 camera (historical):
 
-For the merged world cascade (cascade 1), with:
+| Mode | near | middle | far | depth | map |
+|---|---:|---:|---:|---:|---:|
+| Low | 30 | 30 | 3425 | 14000 | 3584 (3.5x) |
+| Default | 30 | 1000 | 3425 | 14000 | 1024 |
+| High | 30 | 1485 | 3910 | 14485 | 1536 (1.5x) |
+| Very high | 30 | 3425 | 5850 | 16425 | 4096 (4x) |
 
-- `N` = map width (4096 at Low's 4x cap; the player's **Shadow maps** multiplies the mode factor),
-- `S` = the crop's side in world units. Mode 2 uses the camera frustum slice's **far-plane diagonal**
-  `S = 2 b K`, where `b` is the band's far edge (`far`) and `K = tan(fov/2) * sqrt(1 + aspect^2)`
-  (1.18 at 60 deg / 16:9, so `S = 2.36 b`),
-- `t = S / N` = **world units per texel** (the sharpness number),
-- `L` = number of map layers (3: near, middle, far/actor).
+Band-length density (relative only; mode-2 square is 2-4x band length, see §1.1):
+Default 0.95 / 2.4 / 10.3 units/texel (near/middle/actor). Low: merged ~0.6 at 4x; High near
+0.95, middle 1.58, actor 6.9; Detailed near 0.83, middle 0.59, actor 2.58. World pass lengths:
+Low near 0 / middle 3395 / actor 10575; Default 970/2425/10575; High 1455/2425/10575;
+Detailed 3395/2425/10575.
 
-Per frame:
+Game shadow facts that remain true (full current pipeline in [shadow-system.md](shadow-system.md)):
+three-cascade D16 array 1024x1024, `mCascadeCount=3`, `mResolution=1024x1024`, initial
+`mCascadeDistances=(1400,1600,3900,4100)`, `mCascadeScales=(0.5,2,4,2)`,
+`mBiasParameters=(1.25,1.75,0.001,0.0001)`, `mDepthBias=-0.2`; ranges `middle =
+clamp(2.5*|eye-target| - 4*heightAdjustment,300,1000)`, `far = middle + clamp(2.5*(middle-30),
+500,2500)`, `near=30`, `depth=14000`; cascades 0/1 draw world+actors+effects, cascade 2
+models only; one normalized-depth caster polygon offset (`3/80`) applies to all cascades so
+world reach scales with texel and depth span; `mCascadeScales`/`mBiasParameters`/`mDepthBias`
+consumers unverified and not the mask's normal offset (mask uses `20*(1-|N.L|)^9`); `mBlend=0.45`
+unused.
 
-| Cost | Formula | Notes |
-|---|---|---|
-| **Clear** | `L * N^2 * 2 bytes` | D16; the unused layer is cleared today too |
-| **World raster** | `N^2 * (sum of caster screen areas / S^2) * overdraw` ≈ `(N/S)^2 * world area` | the merged pass submits the world casters once; the 3-pass design submits them in two passes (each object once per pass it intersects) |
-| **Actor raster** | `(N/S_actor)^2 * actor area` | `S_actor = 2 * depth * K` (huge); the actor layer gains almost nothing from 4x |
-| **Culling / submission** | `casters within b` | the merged pass culls the whole `[near, far]` radius |
-| **Mask sampling** | screen pixels * taps * cache lines | a 4x map's working set is 16x; `Shadow filtering` multiplies the taps |
+### 1.1 Why Low's near field looked clean and the density caveat
 
-Two camera examples (the same formulas; `N = 4096`, `L = 3`):
+Low's near objects were drawn in cascade 1, not cascade 0. Three things at once made it clean:
+the 4x map density; the near fade moved to the near plane (`f[0]=near`, shadows ~30-230 units
+dimmed); and cascade 1's **world-space caster depth bias** (normalized 3/80 × coarse span/texel
+pushes casters several world units while fine near pass pushes a fraction, so near pass
+self-shadowed leaves). Low had no near/middle seam because cascade 0's band was empty. Fade
+**widths** stayed game's own (200/970); scaling them with the pass made near transition ~1050
+wide and looked blurred (Eden, 2026-12-03). Density tables are relative: mode 2 crops to the
+slice far-plane diagonal (2-4x band length); actor crop sized by 14000 far plane; square loses
+~a third texels vs tight side.
 
-| Camera | band | `S = 2.36 b` | `t = S/N` | clear/frame | comment |
-|---|---:|---:|---:|---:|---|
-| normal (`30 / 1000 / 3425`) | `[30, 3425]` | 8070 | **1.97** u/texel | 100 MB | the normal layout |
-| the 2026-12-03 test camera (`middle 420`, `far 1395`) | `[30, 1395]` | 3292 | **0.80** u/texel | 100 MB | the "clean near field" reference |
+Continuous+ math: normal camera Continuous merged band 30/30/3425/14000 (3395 long, 3584 texels
+at 3.5x). Continuous+ adds one near length 970 -> `30/30/4395/14970` (4365 long, actor 10575
+moved out); map factor `3.5 * 4365/3395 = 4.5x` (4608, ~127 MB); tight crop far plane grows
+4395/3425 = 1.2832 so 4.5x lands within 0.2% of Continuous density. Low's split transform:
+`s[1]=s[0]` (30/30/3425/14000); fade near start = near plane, far start = original far -
+farWidth (width 970). Cascade 0 draws skipped in `hook_02737D54`; its layer cleared once then
+skipped. B actor-quarter map was tried and reverted: quarter draw viewport and mask uv quarter
+land on opposite corners on deko (big moving horizon shadow); separate-texture B1 needs second
+sampler, not worth it for models-only far.
 
-So Low's near sharpness is bought by rendering a **huge** crop at 4x; the *near* part uses only a small
-fraction of the map's area and the *far* part gets the same density whether it needs it or not. That is
-the "sharp everywhere to be sharp near the player" the owner described. The 4x map is also why the clear
-and the mask's working set are 16x Default's: at 30 fps the 100 MB clear alone is ~3 GB/s of write
-bandwidth before any raster.
+### 1.2 Could middle be as detailed as near?
 
-What to measure before choosing (the page's acceptance data):
+Middle draws same geometry and registers as near, but normalized depth offset gives much larger
+world-space caster bias. Density has two variables: band length and map size. Shrinking middle
+band is only in-layout density gain (Continuous removes seam and gives cascade 1 whole band at
+4x: uniform coarse grain). Raising map scale: 4x = 4096 (~100 MB), 8x = 8192 (~400 MB) too
+costly. Fourth cascade impossible in game data (3 matrices/slices/depth array).
 
-- the `[dk] shadow map` line (the actual size), the `[hitch]` draws and the profiler's draw count for
-  Low vs Default;
-- the frame time in a fixed view (Outset's grass / a village) with `perf_test.py`, Low vs Default, and
-  Low with each experiment;
-- the mask's cache behaviour and the clear's cost: the port can add a debug counter of the shadow-map
-  clear bytes and draws (a dev-only counter, no shipping cost) - or infer it from the frame time with
-  the clear skipped (the first experiment below).
+### 1.3 Removed code notes (historical)
 
-## 2. Techniques
+Removed: `runtime/src/gfx/shadow_distance.h` (`ShadowDistance` enum/splits/fades transforms),
+`renderer` `shadow_distance`/`set_shadow_distance` (`WWHD_SHADOW_DISTANCE` env), settings row
+`switchShadowDistance`, UI text in six languages, debug `shadowdistance`, test
+`shadow_distance_test.cpp`; `shadow_fit.h`/`shadow_fit_test.cpp`; `rewrite_shadow_multipass`
+and per-mode mask key; hooks `027C9AFC`, `027F1088`; pass-through stubs `02736390`,
+`02737D54`, `027984FC` remain only because current `build/gen` calls them (remove after next
+translation). `shadow_distance.h` unit tests checked split/fade transforms and setting names.
+Distance/fade hooks (`027987BC`, `027FB678`) remain for 60 fps split/fade interpolation.
+`hook_02737D54` skip of cascade 0 was for Continuous; do **not** skip shared
+`drawShadowList`/`027F1088` (scene pass also calls it -> no shadows and missing eyes).
+`__attribute__((weak))` `f_027C8270_orig` stays because `build/gen` translated without hook
+can link; hook `02736C10` logs once if missing.
 
-The order below is the order of the **risk/return** this page recommends, not the order of ambition.
+### 1.4 Removed Passes setting history
 
-- **A. Do not clear the layer nobody samples** — **implemented** (2026-12-03).
+Shadow passes (Default/Low) skipped cascade 0 draw lists (`027F1088`) and let cascade 1 cover
+`[near,far]`. It removed near bush self-shadow pop and a third of shadow draws, but with
+cascade 1 over ~3400 units on a 1024 map near shadows sat ~2 texels (~6.6 units) from their
+caster; sampling with near 0.5 offset made every receiver sample its own texel depth (whole
+world darkened); 1.5x maps halved displacement but cost ~50% more shadow pixels. Re-added as
+Low/Continuous with 4x maps.
 
-Today cascade 0's layer is still bound and cleared (`configureCascadeMapLayer`/the depth target's
-clear), then its draws are skipped; at 4096 that is one third of the clear bandwidth (~33 MB a frame)
-for a layer only pixels closer than the 30-unit near split could select - and the near fade is already
-zero there.
+### 1.5 Animated-caster shimmer finding (historical, later superseded)
 
-- **Implemented**: `gfx/deko/surfaces.cpp` `clear_depth_stencil` drops slice 0 from the clear when the
-  surface is a shadow map (`is_shadow_map`), the clear starts at slice 0 and the frame's shadow distance
-  is **Low** (`g_shadowDistanceFrame`). Other distances are untouched. The layer is **cleared once**
-  after a mode or scale change (so it is not garbage: the clear value 1.0 reads as lit, which is also
-  what the near fade gives there), and then skipped every frame. The state is per shadow map
-  (`s->addr`), so the TV/GamePad surfaces are independent. One log line:
-  `[shadow-layer] Low: cascade 0's map layer is not cleared (NxN, unread)`, plus the first three
-  `[shadow-layer] shadow map clear: first X, Y slices, distance Z` lines of a run to show what the
-  game's clear commands cover (one layer per cascade, or the whole array).
-- **Measured in Eden** (2026-12-03 20:37 log): the game clears one layer per cascade (`first 0/1/2, 1
-  slice each`, distance 3), the skip logs on the frame after the fresh clear, and the shadow map is
-  4096x4096 at Low. No errors, 30 fps. The per-frame clear CPU time in the log is ~0.9 ms/s (the clear
-  is a fast clear), so A's win is the bandwidth of one 4096^2 D16 slice (~33 MB/frame), not a large
-  frame-time change by itself. That measurement is the context for B's expected gain below.
-- **Saving**: one third of the clear bytes; a little state. No raster (already skipped).
-- **Sharpness / pop-in**: none. The layer is not *never* read: a pixel closer than the near split
-  selects it, and the near fade zeroes the shadow there; the one-time clear leaves it at 1.0 (lit) so
-  even a stale sample is invisible.
-- **Test in Eden**: Shadow details **Continuous** -> the `[shadow-layer]` line appears once; the picture and
-  the shadow edges must be identical to the previous Low (this is a clear-only change); a close-up of
-  the ground at the camera's feet (the <30-unit pixels) must show no new dark patch. Switch to
-  Default/Detailed and back: the line appears again once (the fresh clear) and the picture is
-  unaffected. Frame time: the win is the 4096^2 slice's clear; measure Low vs the previous build in
-  the same view.
+Reported after High/Very high: while Link walked/ran shadow edges buzzed; standing still was
+stable; inanimate shadows stable. Player isolated it to **animated casters** (trees, grass):
+stable while standing even if objects sway; noisy when moving. Ruled out cascade grid:
+cascade 0 mode 1 origin not quantized; a test build snapped cascade 0 origin and held a normal
+band, changed nothing; middle cascade (already snapped) shimmered too. Shape: far edges boil,
+near edges stable; walking toward/away boils, across not; close worse than far; freezing wind
+sway changed nothing -> per-pixel position jumps as camera moves. Seam near/middle separately
+blended different texel/bias renderings. Area-sample fixes (Gaussian taps, gather rays)
+remained; dither rewrite small/not in tree. Later root cause/fix: the mask lookup binary flip
+and v2 footprint filter ([shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) §5 B0),
+then receiver center-depth fix and fixed box5 ([shadow-system.md](shadow-system.md)).
 
-### B. Give the actor layer its own, smaller map — **tried and reverted** (2026-12-03)
+---
 
-The array is one texture: **every layer pays the same `N`**. In Low the texture is 3 × `N^2`, but:
+## 2. Low/Continuous cost model and techniques
 
-- layer 0 is unused (A);
-- layer 1 (the merged world) needs the 3.5x density for the near field;
-- layer 2 is the **actor/far** cascade: its crop is `2.36 * 14000 = 33,000` units, so at 3584/4096 it
-  resolves **~8 units/texel** - the step from 1024 (32 units/texel) to 3584/4096 costs **12-16x** the
-  clear and the actor raster for a marginal visual gain.
+The historical question: keep one uniform world pass at 3.5x/4x maps; bring GPU cost down
+without losing near sharpness/uniformity/pop-in. Constraints: one world pass (no near/middle
+seam); same near units/texel and cast-edge detail; crop held/world-anchored, no per-frame
+resize; near fade/caster bias behaviour preserved.
 
-**What was tried (the quarter form, no second sampler):** the actor layer rendered and sampled in the
-top-left quarter (the draw's viewport/scissor, the mask's cascade-2 matrix x/y rows 0.25, the layer's
-clear scissored to the quarter + a margin). Two Eden tests failed:
-1. scaling the draw's `mShadowMatrix` (that is the mask's lookup, not the draw's clip) reduced the
-   **world** shadows;
-2. the corrected viewport form still put the draw's viewport quarter and the mask's uv quarter on
-   **opposite corners** on this renderer (the deko viewport's y versus the texture v), so the far band
-   sampled the layer's stale rest: one big moving shadow over the horizon.
+Cost model for merged cascade 1: `N` = map width (4096 at 4x cap), `S = 2*b*K` mode-2 crop
+side (`b` band far edge, `K = tan(fov/2)*sqrt(1+aspect^2)` ≈1.18 at 60°/16:9, so `S≈2.36b`),
+`t=S/N` world units/texel, `L=3` layers. Per frame: clear `L*N^2*2 bytes` (D16); world raster
+`≈(N/S)^2 * world area`; actor raster `≈(N/S_actor)^2 * actor area` (`S_actor = 2*14000*K`
+huge); culling casters within `b`; mask sampling screen px * taps * cache lines (4x map working
+set 16x). Examples `N=4096`: normal 30/1000/3425 -> `S=8070`, `t=1.97` units/texel, 100 MB;
+test camera middle 420/far 1395 -> `S=3292`, `t=0.80`. 100 MB clear ~3 GB/s write before
+raster. Measurements to make: `[dk] shadow map`, `[hitch]` draws, profiler draw count, fixed
+view frame time with `perf_test.py`, clear bytes/draws or frame time with clear skipped.
 
-Its saving is also the **smallest of A/B/C** (a quarter of the actor layer's clear/raster; the memory is
-unchanged) and it drops the far actor shadows to the game's 1024 actor resolution. **Reverted**: the
-renderer flag, the Dev checkbox, `raw shadowactorquarter`, the draw viewport override, the clear scissor
-and the environment matrix scaling are removed; the actor cascade keeps the full layer.
+### A. Do not clear the unused layer — implemented (2026-12-03)
 
-The original **B1** (researched, not implemented): a separate actor depth texture at 1024/2048 and a
-world texture/array at 4096; the mask samples two textures with a cascade-2 branch. It saves the memory
-too, but it is a second texture binding and a mask rewrite (the first change that can break the picture).
-Not worth it for a models-only far layer; D is the next real win.
+Cascade 0 layer was cleared then draws skipped (one third of 4096 clear ~33 MB/frame for a
+layer only <30 units could select, where near fade already zero). `surfaces.cpp`
+`clear_depth_stencil` drops slice 0 for shadow maps in Low; layer cleared once after mode/scale
+change (clear value 1.0 = lit), skipped every frame; state per shadow map (`s->addr`) TV/GamePad
+independent. Log `[shadow-layer] Low: cascade 0's map layer is not cleared (NxN, unread)` plus
+first three clear lines. Eden 2026-12-03: game clears one layer per cascade (`first 0/1/2, 1
+slice each`), skip logs after fresh clear, map 4096x4096, 0 errors, 30 fps; clear CPU
+~0.9 ms/s (fast clear), win ~33 MB/frame bandwidth. Risk: none; layer reads only below near
+split where fade zeroes shadow; fresh clear leaves 1.0 lit.
 
-### C. Crop the merged pass to its footprint, and hold it — **implemented** (2026-12-03)
+### B. Actor layer smaller map — tried and reverted (2026-12-03)
 
-Mode 2 crops to the slice's **far-plane diagonal** (`2.36 b`), not to the slice's footprint on the
-light's two axes. The port already computes `shadow_fit_tight_side` (the square that contains the
-slice's 8 corners in light space) and uses it for the middle/actor hold: the middle page's measurement is
-about **a third more texels** for the tight side (≈0.87 of the diagonal linearly), i.e. **~1.3x the
-texels per world unit** at the same `N` (or the same density at a smaller `N`). For the merged Low
-cascade:
+Array shares one `N` across layers. In Low layer 0 unused; layer 1 needs 3.5x density; layer 2
+actor crop `2.36*14000 ≈ 33,000` units, at 3584/4096 resolves ~8 units/texel; 1024 -> 3584/4096
+costs 12-16x clear/actor raster for marginal gain. Quarter actor form rendered into top-left
+quarter (viewport/scissor, mask matrix 0.25 x/y rows, scissored clear) failed on Eden: scaling
+draw `mShadowMatrix` reduced world shadows; corrected viewport quarter put draw and mask uv
+quarter on opposite corners on deko (one big moving horizon shadow). Reverted: renderer flag,
+Dev checkbox, `raw shadowactorquarter`, viewport override, clear scissor, environment matrix
+scaling removed. Original B1 (separate actor depth texture 1024/2048 + world 4096, mask samples
+two textures) not implemented; needs second texture binding/mask rewrite.
 
-- **Implemented**: `hook_027C8270` (`configureProjection`, mode 2) crops **cascade 1** (the merged world
-  pass, identified by its ShadowContext, recorded per pass in `hook_027987BC` from the surface's
-  `mpViews + 0x5B4`) to `shadow_fit_tight_side`, unconditionally (the player chose Low; it is not gated
-  on Shadow filtering), held by the existing windowed-peak/ladder `shadow_fit_apply` and its
-  `g_fit_state`. The actor cascade (2) and the other distances keep the old rule (the hold only with
-  Shadow filtering). The game's diameter is restored after the call. Low's crop is unconditional; the
-  old Dev checkbox / `raw shadowlowtight` A/B was removed with the other test levers (the crop is the
-  shipped Low behaviour).
-- **Map factor**: Low's mode factor is now **3.5x** (was 4x, the cap). At **Shadow maps 1x** that is
-  **3584** instead of 4096: the ~23 % smaller map covers the tight footprint, so the near density is the
-  old 4x's when the tight ratio is ≤ 0.875 (the measured middle figure) and finer otherwise. At **Shadow
-  maps 2x** the 4x cap still gives 4096 (the old map, now over the tighter crop: sharper, no saving). The
-  A/B is therefore `1x` (new, 3584) against `2x` (old, 4096) at the same **Shadow maps** picture.
-  **Continuous+** (the menu option added 2026-12-04) uses the same tight crop over a band one game near
-  length longer and its own **4.5x** factor (4608 at maps 1x), which keeps this density: 3.5 x 4365/3395.
-- **Saving**: the map area is `(3584/4096)^2 = 0.77x` at maps 1x; the clear/raster scale with it.
-- **Sharpness**: no loss; with the same N the near texels get *smaller*. The crop is the slice's
-  footprint, so no caster/receiver is lost (the `tight_side` margin 1.06 is the middle's answer).
-- **Pop-in**: the hold is the port's tested shimmer fix; the size moves rarely (windowed peak + ladder),
-  and the origin is mode 2's whole-texel snapping. **Risk**: low-medium; the merged crop is large, so
-  the hold's peak must be exercised.
-- **Log**: one `[shadow-continuous] merged cascade (cascade 1) crop: tight side X of the game's square Y
-  (r x), held; the map now covers the slice's footprint` line; a change prints the existing
-  `[shadow-fit]` line.
-- **Verified in Eden** (2026-12-03 21:00): the test camera's tight side was **1463.9** against the
-  game's **1925.9** (**0.76x**), held at 1512.3 (one ladder step, +3.3 %); the map was 3584 at Shadow
-  maps 1x (0.42 u/texel against the old 4x's 0.47, i.e. ~10 % finer, not a loss), 4096 at 2x, 1792 at
-  0.5x; the `[shadow-layer]` skip followed each rescale; 30 fps, no errors. (The old `shadowlowtight`
-  A/B showed the game's square in the `[shadow-fit]` lines when off; it is removed with the other test
-  levers.)
-- **Verify in Eden** (repeat on the console): `1x` vs `2x` maps at the same view; the `[shadow-continuous]`
-  ratio; pan slowly to check the ladder (no per-frame resize); the near/middle/far shadows' edges and
-  the screen's edges (no clipped casters); Default/Detailed unchanged.
+### C. Tight crop to footprint and hold — implemented (2026-12-03)
 
-A refinement, researched but not first: the footprint is not square and not axis-aligned to the light;
-a **rectangular** crop (a rectangular map, `Nx x Ny` with square texels) or a **rotated** square could
-capture it with fewer wasted texels. The map's `mResolution` is square in the game and the mask's size is
-baked; this is a later step (section 3).
+Mode-2 crops far-plane diagonal `2.36b`, not light-axis footprint. `shadow_fit_tight_side`
+computes square containing 8 slice corners in light space; measured ~1.3x texels/unit (~0.87
+diagonal linearly). Continuous merged cascade cropped to tight side, held by existing
+windowed-peak/ladder hold; map factor 3.5x (was 4x) so 1x maps = 3584 instead of 4096 (~23%
+smaller, same near density when tight ratio ≤0.875). Verified Eden: tight side 1463.9 vs game
+1925.9 (0.76x), held 1512.3, map 3584, 0.42 vs 0.47 u/texel (~10% finer), 30 fps. Later
+stability work changed hold/side again (see stability-ideas doc). Refinement researched:
+rectangular/rotated crop to capture anisotropic footprint; map resolution square/baked, later.
 
-### D. Spend the texels by view distance (a distance-warped light projection)
+### D. Spend the texels by view distance (distance warp) — research only
 
-The only way to keep *near* density with a much smaller `N` while staying in **one** cascade is to make
-the shadow map's texel size **vary with view distance**: fine near the player, coarse far away. The
-game's light projection is affine (orthographic); a projective 4x4 in its place gives exactly that, and
-because both the caster depth draw and the mask read `mSecondProjection`/`mShadowMatrix`, the two stay
-consistent if the port writes the same matrix in both places.
+Only way to keep near density with much smaller `N` in one cascade is distance-dependent
+texel size: a projective 4x4 (perspective/trapezoidal/LiSPSM-style) in place of affine light
+projection; same matrix in draw and mask keeps them consistent. Math: with view distance `d`,
+orthographic maps `u=P*p`, texel `t=S/N`; PSM centred at camera gives `u = u0 + (p-c)*f/(n_z·p)`,
+`w=(n_z·p)/d0`, `texel_world(d) ≈ t0*d/d0` (density fine near d0, grows with distance). Choose
+`d0` at near band far edge and `f` so map edge lands on far plane footprint: `t(d)=t0` near,
+`t0*far/near` far; needed `N` set by near part. Realistic target 2-4x near share at same `N`,
+or `N/2-N/3` at same near density, if blockers cleared. Savings same class for clear/raster;
+pop-in needs warp parameters quantized/held like crop side; not uniform `z` bias.
 
-- **Idea**: a perspective shadow map (PSM) / light-space perspective: put the light projection's centre
-  behind the camera along the view, so a world point at view distance `d` projects with `w ∝ d`; the
-  texel's lateral world size then scales ~`d`, and the map's texels are concentrated near the camera.
-  A trapezoidal (LiSPSM-style) fit is the better-behaved variant; the maths is in section 3.
-- **Saving**: at the same near density, `N` can drop by the near/far density ratio's square root, e.g.
-  2-3x; the clear/raster fall with `N^2` (4-9x).
-- **Sharpness**: near is preserved by construction; the far part is softer than today's uniform map
-  (but today's far part is already 2 units/texel at the normal camera, and the far shadows are the
-  actor cascade's neighbours).
-- **Pop-in**: the crop still needs the hold; a warp that follows the camera's view *changes the grid
-  every frame* unless its parameters are quantized/held. The view-dependent warp must be quantized on
-  the same ladder as the crop (a stable `d` scale) or the shimmer returns.
-- **Blockers to research first**:
-  1. **The mask's homogeneous divide.** The game's matrix is affine, so the captured mask may not divide
-     the light-space position by `w`; the PSM depth is `z/w` and the lookup needs the divide. Read the
-     mask (`build/mask_orig.frag`) and the port's rewrite: if it does not divide, the shader must be
-     changed (one divide; also the layer selection stays). This is the main gate.
-  2. **Depth precision and bias.** D16 over a perspective `z` compresses the far range; the caster
-     polygon offset is applied in the cascade's normalized depth, so a non-uniform `z` makes the bias's
-     world reach vary across the warp - exactly the per-cascade problem the port has been chasing. The
-     bias may need to become a function of the warp (or the warp kept gentle).
-  3. **The projected footprint's shape** (the light's near plane, casters behind the camera) and the
-     culling: the light frustum must contain the whole merged band; a perspective centre too close to
-     the camera clips casters behind it.
-  4. **The game's `configureProjection`** builds the correction on top of the affine light projection;
-     replacing it means writing `mCroppedProjection`/`mSecondProjection` and the environment's
-     `mMatrices` ourselves (the port already writes matrices elsewhere: the spilled-water fix and the
-     split/fade hooks). The stability hold must act on the *warp's* parameters, not only the crop side.
-- **Verdict**: the highest potential (4-9x the map cost) and the highest risk. Prototype only after A-C,
-  and only with the hold and a mask-divide test.
+Blockers to research: (1) **mask homogeneous divide** — game matrix affine; PSM depth z/w;
+check whether mask divides by w (`build/mask_orig.frag` / rewrite); if not, shader needs one
+divide; (2) **depth precision/bias** — D16 over perspective z compresses far; caster polygon
+offset normalized depth world reach varies across warp, bias may need warp-aware correction;
+(3) **projected footprint/cull** — light near plane/casters behind camera; light frustum must
+contain whole merged band, perspective centre too close clips casters behind camera;
+(4) **configureProjection** builds correction on affine projection; replacing means writing
+`mCroppedProjection`/`mSecondProjection` and environment `mMatrices` ourselves; hold must act
+on warp parameters not only crop side. Verdict: highest potential (4-9x map cost) and highest
+risk; prototype only after A-C and with hold + mask-divide test.
 
-### E. Cache the static casters (the largest raster saving, the largest change)
+### E. Static caster cache — research only
 
-Most of the merged pass's raster is static world geometry (terrain, houses, trees); the animated
-casters (grass, foliage sway, actors) are a small fraction. Today the whole map is redrawn every frame.
+Most merged pass raster is static world geometry (terrain, houses, trees); animated casters
+small fraction; map currently redrawn every frame. Idea: world-anchored static depth map
+rendered once/when footprint changes + per-frame animated map; mask compares nearer of two.
+Static crop fixed in world over play area; animated map uses game crop. Saving potentially
+bulk of world raster; density fixed by world crop must be at least today's near (two-level
+static cache realistic; effectively two maps, "single visible cascade" + cached). Seam between
+cached/dynamic requires depth min in mask, not cascade cross-fade. Blockers: second static
+depth sampler/mask rewrite; update policy when camera leaves cached area; memory of dense
+world-anchored map. Verdict after D, not first step.
 
-- **Idea**: a world-anchored **static depth map** rendered once (or when its footprint changes), and a
-  per-frame map for the animated casters; the mask compares against the nearer of the two. The static
-  map's crop is fixed in world space over a large area (the camera's play area), so it does not follow
-  the camera; the animated map uses the game's crop. The cost becomes the static map's clear/update
-  (rare) plus the animated map's clear/raster (small).
-- **Saving**: potentially the bulk of the world raster - the largest single item.
-- **Sharpness**: the static map's density is fixed by the world-anchored crop; to keep the near
-  sharpness it must be at least as dense as today's near (a huge map: the play area at 0.8 units/texel
-  is far beyond 4096). A **two-level** static cache (a near tile and a far tile) is the realistic form -
-  which is, again, two maps; the "single pass" becomes "single *visible* cascade" with a cached one.
-- **Pop-in**: the static map is world-anchored (no per-frame movement); the animated map still needs
-  the hold; the seam between the cached and the dynamic map must be handled (a depth `min` in the mask,
-  not a cascade cross-fade).
-- **Blockers**: the mask reads one depth array; a second static depth sampler and a min/compare is a
-  real mask rewrite; the static map's update policy (when the camera leaves the cached area) and the
-  memory (a world-anchored dense map is large). **Verdict**: research after D, not a first step.
+### F. Culling, submission, depth-only
 
-### F. Culling, submission and the depth-only path
+Merged pass culls whole `[near,far]` radius (inherent to one pass); culling saving without
+losing casters not large. Check depth-only "shadow draws without pixel shader" applies to Low
+(verify on). Actor pass models-only small.
 
-- The merged pass culls the whole `[near, far]` radius; that is inherent to one pass. The 3-pass design
-  culls less per pass but draws twice. Low already wins on draw count; there is no large culling saving
-  without losing casters.
-- **Depth-only**: the port's "Shadow draws without the pixel shader" draw option (the shadow pass needs
-  depth only) - verify it applies to Low's draws and is on; if not, it is free.
-- **The actor pass** (cascade 2) draws models only; it is small.
+### G. Mask sampling cost
 
-### G. The mask's sampling cost
+Mask is full-screen 960x540 pass with 2 compares + optional Shadow filtering box; cost scales
+with screen not Low map; map size changes cache working set (4x = 16x bytes; smaller N from
+C/D helps). No Low-specific mask saving.
 
-The mask is a full-screen 960x540 pass with 2 compares (the game's) plus, if the player turns it on,
-`Shadow filtering`'s box. Its cost scales with the screen, not Low's map; the map size only changes the
-**cache working set** (a 4x map is 16x the bytes; a smaller N from C/D helps here too). No separate
-Low-specific saving.
+---
 
-## 3. The maths for D (the distance warp)
-
-Let the view-space distance along the camera's forward axis be `d`. In the game's orthographic shadow
-projection a world point maps to light-space `u = (P_light * p).xy` and the map's texel is `t = S/N`
-everywhere. A perspective light projection with its centre at the camera (PSM) gives, to first order,
-
-```
-u = u0 + (p - c) * f / (n_z . p)        (f the light-space focal scale)
-w = (n_z . p) / d0
-texel_world(d) ≈ t0 * d / d0
-```
-
-so the density is fine at `d0` (the near reference) and grows with distance. The map's useful extent is
-the merged band `[near, far]`; the texel budget is spent as `∫ dA / t(d)^2`, and the near band's texels
-are the ones that matter. Choosing `d0` at the near band's far edge and the warp's `f` so the map's edge
-lands on the far plane's footprint gives a `t(d)` that is `t0` at the near edge and `t0 * far/near` at
-the far edge. The needed `N` for a target near `t0` is then set by the *near* part of the map, not the
-far. In practice the warp cannot spend *all* the map near the camera (the far band still needs coverage,
-and the mask's PCF and depth precision degrade), so the realistic target is a **2-4x** larger near share
-at the same `N`, or `N/2`-`N/3` at the same near density - still the largest available map saving, if the
-blockers below are cleared. The decisive test is the mask's divide (read `build/mask_orig.frag`
-and the port's `rewrite_shadow_*`): if the mask already divides the light-space clip by `w`, the warp is
-a matrix-only experiment; if it does not, the mask needs a divide and the experiment is bigger.
-
-## 4. Summary and recommendation
+## 3. Summary and recommendation (historical)
 
 | Technique | Clear | World raster | Near sharpness | Pop-in | Risk | Effort |
 |---|---|---|---|---|---|---|
-| A unused layer | -33% | - | same | none | low | small - **implemented** |
-| B actor map | ~1/4 of layer 2's clear if the scissor applies | actor 1/4 (the quarter viewport) | same near; the actor is the game's Default | none | high (quarter corner) | medium - **tried and reverted** |
-| C tight crop | -23% at maps 1x (3.5x vs 4x) | same near density, less far if N drops | same or better | none (hold) | low-medium | small - **implemented** |
-| D distance warp | 4-9x potential | 4-9x potential | same near, softer far | needs a held warp | high | large |
-| E static cache | large | the largest | fixed by the cache's density | needs a world anchor | high | large |
+| A unused layer | -33% | - | same | none | low | small — implemented |
+| B actor map | ~1/4 layer 2 clear if scissor | actor 1/4 | same near; actor Default | none | high (quarter corner) | medium — tried/reverted |
+| C tight crop | -23% at maps 1x (3.5 vs 4x) | same near density, less far if N drops | same or better | none (hold) | low-medium | small — implemented |
+| D distance warp | 4-9x potential | 4-9x potential | same near, softer far | needs held warp | high | large |
+| E static cache | large | largest | fixed by cache density | needs world anchor | high | large |
 
-A, B and C are independent and compose. The order the page recommends:
+Order: A+C shipped; B reverted; D next large step behind dev flag after mask-divide question;
+E research after D. Do not lower `N` uniformly (kills near sharpness); do not add second
+visible cascade to merged pass (reintroduces seam); do not re-enable cascade 0 draws.
 
-1. **A and C are the shipped Low** (A: the unused layer's clear; C: the merged cascade's tight crop +
-   hold + the 3.5x map factor). **B is reverted**: the quarter form's far-band corner gives a big
-   moving horizon shadow and its saving is the smallest of the three; the separate-texture B1 needs the
-   mask's second sampler and is not worth it for a models-only far layer. The remaining large step is D.
-2. **D (the distance warp)** is the only path to a *large* N reduction while keeping near sharpness.
-   Prototype it behind a dev flag after the mask-divide question is answered; if it works, it also makes
-   A/B/C's savings smaller in absolute terms (a smaller N), but they compose.
-3. **E (static cache)** is the longest-term, largest raster idea; research after D, because it needs a
-   second depth input in the mask and a world-anchored crop.
-4. Do **not**:
-   - lower `N` uniformly (that is exactly the near sharpness this setting sells);
-   - add a second visible cascade to the merged pass (the near/middle seam and its pop-in are what this
-     Low exists to avoid);
-   - re-enable cascade 0's draws (that is the 3-pass design's cost).
+Acceptance measurements: near sharpness `t=S/N` from `[dk] shadow map`/splits at same Shadow
+maps; pop-in pan test (resize only on ladder); GPU `perf_test.py compare-to` with `[dk] clocks`
+stock clocks; memory `[dk] shadow map`/pool ≤ today's 100 MB.
 
-## 5. Acceptance / measurements
+Open questions (historical): cascade 0 layer cleared? **Answered yes**; actor layer separate
+texture on deko mask?; does mask divide by w? (gate for D); actor 4x visible?; merged-hold
+peak frequency; 0.5x Low trade (4x*0.5=2048 near sharpness halves).
 
-For every experiment, keep the **near sharpness** fixed and compare the frame time:
-
-- **Sharpness**: the merged crop's `t = S/N` in the near band, computed from the `[dk] shadow map` line
-  and the splits (`S = 2.36 far`) or read from the `[shadow-fit]`/crop line when C is in; the target is
-  the current Low's `t` at the same **Shadow maps**. Also a screenshot at a fixed view (the perf test's
-  Outset grass) for the cast shadow edge.
-- **Pop-in**: stand still and pan slowly: the map's size must step only on the ladder, never resize per
-  frame (the existing `[shadow-fit]`/hold log is the check).
-- **GPU**: `tools/switch/perf_test.py compare-to` with the same scene/conditions (`docs/perf-test.md`);
-  the `[hitch]` draws and the profiler's draw count; the frame time at the 384 MHz GPU profile (the
-  default) and the `[dk] clocks` line checked.
-- **Memory**: the `[dk] shadow map` line and the image pool (`rescale_pool_bytes` if exposed); the target
-  is no more than today's 100 MB, and B lowers it.
-
-## 6. Open questions
-
-1. ~~Is cascade 0's layer really cleared?~~ **Answered**: yes, the game's clear command covers it (one
-   layer per cascade or the whole array; the `[shadow-layer] shadow map clear: first X, Y slices` lines
-   of a run show which). A is implemented in `clear_depth_stencil`; this question is kept for the
-   record.
-2. **Can the actor layer be a separate texture on the deko mask without a guest-visible change?** The
-   mask is port-rewritten; the guest binds one array to the shadow layer's texture unit. The port would
-   bind both textures in the mask's draw (the full-screen pass is the port's own draw path).
-3. **Does the captured mask divide by `w`?** The gate for D (section 3).
-4. **Is the actor layer's 4x actually visible?** A/B 1024 vs 4096 actor maps at a far actor (a horse on
-   a hill); if not, B is pure win.
-5. **The hold's peak for the merged crop**: the merged slice is huge and its diameter follows the camera;
-   how often does the ladder step at a walking camera? (The middle hold's measurement answers this for
-   its own band; repeat for the merged one.)
-6. **The player's Shadow maps 0.5x**: at 0.5x Low's 4x becomes 2048; the near sharpness halves. Is that
-   the intended trade, or should Low's floor be 1x? (Today it is the player's factor times 4x, clamped
-   at 4x; 0.5x gives 2048.)
-
-## 7. Files and addresses (for the experiments)
-
-| Item | Where |
-|---|---|
-| Low's split/fade transforms | `runtime/src/gfx/shadow_distance.h` (`shadow_distance_apply_splits/apply_fade`) |
-| Low's cascade-0 skip | `runtime/src/interp_fx.cpp` `hook_02737D54` |
-| The map scale (4x, the cap) | `runtime/src/gfx/deko/surfaces.cpp` `wanted_scale` / `is_shadow_map` |
-| The mode-2 crop and the hold | `runtime/src/gfx/shadow_fit.h`, `runtime/src/interp_fx.cpp` `hook_027C8270` |
-| The mask / its lookups | `runtime/src/gfx/area_sample.h`, `runtime/src/gfx/deko/shaders_dk.cpp`, `build/mask_orig.frag` |
-| The shadow surface / layer clear | `decomp/wwhd_src/agl/ShadowMap.cpp` (`configureCascadeMapLayer` 0x02796B3C, `finishCascadeMapLayer` 0x02796EEC), the port's depth-target binding |
-| The caster polygon offset | `decomp/wwhd_src/hd/hd_layer_shadow.cpp` ~line 720 (`setShadowDepthBias/…Slope`), `runtime/src/gfx/deko/draw.cpp` (`dkCmdBufSetDepthBias`) |
-| The mask's matrices / the warp | `ShadowContext` `mCroppedProjection` +0x284, `mSecondProjection` +0x2C4; the environment `mMatrices` +0x74 |
+Files/addresses: removed `shadow_distance.h`, `hook_02737D54`, `surfaces.cpp` map scale,
+`shadow_fit.h`, `hook_027C8270`, `area_sample.h`, `shaders_dk.cpp`; shadow surface clear
+`agl/ShadowMap.cpp` (`configureCascadeMapLayer` 0x02796B3C, `finishCascadeMapLayer`
+0x02796EEC); current offsets in [shadow-system.md](shadow-system.md) §6.

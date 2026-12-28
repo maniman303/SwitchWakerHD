@@ -1,353 +1,252 @@
 # Shadow stabilization plan: stop-at-each-gate
 
-Status: **active plan (2026-12-25)**. Not every possible shadow issue needs fixing:
-each gate stops as soon as the player confirms the current situation is good enough.
-Further work starts only when a specific residual artifact is still visible.
-
-Current reference: [shadow-system.md](shadow-system.md). Research and implementation
+Status: **active plan (updated 2026-12-28)**. Each gate stops as soon as the player confirms
+the current situation is good enough; further work starts only for a specific residual
+artifact. Current reference: [shadow-system.md](shadow-system.md). Research/implementation
 records: [shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md),
+[shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md),
+[shadow-sampling-breakdown.md](shadow-sampling-breakdown.md),
+[shadow-far-edge-waves.md](shadow-far-edge-waves.md),
 [shadow-close-ground-blocky.md](shadow-close-ground-blocky.md),
 [shadow-near-gradient-blur.md](shadow-near-gradient-blur.md),
-[shadow-far-edge-waves.md](shadow-far-edge-waves.md),
-[shadow-sampling-breakdown.md](shadow-sampling-breakdown.md).
+[shadow-near-middle-detail.md](shadow-near-middle-detail.md),
+[shadow-near-middle-implementation.md](shadow-near-middle-implementation.md),
+[shadow-middle-far-handoff.md](shadow-middle-far-handoff.md), and the collected untested/new
+ideas for the remaining flat/90° foreground in
+[shadow-flat-surface-shimmer-ideas.md](shadow-flat-surface-shimmer-ideas.md).
 
-Root-cause analysis and the implemented mask receiver center-depth/normal fix:
-[shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
+## Course correction after Dec 23-25 fixes (why visible impact stayed small)
 
-## Course correction after the Dec 23-25 fixes (why visible impact stayed small)
+Earlier fixes (crop/near-fit/depth-span holds, far depth hold, fixed constant-bias reference
+with D16 receiver floor, crossfade/consistency work) fixed **shadow-map-state** problems:
+grid/scale drift, projection breathing, self-shadow acne, cascade consistency. Verified in
+traces (cp0/cp5/cp10 single-valued during turn) but they did not change dominant edge artifact:
 
-The recent fixes (crop/near-fit/depth-span holds, far depth hold, fixed constant-bias
-reference with the D16 receiver floor, crossfade/consistency work) fixed **shadow-map-state**
-problems: grid/scale drift, projection breathing, self-shadow acne and cascade consistency.
-They are verified in traces (e.g. all three `cp0`/`cp5`/`cp10` single-valued during a turn),
-but they do not change the dominant edge artifact for three reasons:
-
-1. **Most anti-aliasing code is bypassed in the shipped Default resolution regime.**
-   Default Original now uses near 2048 / middle 1024 / far 1024. At Outset the middle crop
-   side is ~4466.7, so one middle map texel is ~4.36 world units. The captured failure view
-   had a world footprint of ~9.7 world units per 960x540 mask pixel (4.21 host texels on the
-   old 4608 Continuous+ map at 10623.7 side); at Default 1024 that is only
-   `smax = 9.7 / 4.36 = 2.23` host texels/pixel (good angle: ~1.16). The mask kernel returns
-   the fixed 3x3 coarse box for `smax <= boxLimit - 0.5 = 2.5`, so the footprint-aware kernel
-   runs only on extreme grazing pixels; the near layer returns a single 2x2 compare at
-   `smax <= 2`. The v2 filter was validated at 4.21 texels/px on removed 4608-map modes; the
-   shipped Default sits mostly in the magnified/box regime where that filter is not exercised.
-2. **The remaining artifact is a screen-space sampling/reconstruction problem, not map-state
-   drift.** The shadow mask is a 960x540 screen-space pass over a 1280x720 scene, with a
-   single receiver per mask pixel reconstructed from a 2x2 scene-depth gather (farthest of
-   four depths) and the game's normal offset `20 * (1 - |N.L|)^9` (up to 20 world units, i.e.
-   ~4.6 middle-map texels). That lookup is view-dependent: as the camera translates/rotates,
-   the reconstructed position/normal can jump, moving a thin shadow sample discontinuously
-   across the map even when the shadow map itself is completely static. The robust
-   own-depth/own-normal path (`wwhdOwnDepth`/`wwhdOwnNormal` in `area_sample.h`) exists only
-   for the optional depth-aware blur twins, not the primary mask.
-3. **We optimized what our instrumentation could see.** `shadowtrace` logs CPU-side
-   projections/crops, which are now stable; it cannot see the mask's receiver reconstruction,
-   the actual active filter branch, or screen-space aliasing. We had no per-mechanism visual
-   metric, so changes were bundled and judged as a whole; the artifact's dominant share is in
-   a stage no recent fix touched.
+1. **Most anti-aliasing bypassed in shipped Default.** Default Original now near 2048/middle
+   1024/far 1024. At Outset middle side ~4466.7 => middle texel ~4.36 world units. Captured
+   failure view world footprint ~9.7 units per 960x540 mask pixel (4.21 host texels on old
+   4608 map at side 10623.7); at Default 1024 that is `smax=2.23` (good angle ~1.16). Coarse
+   box applies `smax<=2.5`; footprint kernel only extreme grazing; near single compare
+   `smax<=2`. v2 filter was validated at 4.21 texels/px on removed 4608 maps; shipped Default
+   sits mostly in magnified/box regime.
+2. **Remaining artifact was screen-space sampling/reconstruction, not map drift.** Mask is
+   960x540 over 1280x720 depth; original used 2x2 gather farthest-of-four depth and normal
+   `20*(1-|N.L|)^9` up to 20 units (~4.6 middle texels), so reconstructed receiver
+   position/normal jumped as camera moved even with static map. Robust own-depth/own-normal
+   (`wwhdOwnDepth`/`wwhdOwnNormal`) existed only for optional depth-aware blur twins.
+3. **Instrumentation saw only CPU-side projections.** `shadowtrace` logs projections/crops,
+   stable but cannot see mask receiver reconstruction/active filter branch/screen aliasing;
+   changes were bundled/judged as a whole.
 
 ### Pivot outcome (2026-12-25)
 
-A diagnostic ablation build was used to isolate the stages and was then removed. Result: the
-mask draws at 960x540 while the scene depth is 1280x720, so the mask pixel centers sit at
-fractional depth-texel phases 1/6, 1/2, 5/6 repeating every three pixels. The game's mask
-pairs one corner of the 2x2 `textureGather` quad with the center ray `R0` (and the other
-corners with offset rays), and originally used the farthest of the four gathered depths for
-`R2i.z`. At grazing angles a single depth-texel step is tens of world units, so the receiver
-lookup slides several shadow texels along the view ray in a screen-fixed 3-pixel pattern that
-the moving world shadow edge sweeps across. Filter-kernel, normal-offset and resolution
-ablations changed little at steep angles (middle-2x helped the top-down view only); the base
-`R4i.x` fix alone left the corner-vs-center mismatch and did not remove the waves. Fix:
-`rewrite_shadow_receiver` bilinear-interpolates the center depth from an exact 3x3
-`texelFetch` neighborhood and rebuilds the matching normal, under the Dev option **Shadow
-stability improvements** (default on). Details:
+Diagnostic ablation removed afterward. Result: mask 960x540 vs scene depth 1280x720 => mask
+pixel centers at fractional depth-texel phases 1/6, 1/2, 5/6 repeating every three pixels.
+Game paired one corner of 2x2 `textureGather` quad with center ray `R0` (other corners with
+offset rays) and used farthest depth for `R2i.z`. At grazing angles a depth-texel step is
+tens of world units, so receiver lookup slid several shadow texels along view ray in a
+screen-fixed 3-pixel pattern swept by moving world edge. Filter-kernel, normal-offset and
+resolution ablations changed little at steep angles (middle-2x helped top-down view only);
+base `R4i.x` fix alone left corner-vs-center mismatch. Fix `rewrite_shadow_receiver`:
+bilinear center depth from exact 3x3 `texelFetch` neighborhood, rebuilt matching normal,
+under Dev **Shadow stability improvements**. Details:
 [shadow-pivot-implementation-plan.md](shadow-pivot-implementation-plan.md).
 
 ## A/B gating rule
 
-Every stabilization change must sit behind a Dev-tab option so the player can A/B
-it in the game: the existing **Shadow stability improvements** (`switchShadowStability`,
-default on, behind **Show developer options**, debug server `shadowstability [0|1]`),
-or a new Dev-tab A/B checkbox for a change that must be tested separately. Turning it
-off restores the previous behavior. No player-facing option is added for a stability
-fix; the changes must not be always-on outside the Dev switch. **Decision (2026-12-25):
-all new shadow changes use the existing shared options and no extra checkbox: stability
-changes (map resolution, mask lookup/filter, receiver center-depth/normal reconstruction, crop/holds)
-go behind the single Dev option **Shadow stability improvements**; continuity changes
-(crossfade/bias) go behind the single shared **Consistent shadow detail** (shadow continuity)
-option.**
-The current depth-span/hold change is under **Shadow stability improvements** together with
+Every stabilization change sits behind a Dev-tab option for in-game A/B: existing **Shadow
+stability improvements** (`switchShadowStability`, default on, behind Show developer options,
+debug `shadowstability [0|1]`), or a new Dev checkbox only if it must be tested separately.
+Turning it off restores prior behavior. No player-facing option for stability fixes; changes
+must not be always-on outside the Dev switch. **Decision 2026-12-25:** use existing shared
+options, no extra checkbox — stability changes (map resolution, mask lookup/filter, receiver
+reconstruction, crop/holds) under **Shadow stability improvements**; continuity changes
+(crossfade/bias) under **Consistent shadow detail**. Current crop/depth work also requires
 **Consistent shadow detail** (`stability = shadow_uniform() && shadow_stability()` in
 `hook_027C8270`); `shadowstability 0` disables it.
 
 ## Decision rule for every gate
 
-After each change:
+1. **Player check:** player confirms appearance in affected situations (no agent screenshots).
+2. **Technical check:** logs/traces show targeted instability gone, 0 failed shaders, stock
+   clocks (CPU 1020 MHz, GPU 384 MHz, memory 1331 MHz), no regression below 30 fps at
+   reference scene.
+3. **Gate:** **good enough -> STOP**; do not implement remaining gates. Otherwise continue
+   only to gate matching remaining artifact. Default outcome is **stop**.
 
-1. **Player check:** the player confirms appearance in the affected situations (no
-   agent screenshots).
-2. **Technical check:** logs/traces show the targeted instability is gone, 0 failed
-   shaders, stock clocks (CPU 1020 MHz, GPU 384 MHz, memory 1331 MHz), and no
-   regression below 30 fps at the reference scene.
-3. **Gate:** **good enough -> STOP**; do not implement remaining gates. Otherwise
-   continue only to the gate matching the remaining artifact.
+## Current baseline (after depth-span fix + receiver/fixed-box work, 2026-12-25/28)
 
-Default outcome is **stop**. Every gate requires a concrete "still bad" observation
-before the next gate starts.
-
-## Current baseline (after the depth-span fix, 2026-12-25)
-
-- `runtime/src/gfx/shadow_crop.h`, `runtime/src/interp_fx.cpp`,
-  `runtime/tools/shadow_crop_test.cpp`: depth-span need is the slice's projected 3D
-  diameter (rotation-invariant at a fixed band); the hold uses consecutive-low
-  shrinking and lands on the headroom ladder (depth headroom 1.5, window 90 steps;
-  side headroom 1.25, window 45).
-- Host tests: `shadow_crop: ok`, `area_sample: ok`.
-- Console: scripted Outset-village rotation/walk went from 18 `[shadow-crop]` events
-  before the fix (middle depth span ping-ponging) to 5 after load (one load-reset per
-  context plus one middle resize when the band changed). Short trace after the run:
-  84 `B` rows, `cp0`/`cp5`/`cp10` each one unique value per context, 0 failed shaders,
-  stock clocks. `shadow clear 2048x2048` was ~0.8-0.9 ms and `shadow 2048x2048`
-  ~1.8-2.8 ms in the console pass log.
+- `shadow_crop.h`, `interp_fx.cpp`, `shadow_crop_test.cpp`: depth-span need = projected 3D
+  diameter (rotation-invariant at fixed band); consecutive-low shrinking, headroom ladder
+  (depth 1.5 headroom/90 steps; side 1.25/45); near mode-1 x/y extent hold (1.0 headroom).
+- Host tests `shadow_crop: ok`, `area_sample: ok`; offline DKSH compile of mask 0 failures.
+- Console: scripted Outset rotation/walk went from 18 `[shadow-crop]` before depth fix to 5
+  after load; trace 84 `B` rows cp0/cp5/cp10 one unique/context; 0 failed shaders; stock
+  clocks. Shadow clear 2048x2048 ~0.8-0.9 ms; shadow 2048x2048 ~1.8-2.8 ms.
+- Mask variants verified on console (36327 bytes, 0 failed), receiver rewrite applied; player
+  confirmed static/cliff shadows good enough after receiver-grid fix but palm/grass shadows
+  still change with animation/walk; fixed `wwhdShadowBox5` (near/middle `smax<=4`) + duplicate
+  compare reuse (`kTransVersion` 41) deployed. Remaining follow-up if thin animated shadows
+  still change: caster-rasterisation/alpha-coverage component.
 
 ---
 
-## Gate 0 — Verify the current depth-span fix is good enough
+## Gate 0 — Verify current depth-span fix good enough
 
-**Goal:** Confirm the deployed baseline needs no further shadow work.
-
-**Evidence already collected:** see "Current baseline" above.
-
-**Player check:** walking/running edges stable enough; turning in place stable
-enough; close-ground blockiness and middle acne acceptable.
-
-**Gate:**
-- **Yes -> STOP.** Commit/keep the current fix and ship it.
-- **No -> note the remaining artifact** (turn shimmer, contact-edge breathing,
-  close-ground blocks, seam pop, 60 fps pop, etc.) and start only the matching gate.
+**Goal:** Confirm deployed baseline needs no further shadow work.
+**Player check:** walking/running edges stable enough; turning in place stable enough;
+close-ground blockiness and middle acne acceptable.
+**Gate:** Yes -> STOP. No -> note remaining artifact (turn shimmer, contact-edge breathing,
+close-ground blocks, seam pop, 60 fps pop, flat/steep-angle shimmer) and start matching gate.
 
 ---
 
 ## Gate 1 — Near mode-1 fitted scale stability
 
-**Trigger only if:** turning/band changes still shimmer or show near re-rasterisation;
-trace shows near `cp[0]`/`cp[5]` changing.
-
-**Goal:** Hold the near cascade's fitted x/y extent with the same ladder/headroom/
-consecutive-low policy as the crop side.
-
-**Work:** extend `hook_027C8270` near path and `runtime/src/gfx/shadow_crop.h`;
-preserve coverage, whole-texel translation snap, depth-span diameter hold; add host
-tests in `shadow_crop_test.cpp`.
-
-**Status (2026-12-25):** implemented and console-verified: `shadow_crop_patch_projection_xy`,
-`shadow_crop_apply_x/y`, and the near `hook_027C8270` hold of the full-slice projected x/y
-extents with the existing snap + depth hold; gated by **Consistent shadow detail** +
-Dev **Shadow stability improvements**. Near headroom is 1.0 (tight ladder) to keep close-ground
-near sharpness; the held fit at Outset was 1024 x 608.9 for a 977.1 x 597.2 need (vs the game's
-~988 x 582 live fit). Host tests pass (`shadow_crop: ok`, `area_sample: ok`); native NRO built
-(`built build\switch-dk\wwhd.nro`) and deployed (`crc32 ok`). Scripted Outset rotation
-(yaw span ~356 deg) trace: 409 `B` rows, near and middle `cp0`/`cp5`/`cp10` each 1 unique value,
-0 failed shaders, stock clocks. `shadowstability 0` A/B: near `cp0`/`cp5`/`cp10` 54/53/54 unique
-values during the same turn, and `[shadow-filter] ... far crossfade off, coarse box off`; restored
-on. Player visual check pending. Note: far `cp10` still changed (82 unique) during the turn
-because the far cascade is deliberately excluded from the holds; revisit only if far shimmer is
-reported.
-
-**Gate:**
-- Near scale held at one value across a normal walk/turn; `[shadow-crop]` has no
-  near churn; no clipping at map edges; player accepts turn/walk stability.
-- **Yes -> STOP.** If no, continue only to Gate 2 if the residual is edge/contact
-  breathing, or re-evaluate resolution for staircasing.
-
-**Result if stopped:** near cascade no longer re-scales during camera turns;
-remaining issues listed.
+**Trigger:** turning/band changes still shimmer or near re-rasterisation; trace near
+`cp[0]`/`cp[5]` changes.
+**Work:** hold near fitted x/y extent with same ladder/headroom/consecutive-low policy as
+crop side; preserve coverage, whole-texel translation snap, depth-span diameter hold; tests.
+**Status (2026-12-25):** implemented and console-verified (`shadow_crop_patch_projection_xy`,
+`shadow_crop_apply_x/y`, near hook path); gated by **Consistent shadow detail** + Dev
+**Shadow stability improvements**; near headroom 1.0 tight ladder. Held fit at Outset
+1024 x 608.9 for 977.1 x 597.2 need (vs game live ~988 x 582). Host tests pass; NRO
+built/deployed. Scripted Outset rotation (~356°): 409 `B` rows, near and middle
+`cp0`/`cp5`/`cp10` one unique value each, 0 failed shaders, stock clocks. `shadowstability 0`
+A/B: near `cp0`/`cp5` 54/53 unique values, `[shadow-filter] ... far crossfade off, coarse box
+off`. Far `cp10` then changed 82 unique (later mostly fixed by far depth hold); revisit only
+if far shimmer reported. Player visual check pending.
+**Gate:** near scale held across normal walk/turn; no `[shadow-crop]` near churn; no clipping;
+player accepts. Yes -> STOP. If no, continue Gate 2 if edge/contact breathing, or re-evaluate
+resolution for staircasing.
 
 ---
 
 ## Gate 2 — World-space caster-bias reference
 
-**Trigger only if:** shadow edges/contact shadows still visibly breathe or shift
-while orbiting/band changes, or trace shows bias values varying with orientation.
-
-**Goal:** Scale caster bias against a fixed world-space reference instead of near's
-live span/texel.
-
-**Work:** update `update_shadow_bias_scales` (`runtime/src/interp_fx.cpp`) and
-`runtime/src/gfx/shadow_bias.h`; calibrate on Outset rocks/bushes/sloped ground;
-keep a temporary A/B until accepted.
-
+**Trigger:** edges/contact shadows breathe/shift while orbiting/band changes, or trace bias
+values vary with orientation.
+**Goal:** scale caster bias against fixed world-space reference, not near live span/texel.
 **Status (2026-12-25): implemented and deployed, visual confirmation pending.** Gate 2 fixes
-only the **constant polygon-offset term** with the world-space span reference
-(`kShadowBiasReferenceSpan = 790`) under `shadow_stability()` (`shadowstability 0` =
-near-relative units for A/B). The **slope term** stays geometry-derived
-(`nearPixels/1024`, `near.texel/middle.texel * basePixels/1024`): a fixed slope reference
-dropped middle/far slope from 0.149 to 0.089 at band far 3425 and caused terrain-angle acne.
-The constant-term D16 deficit is covered on the receiver side: `wwhdShadowReceiverBias` adds
-a 2-LSB D16 floor (`2.0 / 65535.0`) in the normal and degenerate-Jacobian paths
-(`kTransVersion` 35). Console check 2026-12-25: mask 32,285 bytes compiled once (1796 ms, 0
-failed); bias logs show fixed constant units + geometry slope (`near 1.683/2.000`,
-`middle/far 0.546/0.162` at boot band); 0 failed shaders, stock clocks; host tests
-`shadow_crop: ok`, `area_sample: ok`; NRO built/deployed. Far depth hold retained (all
-contexts `cp10` one unique value across the turn trace). Player visual check pending.
-
-**Gate:**
-- `[shadow-bias]` scales constant across an orbit/walk at fixed band; no acne or
-  peter-panning; player confirms edge/contact stability.
-- **Yes -> STOP.** If no, continue only for seam pop (Gate 3) or far handoff (Gate 4).
-
-**Result if stopped:** shadow edge offset/contact stability fixed at zero GPU cost.
+only **constant polygon-offset term** with world-space span reference
+(`kShadowBiasReferenceSpan=790`) under `shadow_stability()` (off = near-relative A/B). **Slope
+term** stays geometry-derived (`nearPixels/1024`, near/middle texel ratio × `basePixels/1024`):
+fixed slope dropped middle/far slope 0.149 -> 0.089 at band far 3425 and caused terrain-angle
+acne. Constant-term D16 deficit covered receiver side: `wwhdShadowReceiverBias` adds 2-LSB
+D16 floor (`2/65535`) in normal/degenerate paths (`kTransVersion` 35). Console check: mask
+32285 bytes compile once 1796 ms 0 failed; bias logs fixed constant units + geometry slope
+(`near 1.683/2.000`, `middle/far 0.546/0.162` boot band); 0 failed shaders, stock clocks;
+tests pass; NRO build/deploy. Far depth hold retained (all contexts cp10 one unique over
+turn trace). Player visual check pending.
+**Gate:** `[shadow-bias]` scales constant across orbit/walk fixed band; no acne/peter-panning;
+player confirms edge/contact stability. Yes -> STOP. No -> continue Gate 3 (seam pop) or
+Gate 4 (far handoff).
+**Result if stopped:** shadow edge offset/contact stability fixed zero GPU cost.
 
 ---
 
 ## Gate 3 — 60 fps split/cull alignment
 
-**Trigger only if:** at 60/40 fps modes casters pop or vanish at the moving near/middle
-or middle/far edge.
-
-**Goal:** Give the worker cull job the same interpolated split values the draw pass
-uses.
-
-**Work:** pass interpolated splits to the cull path or cull the union of before/after
-bands; A/B with `WWHD_INTERP_SHADOW_SPLIT=0` on the console.
-
-**Gate:**
-- No band-edge caster pop in blended passes; `WWHD_INTERP_SHADOW_SPLIT=0` shows no
-  residual gap.
-- **Yes -> STOP.** If no, continue to Gate 4 only if far handoff remains.
-
-**Result if stopped:** 60 fps split edge pop resolved at CPU-only cost.
+**Trigger:** at 60/40 fps casters pop/vanish at moving near/middle or middle/far edge.
+**Goal:** worker cull job sees same interpolated splits draw pass uses.
+**Work:** pass interpolated splits to cull path or cull union of before/after bands; A/B
+`WWHD_INTERP_SHADOW_SPLIT=0` console.
+**Gate:** no band-edge caster pop in blended passes; `WWHD_INTERP_SHADOW_SPLIT=0` shows no
+residual gap. Yes -> STOP; no -> Gate 4 only if far handoff remains.
+**Result if stopped:** 60 fps split edge pop resolved CPU-only cost.
 
 ---
 
 ## Gate 4 — Far actor handoff
 
-**Trigger only if:** distant foliage/tree/wood shadows still appear, vanish or change
-abruptly at the middle/far split.
+**Trigger:** distant foliage/tree/wood shadows still appear/vanish/change abruptly at
+middle/far split.
+**Observation (2026-12-25):** after excluding far cascade from consistent crop/depth/bias
+changes and deploying, player reports transition still too fast: bushes very lit in far and
+suddenly darker in middle; spread over bigger distance like gradient. Trigger met; findings/
+crossfade plan in [shadow-middle-far-handoff.md](shadow-middle-far-handoff.md).
 
-**Current observation (2026-12-25):** after excluding the far cascade from the
-**Consistent shadow detail** crop/depth/bias changes and deploying, the player reports the
-transition is still too fast at the middle/far split: bushes are very lit in far and
-suddenly much darker in middle; the change must be spread over a bigger distance like a
-gradient. Trigger met. Findings and the recommended middle/far mask crossfade are in
-[shadow-middle-far-handoff.md](shadow-middle-far-handoff.md).
+**Status (2026-12-25):** far mask crossfade implemented (`kShadowFarCrossfadeBand=0.25f`,
+gated by Shadow stability improvements), built/deployed; host tests/offline compile/NRO pass;
+player check pending. **Follow-up:** player reported cliff-wall shadow moving top-to-bottom
+when closer and bottom-to-top when farther, present stability ON only, gone with stability
+OFF either Consistent detail setting. Root cause: view-depth blend moves boundary across
+surfaces as camera distance changes; maps don't hold same casters (far models-only, cull bands
+different) or crop/bias; centered band faded valid middle shadows toward lit and slid along
+wall; far-side-only made far read missing middle map, dropping far actor shadows and still
+sliding. **Disposition: middle/far mask crossfade disabled in shipped shader
+(`far_crossfade_fraction=0`), `kTransVersion` 33;**
+[shadow-middle-far-handoff.md](shadow-middle-far-handoff.md) §6 records failure and far
+alignment solution (hold/bias/caster content) before safe blend can return. Earlier far
+full-slice patch stays (draw/lookup consistent). Host tests pass; rebuild/deploy pending
+confirmation cliff shadows fixed and far shadows return.
 
-**Status (2026-12-25):** implemented as `kShadowFarCrossfadeBand = 0.25f` in the mask
-rewrite, gated by **Shadow stability improvements**, built and deployed; host tests pass,
-offline mask DKSH compile 0 failed, NRO built/deployed (`crc32 ok`); player visual check
-pending as the gate for this work.
-
-**Follow-up (2026-12-25):** player reported a shadow on a cliff wall moving top-to-bottom
-when getting closer and bottom-to-top when getting farther, present with stability ON and
-gone with stability OFF at either **Consistent shadow detail** setting. Root cause: the
-far crossfade itself was the bad call — blending middle and far maps by view depth moves
-the blend boundary across surfaces as camera distance changes, and the maps do not hold the
-same casters (far models-only, cascade 1/2 cull different actor bands) or crop/bias. The
-centered band faded valid middle world shadows toward lit and slid them along the wall; the
-far-side-only follow-up made far-layer pixels read the missing-middle map, dropping far
-actor shadows ("many far shadows gone") and still sliding. **Disposition: middle/far mask
-crossfade disabled in the shipped shader (`far_crossfade_fraction = 0`), `kTransVersion`
-33; `docs/shadow-middle-far-handoff.md` section 6 records the failure and the far-cascade
-alignment solution (hold/bias/caster content) needed before any safe blend can return.**
-The earlier far full-slice patch stays (draw/lookup consistent). Host tests pass; rebuild
-and deploy pending player check that cliff shadows stay fixed and far shadows return.
-
-**Goal:** Make the far-cascade handoff continuous.
-
-**Status (2026-12-25):** first implementation (centered/far-side mask crossfade) was a bad
-idea and caused cliff shadows to slide with camera distance plus missing far actor shadows;
-disabled in `shaders_dk.cpp` (`kTransVersion` 33). Replacement gated by the Picture tab's
-**Consistent shadow detail** (not stability): far cascade now draws the same world/extra
-caster lists as middle and its caster bias is scaled to the near/middle world reference
-(`hook_02736C10` extra-cascades flag, `update_shadow_bias_scales` slice 2). Built and
-deployed (`crc32 ok`); player visual check and draw/perf cost measurement pending.
-
-**Work:** measure per-caster-class fade overlap; either fade world casters out before
-the far split or draw world casters in cascade 2 during the fade (measure extra draws).
-
-**Gate:**
-- No abrupt far handoff during walk/turn; player accepts transition; no 30 fps
-  regression at stock clocks.
-- **Yes -> STOP.** If no, continue to Gate 5 only if close-ground near blocks remain.
-
-**Result if stopped:** far shadows transition gradually; added cost documented and
-within budget.
+**Replacement (2026-12-25/28): implemented under Consistent shadow detail (not stability):**
+set `sLayerShadowDrawExtraCascades` (`GD(0x101F89DC)`) for shadow pass so cascade 2 draws
+same world/extra/etc lists as middle; `update_shadow_bias_scales` scales slice 2 using middle
+slice's normalized scale (not near.span/far.span which fell below D16 floor and darkened far
+uniformly); receiver-plane bias runs layer 2; far geometry under stability gets full-slice
+centre + held depth span (`farCoverage`); far side remains game's `mDiameter` (side hold
+still proposed in handoff). Built/deployed (`crc32 ok`); player visual check and draw/perf
+cost measurement pending. Far crossfade remains off.
+**Work:** measure per-caster-class fade overlap; fade world casters out before far split or
+draw world casters in cascade 2 during fade (measure extra draws).
+**Gate:** no abrupt far handoff during walk/turn; player accepts; no 30 fps regression stock
+clocks. Yes -> STOP; no -> Gate 5 only if close-ground near blocks remain.
+**Result if stopped:** far shadows transition gradually; added cost documented within budget.
 
 ---
 
 ## Gate 5 — Close-ground near-shadow resolution
 
-**Trigger only if:** close-ground near-shadow staircasing is still visibly unacceptable
-with static near-only 2x (near 2048, middle/far 1024 at Original).
-
-**Goal:** Reduce near magnification blocks without paying High-map cost everywhere.
-
-**Ordered options, stop at first acceptable result:**
-1. Confirm/measure static near-only 2x at the failure view.
-2. Try 4x near layer (~32 MiB) or a small separate near detail map.
-3. Only if still needed: sub-texel edge reconstruction in the mask for magnified near
-   pixels (N3).
-4. Only if still needed: screen-space contact/near ray-marched shadow (N4).
-
-**Gate:**
-- Player confirms the close-ground view is acceptable; if a new shader/resolution step
-  is added, stock-clock `perf_test.py` shows no unacceptable frame-time loss.
-- **Yes -> STOP.** If no, continue only to Gate 6 for grazing/far residual.
-
-**Result if stopped:** close-ground blockiness reduced to an accepted level with
-documented cost.
+**Trigger:** close-ground near-shadow staircasing still visibly unacceptable with static
+near-only 2x (near 2048/middle-far 1024 at Original).
+**Goal:** reduce near magnification blocks without High-map cost everywhere.
+**Ordered options, stop first acceptable:**
+1. Confirm/measure static near-only 2x at failure view (implemented 2026-12-23; console logs/
+   traces verified: map near 2048 middle/far 1024 image 2048; 0 failed; Outset failure view
+   `hd_height=60`, near/middle split ~420; near clear whole image ~0.8-1.1 ms, shadow pass
+   ~0.3-1.2 ms sampled; ~29.6-29.7 fps in in-game sample, not controlled perf verdict;
+   High/Fast variants checked).
+2. Try 4x near layer (~32 MiB) or separate near detail map.
+3. Only if needed: sub-texel edge reconstruction in mask for magnified near pixels (N3).
+4. Only if needed: screen-space contact/near ray-marched shadow (N4).
+**Gate:** player accepts close-ground view; if new shader/resolution step added, stock-clock
+`perf_test.py` no unacceptable loss. Yes -> STOP; no -> Gate 6 only if grazing/far residual.
 
 ---
 
 ## Gate 6 — Shadow clear cost (optional perf follow-up)
 
-**Trigger only if:** profiling shows the full 2048x2048x3 clear (~0.8-0.9 ms)
-meaningfully affects the target scene, or near-only 2x is kept and its cost needs
-trimming.
-
-**Goal:** Clear only the active per-layer rect instead of the whole allocation.
-
-**Work:** per-layer rect clear in `runtime/src/gfx/deko/surfaces.cpp` / clear path;
-fallback to full clear where a rect clear is unavailable.
-
-**Gate:**
-- Clear pass time drops toward the old 1024 class (~0.2-0.3 ms); no visual change;
-  tests pass.
-- **Yes -> STOP.** If no, accept the cost and stop unless frame time is still over
-  budget.
-
-**Result if stopped:** near-only 2x kept at lower fixed cost.
+**Trigger:** profiling shows full 2048x2048x3 clear (~0.8-0.9 ms) meaningfully affects target
+scene, or near-only 2x kept and cost needs trimming.
+**Goal:** clear only active per-layer rect instead of whole allocation.
+**Work:** per-layer rect clear in `surfaces.cpp`/clear path; fallback full clear where rect
+unavailable.
+**Gate:** clear time drops toward old 1024 class (~0.2-0.3 ms); no visual change; tests pass.
+Yes -> STOP. If no, accept cost and stop unless frame time still over budget.
 
 ---
 
 ## Gate 7 — Extreme grazing/far footprints (fallback only)
 
-**Trigger only if:** far/grazing views still show waves after the above and the player
-considers them unacceptable.
-
-**Goal:** Add shadow-map LOD or a prefiltered visibility fallback for footprints beyond
-the fixed tap cap.
-
-**Work:** mip/prefiltered copy or equivalent designed for the compare sampler's limits
-(one mip, no anisotropy); progressive blur with distance, near stays mip 0.
-
-**Gate:**
-- Far/grazing aliasing acceptable; no LOD seam popping; performance measured.
-- **Yes -> STOP.** If no, document as an accepted known limitation with measurements.
-
-**Result if stopped:** either fixed within budget or explicitly documented as out of
-scope.
+**Trigger:** far/grazing views still show waves after above and player considers unacceptable.
+**Goal:** add shadow-map LOD or prefiltered visibility fallback beyond fixed tap cap.
+**Work:** mip/prefiltered copy or equivalent designed for compare sampler limits (one mip, no
+isotropy); progressive blur with distance, near stays mip 0.
+**Gate:** far/grazing aliasing acceptable; no LOD seam popping; performance measured. Yes ->
+STOP. If no, document as accepted known limitation with measurements.
+**Result if stopped:** fixed within budget or explicitly documented out of scope.
 
 ---
 
 ## Final deliverable for each stopped gate
 
-- the specific change kept;
+- specific change kept;
 - host test results and NRO/console verification;
-- trace/profile numbers proving the targeted artifact is gone;
-- the player's "good enough" confirmation;
+- trace/profile numbers proving targeted artifact gone;
+- player's "good enough" confirmation;
 - known residual issues explicitly listed but not pursued.
 
-**Global stop condition:** once the player says the current shadow stability is good
-enough at any gate, no remaining gates are implemented.
+**Global stop condition:** once player says current shadow stability good enough at any gate,
+no remaining gates implemented.
