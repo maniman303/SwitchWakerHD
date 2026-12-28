@@ -31,6 +31,11 @@ bool shadow_stability();
 void set_shadow_stability(bool on);
 bool shadow_p0();
 void set_shadow_p0(bool on);
+bool shadow_p1();  // off by default (~30% fps cost): opt-in full-resolution mask A/B
+void set_shadow_p1(bool on);
+int shadow_diag_mask();
+bool shadow_diag(int bit);
+void set_shadow_diag(int bit, bool on);
 // 16x anisotropic filtering on the game's mipmapped linear samplers (WWHD_ANISO): any thread, from the next frame
 bool aniso();
 void set_aniso(bool on);   // on: 16x

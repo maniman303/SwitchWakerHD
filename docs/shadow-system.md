@@ -1,7 +1,10 @@
 # Sun shadow system (Switch port): current reference
 
 Status: **Default-only** as of 2026-12-28 (`kTransVersion` 42; P0 flat/steep-angle stability
-work deployed and console-verified, player visual check pending). The Picture tab has two
+work deployed and console-verified, player visual check pending). The P1 stability group was
+tried and reverted the same day because it made flat/right-angle waves worse; failure record
+and revised root-cause hypothesis in
+[shadow-flat-surface-shimmer-ideas.md](shadow-flat-surface-shimmer-ideas.md). The Picture tab has two
 shadow options:
 
 - **Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`; default Original) —
@@ -11,12 +14,19 @@ shadow options:
   (and far under it), far world/extra caster lists, and it is required together with the Dev
   stability switch for the near/middle crop/depth holds.
 
-Dev tab (behind **Show developer options**) has one **Shadow stability improvements**
-checkbox (`switchShadowStability`, default on; debug server `shadowstability [0|1]`) that
+Dev tab (behind **Show developer options**) has **Shadow stability improvements**
+(`switchShadowStability`, default on; debug server `shadowstability [0|1]`) that
 gates the stability work as one A/B switch: static near-only 2x resolution, full-slice mode-2
 crop geometry with side/depth holds and grid anchor, near mode-1 x/y extent hold/grid snap/
 depth hold, coarse/fixed lookup boxes, primary-mask receiver center-depth/normal fix, analytic
-receiver-plane footprint, fixed map-axis bounded kernel and per-tap receiver bias.
+receiver-plane footprint, fixed map-axis bounded kernel and per-tap receiver bias. It also has
+a saved default-on group toggle **Shadow P0: flat-angle stability** (`switchShadowP0`) and an
+off-by-default opt-in **Shadow P1: full-resolution mask** (`switchShadowP1Mask`; debug server
+`shadowp1 [0|1]`), which renders the 640x360 (720p guest) sun-shadow light/mask chain at
+2x its guest size (1280x720 primary at internal 1.0) so mask pixels match scene depth
+pixels 1:1. P1 failed the stock-clock perf gate (~28-31% fps loss: Dragon Roost
+29.91 -> 20.49, Outset village 28.38 -> 20.44), so it stays off. Both are gated under
+stability.
 Turning it off restores the previous live crop/filter and pre-2x resolution; crossfade/bias
 from **Consistent shadow detail**, the split range guard (`baf1aa3`) and older always-on
 fixes (host map-texel origin snap, far-cascade mode-2 projection, footprint-aware filter,

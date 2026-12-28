@@ -548,6 +548,26 @@ void tab_developer() {
         help("P0 flat/steep-angle shimmer group: analytic receiver-plane footprint, fixed map-axis\n"
              "bounded lookup kernel, and per-tap receiver-plane depth bias. Inert while Shadow\n"
              "stability improvements is off; saved.");
+        if (check("Shadow P1: full-resolution mask", gfxsw::shadow_p1(), &on)) {
+            gfxsw::set_shadow_p1(on);
+            hostui::post([on] { hostui::set(kKeyShadowP1Mask, on ? "1" : "0"); });
+        }
+        help("P1: renders the game's 640x360 sun-shadow/light-buffer mask chain at twice its\n"
+             "size (1280x720 at internal 1.0) so the primary mask matches depth pixels 1:1.\n"
+             "Off by default: measured ~-30% fps (20.5 vs 29.9 Dragon Roost, 20.4 vs 28.4\n"
+             "Outset village, GPU ~24 -> ~48 ms). Opt-in A/B only; inert while stability is off.");
+    }
+    heading("Shadow wave diagnostics (not saved)");
+    {
+        bool v;
+        if (check("Diag: no receiver normal offset", gfxsw::shadow_diag(1 << 0), &v))
+            gfxsw::set_shadow_diag(1 << 0, v);
+        help("Diagnostic only, off by default: removes the mask's 20*(1-|N.L|)^9 receiver normal\n"
+             "offset (keeps the softness term). Not saved; shader recompiles once.");
+        if (check("Diag: no mask Gaussian blur", gfxsw::shadow_diag(1 << 1), &v))
+            gfxsw::set_shadow_diag(1 << 1, v);
+        help("Diagnostic only, off by default: the sun mask's 3-tap Gaussian outputs its center\n"
+             "tap only. Not saved; shader recompiles once.");
     }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",

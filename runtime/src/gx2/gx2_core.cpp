@@ -767,40 +767,48 @@ alignas(64) static std::atomic<int> g_recording{0};  // slots in use
 static std::atomic<int> g_rec_slots{0};               // slots ever claimed (the scan's end)
 static inline uintptr_t self_id() { return thread_identity(); }
 static inline Recording* find_rec(uintptr_t id) {
-    for (int i = 0, n = g_rec_slots.load(std::memory_order_relaxed); i < n; i++)
-        if (g_rec_owner[i].load(std::memory_order_relaxed) == id) return &g_recs[i];
+    for (int i = 0, n = g_rec_slots.load(std::memory_order_acquire); i < n; i++)
+        if (g_rec_owner[i].load(std::memory_order_acquire) == id) return &g_recs[i];
     return nullptr;
+}
+static inline bool valid_list_buffer(uint32_t start, uint32_t size) {
+    if (!start) return true;
+    if (start >= mem::kMem2Start && start <= mem::kMem2End && size <= mem::kMem2End - start) return true;
+    if (start >= mem::kMem1 && start <= mem::kMem1 + mem::kMem1Size && size <= mem::kMem1 + mem::kMem1Size - start)
+        return true;
+    return false;
 }
 #ifdef __SWITCH__
 // (2026-12-16) the hot emit path keeps its slot in a direct-mapped hint keyed by thread_identity()
 // (one TPIDRRO_EL0 read), not a thread_local (soft TLS calls __aarch64_read_tp on every access).
+// The hint is only a cache of one pointer: its owner is checked in g_rec_owner before use, so a
+// colliding thread overwriting or clearing the hint can never hand out another thread's slot.
 struct RecHint {
-    std::atomic<uintptr_t> id{0};
     std::atomic<Recording*> rec{nullptr};
 };
 constexpr int kRecHint = 64;
 static RecHint g_rec_hints[kRecHint];
 static inline int rec_hash(uintptr_t id) { return int((id >> 4) & (kRecHint - 1)); }
+static inline bool rec_owned_by(const Recording* r, uintptr_t id) {
+    if (!r || r < g_recs || r >= g_recs + kMaxRecorders) return false;
+    return g_rec_owner[r - g_recs].load(std::memory_order_acquire) == id;
+}
 static inline Recording* rec_hint_set(uintptr_t id, Recording* r) {
-    RecHint& h = g_rec_hints[rec_hash(id)];
-    h.rec.store(r, std::memory_order_relaxed);
-    h.id.store(id, std::memory_order_relaxed);
+    g_rec_hints[rec_hash(id)].rec.store(r, std::memory_order_release);
     return r;
 }
 static inline void rec_hint_forget(uintptr_t id) {
     RecHint& h = g_rec_hints[rec_hash(id)];
-    if (h.id.load(std::memory_order_relaxed) == id) {
-        h.rec.store(nullptr, std::memory_order_relaxed);
-        h.id.store(0, std::memory_order_relaxed);
-    }
+    if (rec_owned_by(h.rec.load(std::memory_order_relaxed), id))
+        h.rec.store(nullptr, std::memory_order_release);
 }
 #endif
 static inline Recording* recording() {
-    if (!g_recording.load(std::memory_order_relaxed)) return nullptr;
+    if (!g_recording.load(std::memory_order_acquire)) return nullptr;
     const uintptr_t id = self_id();
 #ifdef __SWITCH__
-    RecHint& h = g_rec_hints[rec_hash(id)];
-    if (h.id.load(std::memory_order_relaxed) == id) return h.rec.load(std::memory_order_relaxed);
+    Recording* r = g_rec_hints[rec_hash(id)].rec.load(std::memory_order_acquire);
+    if (rec_owned_by(r, id)) return r;
 #endif
     return find_rec(id);
 }
@@ -832,7 +840,7 @@ static void release_rec(Recording* r) {
 #ifdef __SWITCH__
     rec_hint_forget(self_id());
 #endif
-    g_rec_owner[r - g_recs].store(0);
+    g_rec_owner[r - g_recs].store(0, std::memory_order_release);
     g_recording--;
 }
 // a display list is being recorded on this thread
@@ -1487,7 +1495,7 @@ void thread_exit_cleanup() {
     for (int i = 0; i < kMaxRecorders; i++)
         if (g_rec_owner[i].load(std::memory_order_relaxed) == id) {
             g_recs[i] = Recording{};
-            g_rec_owner[i].store(0, std::memory_order_relaxed);
+            g_rec_owner[i].store(0, std::memory_order_release);
             g_recording--;
         }
 #endif
@@ -1768,7 +1776,8 @@ void emit(Op op, const uint32* payload, uint32 n) {
             if (count == 1) op = OP_SET_REG_PAIRS;  // (same words: the next single writes can join it)
         }
         uint32 bytes = 4 * (n + 1);
-        if (rec->pos + bytes > rec->end) {
+        if (rec->end < rec->start || !valid_list_buffer(rec->start, rec->end - rec->start) ||
+            rec->pos < rec->start || rec->pos > rec->end || bytes > rec->end - rec->pos) {
             record_overflow(rec, bytes);
             return;
         }
@@ -2912,9 +2921,16 @@ HLE(gx2, GX2BeginDisplayListEx) {
     if (drawoff::g_trace) drawoff::note_begin_list(c->lr);
     if (drawoff::lists_on()) drawoff::list_begin(arg(c, 0));  // (its vertex copies: drawoff/drawoff.h)
 #endif
+    const uint32 listStart = arg(c, 0), listSize = arg(c, 1);
+    if (listStart && !valid_list_buffer(listStart, listSize)) {
+        static std::atomic<unsigned> bad{0};
+        if (bad.fetch_add(1) < 8)
+            LOG("[gx2] GX2BeginDisplayList invalid buffer %08X size %u; not recording", listStart, listSize);
+        return;
+    }
     if (Recording* rec = claim_rec()) {
-        rec->start = rec->pos = arg(c, 0);
-        rec->end = arg(c, 0) + arg(c, 1);
+        rec->start = rec->pos = listStart;
+        rec->end = listStart + listSize;
         g_rec_blocks[rec - g_recs].clear();
         g_rec_calls[rec - g_recs].clear();
         if (!rec->start) release_rec(rec);  // as before: a null list records nothing

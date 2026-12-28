@@ -795,7 +795,24 @@ bool is_shadow_map(const Surface* s) {
     return s->renderTarget && s->isDepth && s->format == 5 && s->width == 1024 && s->height == 1024 && s->slices <= 3 &&
            s->mips <= 1;
 }
+// P1 full-resolution shadow mask (render::shadow_full_mask): the game's sun-shadow light/mask
+// chain. At the 720p guest set it is RGBA8 (format 0x1A) 640x360 (primary/temp), 320x180 (half)
+// and 160x90 (quarter); the 960x540/480x270/240x135 surfaces of that size are the separate
+// post-processing chain (RGB10A2), not the shadow mask. Rendering the mask chain at 2x its
+// guest size makes the primary mask 1280x720 at internal 1.0, matching scene depth 1:1.
+// Guest sizes, coordinates and all shaders are unchanged.
+bool shadow_mask_surface(const Surface* s) {
+    if (!s || s->isDepth || s->fmt.compressed || s->slices != 1 || s->mips > 1 || s->format != 0x1A)
+        return false;
+    return (s->width == 640 && s->height == 360) || (s->width == 320 && s->height == 180) ||
+           (s->width == 160 && s->height == 90);
+}
 float wanted_scale_uncached(const Surface* s) {
+    if (render::shadow_full_mask() && shadow_mask_surface(s)) {
+        const float base = s->img.valid ? (s->hudFull ? 1.0f : s->scalable ? g_resFrame : 1.0f)
+                                        : (g_resFrame == 1.0f ? 1.0f : screen_shaped(s) ? g_resFrame : 1.0f);
+        return base * 2.0f;
+    }
     if (is_shadow_map(s)) {
         // Static near-only 2x (recommended point 1), gated by the Dev tab's **Shadow stability
         // improvements** A/B switch: middle/far render at the player's **Shadow maps** factor
@@ -847,12 +864,14 @@ float wanted_scale(const Surface* s) {
         uint32_t imgType, fmtImage;
         bool fmtCompressed;
         bool shadowStability;
+        bool shadowFullMask;
         bool operator==(const Key& o) const {
             return s == o.s && width == o.width && height == o.height && slices == o.slices && mips == o.mips &&
                    format == o.format && dim == o.dim && resBits == o.resBits && shadowBits == o.shadowBits &&
                    renderTarget == o.renderTarget && isDepth == o.isDepth &&
                    hudFull == o.hudFull && scalable == o.scalable && imgValid == o.imgValid && imgType == o.imgType &&
-                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed && shadowStability == o.shadowStability;
+                   fmtImage == o.fmtImage && fmtCompressed == o.fmtCompressed && shadowStability == o.shadowStability &&
+                   shadowFullMask == o.shadowFullMask;
         }
     };
     struct Slot {
@@ -872,7 +891,8 @@ float wanted_scale(const Surface* s) {
     memcpy(&shadowBits, &g_shadowFrame, 4);
     const Key key{s, s->width, s->height, s->slices, s->mips, s->format, s->dim, resBits, shadowBits,
                   s->renderTarget, s->isDepth, s->hudFull, s->scalable, s->img.valid,
-                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed, render::shadow_stability()};
+                  uint32_t(s->img.type), uint32_t(s->fmt.image), s->fmt.compressed, render::shadow_stability(),
+                  render::shadow_full_mask()};
     Slot& slot = cache[(uintptr_t(s) >> 4) & 255];
     if (slot.used && slot.key == key) return slot.value;
     const float v = wanted_scale_uncached(s);
@@ -956,6 +976,9 @@ bool fit_scale(Surface* s, bool keepContents, bool force) {
         g_allocBudget--;
     }
     if (is_shadow_map(s)) LOG("[dk] shadow map %08X: %.2f -> %.2f (%ux%u image)", s->addr, double(s->scale), double(want), unsigned(1024 * want), unsigned(1024 * want));
+    if (render::shadow_full_mask() && shadow_mask_surface(s))
+        LOG("[shadow] P1 full-resolution mask surface %08X %ux%u: %.2f -> %.2f (%ux%u)", s->addr, s->width, s->height,
+            double(s->scale), double(want), unsigned(scaled_size(s->width, want)), unsigned(scaled_size(s->height, want)));
     rescale_surface(s, want, keepContents, s == S.tvSource || s == S.drcSource);
     return true;
 }

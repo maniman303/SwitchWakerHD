@@ -467,6 +467,29 @@ debugsrv::Reply shadowp0(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_p0(a[0] != "0");
     return debugsrv::ok(std::string("shadowp0 ") + (gfxsw::shadow_p0() ? "on" : "off"));
 }
+// "shadowp1 [0|1]": P1 full-resolution shadow mask A/B (on by default)
+debugsrv::Reply shadowp1(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_p1(a[0] != "0");
+    return debugsrv::ok(std::string("shadowp1 ") + (gfxsw::shadow_p1() ? "on" : "off"));
+}
+// "shadowdiag [normal|noblur] [0|1]": shadow-wave diagnostic switches (off, not saved)
+debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
+    auto bit_of = [](const std::string& name) -> int {
+        if (name == "normal" || name == "normaloff") return 1 << 0;
+        if (name == "noblur") return 1 << 1;
+        return 0;
+    };
+    if (!a.empty()) {
+        const int bit = bit_of(a[0]);
+        if (!bit) return debugsrv::err("shadowdiag [normal|noblur] [0|1]");
+        if (a.size() > 1) gfxsw::set_shadow_diag(bit, a[1] != "0");
+        else gfxsw::set_shadow_diag(bit, !gfxsw::shadow_diag(bit));
+    }
+    char t[120];
+    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s",
+             gfxsw::shadow_diag(1 << 0) ? "on" : "off", gfxsw::shadow_diag(1 << 1) ? "on" : "off");
+    return debugsrv::ok(t);
+}
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
@@ -630,6 +653,9 @@ void start() {
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
     debugsrv::add_command("shadowp0", "shadowp0 [0|1]  (A/B) P0 flat-angle shadow stability group", shadowp0);
+    debugsrv::add_command("shadowp1", "shadowp1 [0|1]  (A/B) P1 full-resolution shadow mask", shadowp1);
+    debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
+                          shadowdiag);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

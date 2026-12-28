@@ -223,6 +223,23 @@ void set_shadow_stability(bool on);
 // receiver-plane footprint, fixed map-axis bounded kernel, per-tap receiver bias.
 bool shadow_p0();
 void set_shadow_p0(bool on);
+// P1 full-resolution shadow mask (Dev tab A/B, off by default, gated under stability): render
+// the game's 640x360 sun-shadow light/mask chain at 2x its guest size (1280x720 at internal
+// 1.0) so the primary mask matches scene depth pixels 1:1. Costs ~30% fps at stock clocks;
+// opt-in visual A/B only.
+bool shadow_p1();
+void set_shadow_p1(bool on);
+inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }
+// Diagnostic switches for the shadow-wave investigation (Dev tab, off by default, not saved):
+// normaloff: zero the receiver normal-offset lookup shift in the mask;
+// noblur: bypass the mask's 3-tap Gaussian blur.
+enum ShadowDiagBits : int {
+    kShadowDiagNormalOffsetOff = 1 << 0,
+    kShadowDiagNoMaskBlur = 1 << 1,
+};
+int shadow_diag_mask();
+bool shadow_diag(int bit);
+void set_shadow_diag(int bit, bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();

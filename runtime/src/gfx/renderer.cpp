@@ -96,6 +96,20 @@ void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_ord
 std::atomic<bool> g_shadowP0{true};
 bool shadow_p0() { return g_shadowP0.load(std::memory_order_relaxed); }
 void set_shadow_p0(bool on) { g_shadowP0.store(on, std::memory_order_relaxed); }
+// P1 full-resolution shadow mask (Dev tab A/B, off by default, gated under stability):
+// 2x mask chain measured ~-30% fps at stock clocks (20.5 vs 29.9 Dragon Roost, 20.4 vs 28.4
+// Outset village), so it stays an opt-in A/B test.
+std::atomic<bool> g_shadowP1{false};
+bool shadow_p1() { return g_shadowP1.load(std::memory_order_relaxed); }
+void set_shadow_p1(bool on) { g_shadowP1.store(on, std::memory_order_relaxed); }
+std::atomic<int> g_shadowDiag{0};
+int shadow_diag_mask() { return g_shadowDiag.load(std::memory_order_relaxed); }
+bool shadow_diag(int bit) { return (shadow_diag_mask() & bit) != 0; }
+void set_shadow_diag(int bit, bool on) {
+    int v = g_shadowDiag.load(std::memory_order_relaxed);
+    v = on ? (v | bit) : (v & ~bit);
+    g_shadowDiag.store(v, std::memory_order_relaxed);
+}
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

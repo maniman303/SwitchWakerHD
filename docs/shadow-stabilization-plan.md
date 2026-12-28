@@ -99,6 +99,24 @@ reconstruction, crop/holds) under **Shadow stability improvements**; continuity 
   whole P0 group has one Dev A/B toggle, **Shadow P0: flat-angle stability** (`switchShadowP0`,
   `shadowp0 [0|1]`), default on and inert while stability is off; future priority groups get
   one toggle each.
+- **P1 stability group: FAILED and reverted (2026-12-28).** Implemented NEW-6, PREP-2,
+  PREP-1 middle/far 2x, NEW-7, PREP-9, PREP-13 and PREP-14 behind `switchShadowP1`; player
+  reported it made the flat/right-angle shadow waves worse. All P1 code, tests, toggle and
+  docs were reverted to `2c8d5747` (P0 baseline, `kTransVersion` 42) and redeployed (Outset
+  village 28.58 fps, stock clocks). Perf was fine (Outset 28.33 on vs 28.52 off); the failure
+  was visual. Likely mechanism: P1 raised shadow-map texels per 960x540 mask pixel (middle/far
+  2x, tighter crop) without matching world-space filter support, amplifying mask undersampling/
+  moire; split interpolation removal also risked seam motion. New root-cause hypothesis and
+  diagnostic order (full-res mask, mask-chain bypass, normal-offset ablation, world-scale
+  filter invariance, direct shadow sampling) are in
+  `docs/shadow-flat-surface-shimmer-ideas.md`. No further P1-style resolution/crop/kernel
+  group until the mask sampling path is diagnosed.
+- **P1 replacement (2026-12-29): FAILED perf gate, off by default.** Dev **Shadow P1:
+  full-resolution mask** (`switchShadowP1Mask`, opt-in only, inert while stability is off;
+  debug `shadowp1`) renders the actual 720p-guest RGBA8 mask chain (640x360/320x180/160x90)
+  at 2x size (primary 1280x720 at internal 1.0). Stock-clock toggle: Dragon Roost
+  29.91 -> 20.49 fps (-9.42 +-0.07), Outset village 28.38 -> 20.44 fps (-7.94 +-0.20);
+  rejected as default. The old `switchShadowP1` key stays inert.
 
 ---
 

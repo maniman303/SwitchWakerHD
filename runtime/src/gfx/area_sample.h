@@ -831,6 +831,28 @@ inline bool rewrite_shadow_receiver(std::string& src, bool analytic = true) {
     return true;
 }
 
+// Diagnostic switch (render::kShadowDiagNormalOffsetOff): remove the receiver normal-offset
+// lookup shift (20 * (1 - |N.L|)^9 world units) while keeping the softness term and lookup.
+inline bool rewrite_shadow_normal_offset_off(std::string& src) {
+    const std::string from = "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));";
+    const size_t at = src.find(from);
+    if (at == std::string::npos) return false;
+    src.replace(at, from.size(), "PV0ix = 0;");
+    return true;
+}
+
+// Diagnostic switch (render::kShadowDiagNoMaskBlur): the sun mask's 3-tap Gaussian (PS
+// 44B3AB00 / 44B39A00) outputs its center tap unchanged (R1f is the center sample in the
+// decompiled body; the two outer taps and weights are skipped by returning R1f).
+inline bool rewrite_shadow_blur_off(std::string& src) {
+    const std::string out = "passPixelColor0 = vec4(R0f.x, R0f.y, R0f.z, R0f.w);";
+    if (src.find("R1f.xyzw = (wwhdGuestSampleLevel0") == std::string::npos) return false;
+    const size_t at = src.find(out);
+    if (at == std::string::npos) return false;
+    src.replace(at, out.size(), "passPixelColor0 = R1f;");
+    return true;
+}
+
 // Built-in, always-on footprint-aware filter for the sun shadow mask (Default layout only; no
 // player option). The game's two dithered compares are each a single 2x2 bilinear depth-compare at
 // one UV; when a screen pixel's footprint on the shadow map is larger than 2 host texels (far

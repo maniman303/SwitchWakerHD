@@ -1370,6 +1370,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         // The sun mask's source depends on the shadow map width (the built-in footprint filter bakes
         // its texel size) and on the consistent-shadow-detail option (near/middle crossfade source).
         uint64_t mask = 0;
+        const int diagBits = render::shadow_diag_mask();
         if (!vertex && size == 2112) {
             const int allocPixels = std::max(1, render::shadow_map_pixels());
             const int basePixels = std::max(1, render::shadow_base_map_pixels());
@@ -1382,7 +1383,11 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
                 mask ^= 0xA24BAED4963EE407ull;
                 if (render::shadow_p0()) mask ^= 0x8C2D3F4A1B5E6079ull;
             }
+            if (diagBits & render::kShadowDiagNormalOffsetOff)
+                mask ^= 0x6C8E9CF570932BD5ull * uint64_t(diagBits);
         }
+        if (!vertex && size == 448 && (diagBits & render::kShadowDiagNoMaskBlur))
+            mask ^= 0x7F4A7C159E3779B9ull;
         return ((variant_core(regs, vertex, fetch, exports) ^ (base * 0xFF51AFD7ED558CCDull + 0x2545F4914F6CDD1Dull)) ^
                 (vertex ? fsKey * 31 : 0) ^ texture_state_hash(regs, vertex, units) * 0xC2B2AE3D27D4EB4Full ^
                 uint64_t(unfetched) * 0x9E3779B97F4A7C15ull) ^
@@ -1477,11 +1482,18 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             // stability improvements), not part of the player-facing continuity option.
             const bool stability = render::shadow_stability();
             const bool p0On = stability && render::shadow_p0();
+            const int diagBits = render::shadow_diag_mask();
             bool receiverApplied = false;
             if (stability) {
                 receiverApplied = gfx::area_sample::rewrite_shadow_receiver(glsl, p0On);
                 if (!receiverApplied)
                     LOG("[shadow-filter] receiver center-depth rewrite not applied: mask shape not matched");
+            }
+            bool normalOffsetOff = false;
+            if (diagBits & render::kShadowDiagNormalOffsetOff) {
+                normalOffsetOff = gfx::area_sample::rewrite_shadow_normal_offset_off(glsl);
+                if (!normalOffsetOff)
+                    LOG("[shadow-diag] normal-offset mask rewrite not applied: mask shape not matched");
             }
             const int allocPixels = std::max(1, render::shadow_map_pixels());
             const int basePixels = std::max(1, render::shadow_base_map_pixels());
@@ -1506,12 +1518,19 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
                 "far crossfade %s, coarse box %s, receiver bias %s, fixed axis %s, analytic footprint %s, "
-                "per-tap bias %s, %zu bytes",
+                "per-tap bias %s, normal offset off %s, diag 0x%X, %zu bytes",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
                 crossfade > 0.0f ? "10%" : "off", farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off",
                 receiverBias ? "on" : "off", fixedAxisOn ? "on" : "off",
-                (p0On && receiverApplied) ? "on" : "off", perTapOn ? "on" : "off", glsl.size());
+                (p0On && receiverApplied) ? "on" : "off", perTapOn ? "on" : "off",
+                normalOffsetOff ? "on" : "off", diagBits, glsl.size());
+        } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&
+                   (render::shadow_diag_mask() & render::kShadowDiagNoMaskBlur)) {
+            if (gfx::area_sample::rewrite_shadow_blur_off(glsl))
+                LOG("[shadow-diag] mask Gaussian blur off (PS 448)");
+            else
+                LOG("[shadow-diag] mask Gaussian blur off not applied: shape not matched");
         }
         if (rewritten && g_areaFixLogged.insert(uint64_t(size) << 32 | areaFix.units).second &&
             g_areaFixLogged.size() <= 8)

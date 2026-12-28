@@ -19,8 +19,149 @@ windfall 30.00 / dragonroost 29.80 fps at stock clocks, Outset village 28.74 fps
 branch/footprint evaluation used device logs/config plus `shadowtrace` matrix capture instead
 of a throwaway GPU readback probe. Player visual approval of the flat/90° result is pending.
 
-Scope: **when the shadow-receiving surface is seen flat/near 90° to the camera lens, the shadow
-shimmers/boils, especially while the player moves.** See §2 for the face-on vs grazing geometry
+**P1 result: FAILED and reverted (2026-12-28).** The whole P1 group (NEW-6 near fixed axes,
+PREP-2 rectangular crop, PREP-1 middle/far 2x, NEW-7 weighted plane-fit normal, PREP-9 alpha
+bias, PREP-13 split/cull alignment, PREP-14 split hold) was built, deployed and reverted
+after the player judged that it made the flat/right-angle shadow waves visibly **worse**.
+The working tree was restored to the P0 baseline (`2c8d5747`, `kTransVersion` 42) and that
+build redeployed (Outset village 28.58 fps, stock clocks). P1 performance was not the problem
+(Outset 28.33 fps on vs 28.52 off, within noise); the visual effect was. No single P1 item was
+isolated, so this is a group failure. Most likely contributors: PREP-1 middle/far 2x and
+PREP-2 tighter rectangular crop both **increase shadow-map texels per 960x540 mask pixel**,
+while the fixed 5-texel box/2048 filter config does not keep world-space filter support
+constant, so mask undersampling/moire beats grow; PREP-13 also removed the existing blended
+split/fade interpolation, which can reopen seam band motion. Lesson: stop tuning resolution,
+crop and kernel branches before proving the sampling path itself.
+
+**P1 replacement (2026-12-29): full-resolution shadow mask, FAILED the perf gate and
+default off.** The `fullmask` idea is now isolated as Dev **Shadow P1: full-resolution
+mask** (`switchShadowP1Mask`, **off by default**, saved, inert while **Shadow stability
+improvements** is off; debug server `shadowp1 [0|1]`), an opt-in visual A/B only.
+At the port's fixed 720p guest target set the actual sun-shadow mask chain is RGBA8 (format
+0x1A) **640x360** primary/temp, **320x180** half and **160x90** quarter; the earlier
+`fullmask` diagnostic matched 960x540/480x270/240x135 RGB10A2 **post-processing** surfaces,
+not the shadow mask. P1 renders the five mask surfaces at 2x their guest size: primary
+1280x720 at internal 1.0, half 640x360, quarter 320x180. Stock-clock in-boot toggle
+(`dragonroost,outset_village`, 600 frames, ABBA x2): Dragon Roost 29.91 -> 20.49 fps
+(-9.42 +-0.07), Outset village 28.38 -> 20.44 fps (-7.94 +-0.20); GPU ~24 -> ~48 ms
+(mask pass ~0.6 ms -> ~24 ms with the 4x mask pixels). Rejected as a default; kept only as
+an optional A/B switch. The old `switchShadowP1` key from the reverted group remains inert
+and is not read. Only the diagnostic switches `normaloff` and `noblur` remain (renumbered
+bits 0 and 1).
+
+**Revised root-cause hypothesis (2026-12-28): the two-stage screen-space mask is the
+specific implementation problem.** Most games sample/filter shadow maps at full output
+resolution in lighting. WWHD instead:
+
+1. renders a separate **960x540 sun-shadow mask** (3/4 of 1280x720; fixed screen grid) from
+   depth-reconstructed receiver positions and normals, hard-selecting one of three cascades
+   per mask pixel;
+2. evaluates shadow visibility with a **binary hardware depth compare** (linear 2x2 PCF only,
+   one map mip, no minification/mip/aniso), then
+3. **blurs that mask in screen space** (3-tap Gaussian + half/quarter-resolution chain) and
+   bilinearly samples it in every lit material.
+
+A world-space shadow edge is therefore resampled through a fixed lower-resolution screen
+lattice before lighting. On face-on/right-angle surfaces the edge is sharp and isotropic;
+as the camera moves, the edge sweeps across shadow-map texels under that coarser grid. When
+the shadow-map texel footprint per mask pixel exceeds the PCF support (or crosses any fixed
+box/threshold), the binary compare produces a low-frequency moire beat: multi-pixel bumps and
+waves that move with distance/angle. **Raising map resolution/tightening crop (P1) makes the
+footprint in map texels larger and worsens the beat; lowering resolution (Fast) worsens the
+staircase; both are symptoms of the same mask-grid/filter resampling mismatch.** P0 changed
+kernel shape and bias but kept the 960x540 mask lattice and blur chain, so it could not remove
+the waves. Secondary mechanisms inside the same path: the large receiver normal offset
+`20*(1-|N.L|)^9` from a depth-reconstructed normal (up to 20 world units, several shadow
+texels on face-on/right-angle ground where depth gradients are small and quantization noise
+dominates); and the extra blur/shrink/enlarge screen-space chain.
+
+**New diagnostic order (test these one at a time before writing another fix group):**
+
+1. **Full-resolution mask:** render the sun mask at 1280x720 (match scene depth) with the
+   current filter unchanged. If the waves vanish, the 3/4-resolution mask lattice is the
+   root cause; profile the mask cost first (NEW-5 was parked as P2 perf-gated).
+2. **Mask-chain bypass:** disable the primary 3-tap/half/quarter blur+upscale and sample the
+   mask at its own grid; if the artifact changes strongly, the screen-space mask chain is
+   participating, not just the shadow-map lookup.
+3. **Normal-offset ablation:** zero the `20*(1-|N.L|)^9` receiver shift (or replace the
+   depth-reconstructed normal with an analytic receiver-plane normal) only in the mask. If
+   face-on/right-angle waves disappear, the receiver normal-offset is the root cause.
+4. **World-scale filter invariance:** use one continuous tap pattern whose support is fixed
+   in world/mask-pixel footprint units, independent of map resolution, with no smax branch
+   thresholds. Compare 1024 vs 2048 maps: if 2048 then helps instead of hurting, the branch/
+   texel-support mismatch was driving P1's regression.
+5. **Direct shadow sampling fallback:** if 1-3 confirm the mask stage, consider having
+   materials sample the cascades directly at full screen resolution (what standard engines
+   do), or a prefiltered visibility map (VSM/EVSM/coverage pyramid) to remove binary-compare
+   aliasing; both are larger changes and perf-gated.
+
+**Diagnostic build (2026-12-28, player is the visual comparator):** two isolation switches
+remain live in the Dev tab behind **Show developer options** under **Shadow wave diagnostics
+(not saved)**, and over the debug server as `raw shadowdiag [normal|noblur] [0|1]`:
+- **normaloff:** mask rewrite replaces `PV0ix = float20 * R2i.w` with `PV0ix = 0` (source
+  `PV0ix = 0;`, keeps the B softness term);
+- **noblur:** the mask's 3-tap Gaussian (PS 448, 44B3AB00/44B39A00) returns its center tap
+  (`passPixelColor0 = R1f;`). The shrink/enlarge copy remains.
+The **fullmask** diagnostic became the off-by-default P1 A/B option above (2026-12-29). The earlier
+**nobox** (no fixed filter boxes), **nearfixed** (near cascade world-fixed light axes) and
+**map2x** (middle/far shadow maps 2x) diagnostics were removed (2026-12-28): the player
+reported no visible effect from any of them. Both remaining switches default off, are not
+saved, and recompile only their mask/Gaussian variant on first use. Toggle one at a time at
+the failing view and report which one changes the artifact.
+
+**Player observation (2026-12-28): camera pitch is the dominant variable.** The same shadow,
+distance and Link path shows little or no jagged/staircased edge when the camera is as
+top-down as the game allows, but much more visible staircasing at the same distance when the
+camera is lowered (grazing view of the ground). The question is why other games do not show
+this, and whether the port's rendering has a general steep-angle problem beyond shadows.
+
+**Why camera pitch dominates (code review, 2026-12-28):**
+
+1. **Screen footprint of the shadow map grows and becomes anisotropic at grazing view.**
+   The receiver pixel's shadow-UV Jacobian `J = mapPixels * d(shadowUV)/d(screen pixel)` has
+   singular values `smax/smin`. Top-down ground gives roughly 1:1 (`smax ~ 1`), where the
+   game's hardware 2x2 bilinear compare and mask blur cover the texel grid. Lowering the
+   camera to look along the ground stretches one screen pixel over many shadow-map texels
+   along the view direction while changing little across it. The game's compare sampler is
+   D16, one mip, no anisotropic filtering (`descriptors.cpp` disables anisotropy for compare
+   samplers). The port's bounded PCF boxes (3x3/5-texel) and 8/12-tap fixed kernels are
+   capped (`simax` support ~9/13 texels), and the P0 fixed map-axis kernel filters along U/V
+   rather than the rotated footprint axis, so large/diagonal grazing footprints alias. At
+   the same time, close low-camera ground can be in the **magnified** regime (one shadow
+   texel covers several screen pixels, especially near cascade at ~0.46x0.23 world/texel),
+   so the rasterised silhouette is a multi-pixel staircase that box5 only softens.
+2. **WWHD's unique screen-space mask chain quantises the result on a coarse screen grid.**
+   The sun shadow is not evaluated in the lit materials. A 640x360 prepass builds the mask
+   over a 1280x720 depth buffer, then the game blurs it in place, shrinks to 160x90,
+   blurs again and enlarges to 320x180; lit materials sample that half/quarter chain (the
+   960x540 figures in older notes are the 1080p initial target set the port rebuilds to
+   720p before the first frame). At a low camera the ground shadow edge is foreshortened
+   into a shallow near-horizontal line on screen; the coarse mask lattice and its blur turn
+   the aliased edge into long stair steps. The full-resolution mask (P1, mask chain at
+   1280x720/640x360/320x180) and `noblur` exposing the raw staircase show this stage
+   participates; `normaloff` being neutral says the receiver normal offset is not the driver.
+3. **Other games differ in exactly these stages.** Standard shadow paths evaluate the
+   shadow-map lookup per final output pixel (or a full-resolution shadow buffer), use
+   full-res/deferred lighting, and filter shadow maps with a screen-footprint-aware
+   anisotropic kernel or a prefiltered representation (VSM/ESM/PCSS/mip chain); they also
+   spend far more texels near the camera (tight cascades, 4 cascades, high-res near map,
+   screen-space contact shadows) and use temporal accumulation. WWHD instead keeps a single
+   1024-class D16 map per cascade (port: near 2048 original, middle/far 1024), a fixed
+   5-texel PCF, and a 3/4-res screen mask downsampled to 3/8-res for materials. The port's
+   renderer is not otherwise showing a general steep-angle bug: ordinary scene materials
+   use perspective-correct textures with mipmaps (optional anisotropic filtering, default
+   1x as the game drew it); the shadow path is the one with a resolution/filtering deficit
+   whose screen footprint is view-angle dependent. If ground textures also alias at low
+   camera, test Picture > Anisotropic filtering (2x/4x/8x) separately; that is the scene
+   texture filter, not this shadow artifact.
+   The removed diagnostics match this: `map2x` (middle/far maps 2x) did nothing at the
+   tested view (near cascade already 2048 or the screen mask chain dominates), `nearfixed`
+   did nothing (map orientation does not change texel world size), and `nobox` did nothing
+   (the fixed box was not the limiter there).
+
+Scope: **when the shadow-receiving surface is seen at a shallow/grazing camera angle (low
+camera), the shadow edges stair-step and shimmer, especially while the player moves; the same
+shadow seen top-down has minimal staircasing.** See §2 for the face-on vs grazing geometry
 definitions.
 
 Related pages: [shadow-stabilization-plan.md](shadow-stabilization-plan.md) (active gate plan),
@@ -393,7 +534,7 @@ kernel stays within the existing bounded tap budget: line 8/12 compares, grid 9/
 Per-tap bias only applies with stability+consistent detail on; stability-off keeps the legacy
 centre bias. Visual approval pending.)*
 
-### P1 — strong result, low/measured cost (gated where GPU-visible)
+### P1 — FAILED, reverted 2026-12-28 (see failed-result and revised hypothesis above)
 
 5. **NEW-6 world-fixed near light-view axes:** CPU-only zero GPU; high value if near layer
    involved; validate coverage/cull/demo cameras.

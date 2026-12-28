@@ -525,9 +525,19 @@ void test_shadow_filter_rewrite() {
 
     // The normal-offset-removed variant is the same lookup shape and also rewrites.
     std::string noNormal = mask;
-    noNormal.replace(noNormal.find("PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));"),
-                     std::strlen("PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));"), "PV0ix = 0;");
+    assert(rewrite_shadow_normal_offset_off(noNormal));
+    assert(noNormal.find("PV0ix = 0;") != std::string::npos);
+    assert(noNormal.find("floatBitsToInt(20.0 * intBitsToFloat(") == std::string::npos);
     assert(rewrite_shadow_area(noNormal, 1.0f / 1024.0f, low) == 2);
+    // Diagnostic mask Gaussian blur off: the center tap (R1f) is returned unchanged.
+    std::string blur = "void main() {\nvec4 R0f = passParameterSem0; vec4 R1f = vec4(0.0);\n"
+                       "R1f.xyzw = (wwhdGuestSampleLevel0(textureUnitPS0, uf_tex0Scale, vec2(R0f.x,R0f.w)).xyzw);\n"
+                       "passPixelColor0 = vec4(R0f.x, R0f.y, R0f.z, R0f.w);\n}\n";
+    assert(rewrite_shadow_blur_off(blur));
+    assert(blur.find("passPixelColor0 = R1f;") != std::string::npos);
+    std::string blurOther = "void main() {\npassPixelColor0 = vec4(R0f.x, R0f.y, R0f.z, R0f.w);\n}\n";
+    const std::string blurOtherBefore = blurOther;
+    assert(!rewrite_shadow_blur_off(blurOther) && blurOther == blurOtherBefore);
     // Invalid config, one call, missing base UV, or missing expected shape: unchanged.
     ShadowFilterConfig off{};
     std::string offSrc = mask;
