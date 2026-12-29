@@ -96,10 +96,9 @@ void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_ord
 std::atomic<bool> g_shadowP0{true};
 bool shadow_p0() { return g_shadowP0.load(std::memory_order_relaxed); }
 void set_shadow_p0(bool on) { g_shadowP0.store(on, std::memory_order_relaxed); }
-// P1 full-resolution shadow mask (Dev tab A/B, off by default, gated under stability):
-// 2x mask chain measured ~-30% fps at stock clocks (20.5 vs 29.9 Dragon Roost, 20.4 vs 28.4
-// Outset village), so it stays an opt-in A/B test.
-std::atomic<bool> g_shadowP1{false};
+// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, gated under stability):
+// raises the 320x180/160x90 mask-chain levels to 2x so materials sample a 640x360 mask.
+std::atomic<bool> g_shadowP1{true};
 bool shadow_p1() { return g_shadowP1.load(std::memory_order_relaxed); }
 void set_shadow_p1(bool on) { g_shadowP1.store(on, std::memory_order_relaxed); }
 std::atomic<int> g_shadowDiag{0};

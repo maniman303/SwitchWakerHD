@@ -20,13 +20,13 @@ gates the stability work as one A/B switch: static near-only 2x resolution, full
 crop geometry with side/depth holds and grid anchor, near mode-1 x/y extent hold/grid snap/
 depth hold, coarse/fixed lookup boxes, primary-mask receiver center-depth/normal fix, analytic
 receiver-plane footprint, fixed map-axis bounded kernel and per-tap receiver bias. It also has
-a saved default-on group toggle **Shadow P0: flat-angle stability** (`switchShadowP0`) and an
-off-by-default opt-in **Shadow P1: full-resolution mask** (`switchShadowP1Mask`; debug server
-`shadowp1 [0|1]`), which renders the 640x360 (720p guest) sun-shadow light/mask chain at
-2x its guest size (1280x720 primary at internal 1.0) so mask pixels match scene depth
-pixels 1:1. P1 failed the stock-clock perf gate (~28-31% fps loss: Dragon Roost
-29.91 -> 20.49, Outset village 28.38 -> 20.44), so it stays off. Both are gated under
-stability.
+two saved default-on group toggles gated under it: **Shadow P0: flat-angle stability**
+(`switchShadowP0`) and **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask`;
+debug server `shadowp1 [0|1]`), which renders the 160x90/320x180 downsample levels of the
+640x360 sun-shadow mask chain at 2x, so lit materials sample a 640x360 mask instead of
+320x180 (primary pass stays 640x360; full 2x primary failed the perf gate at ~-28-31% fps:
+Dragon Roost 29.91 -> 20.49, Outset village 28.38 -> 20.44). Final-level scaling cost:
+Outset village 27.92 -> 27.80 fps (-0.4%), GPU ~25.6 -> ~26.8 ms; visual check pending.
 Turning it off restores the previous live crop/filter and pre-2x resolution; crossfade/bias
 from **Consistent shadow detail**, the split range guard (`baf1aa3`) and older always-on
 fixes (host map-texel origin snap, far-cascade mode-2 projection, footprint-aware filter,
@@ -177,10 +177,12 @@ Contract summary:
   translation snapped to whole near host map texels (`shadow_crop_snap_ortho_translation`, side
   expansion `1+2/N` so snap can't clip fit), depth span held on rotation-invariant diameter
   need. Light-view axes still rotate with camera (game `GetProjectionWithView`).
-- **Far cascade** (view 2): keeps game side (`mDiameter`) and caster-bias reference but under
-  stability gets full-slice centre + held depth span (`farCoverage`, `78092bbf`), host-grid
-  anchored; under **Consistent shadow detail** far slice uses middle's normalized bias scale
-  and draws world/extra lists; far side hold/coverage remains as documented in handoff page.
+- **Far cascade** (view 2): under stability now holds its crop side on the same
+  rotation-invariant diameter ladder as middle (`shadow_crop_apply`; stops the far map
+  re-rasterising continuously with camera/player movement, 2026-12-29), gets full-slice
+  centre + held depth span (`farCoverage`, `78092bbf`), host-grid anchored; under
+  **Consistent shadow detail** far slice uses middle's normalized bias scale and draws
+  world/extra lists.
 - **60 fps split/fade interpolation**: on blended pass while `g_in_shadow_pass` and
   `split_blend_on()` (environment `WWHD_INTERP_SHADOW_SPLIT` not 0, interp bit 16), hooks read
   current splits (`+0x254/+0x264`) or fades (`+0x1D4`), keep per-surface/per-env `SplitRec`

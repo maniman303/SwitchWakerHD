@@ -3815,27 +3815,35 @@ extern "C" void hook_027C8270(Cpu* c) {
                                        slice.bounds.extent_y, slice.bounds.depth, depth_use, clipped_cx, clipped_cy, use);
     } else if (farCoverage && have_slice && std::isfinite(game) && game > 0.0f && slice.bounds.valid &&
                slice.bounds.depth > 0.0f) {
-        // Far/actor cascade: keep the game's side (mDiameter, already the full-slice world
-        // diameter) and full-slice light-space depth bounds, but centre on the unclipped slice
-        // and snap the origin to the host texel grid. Visible caster bounds that change when a
-        // wall/cliff is partly off-screen then cannot slide the crop window over receivers or
-        // clamp their lookup depth. Preserve the game's world-space constant caster bias: the
-        // projection depth span changed from the game's clipped span to the full-slice span, so
-        // scale the normalized constant offset by old/new (the slope term does not depend on
-        // depth span; the crop x/y scale is unchanged).
+        // Far/actor cascade: hold the crop side on the same rotation-invariant ladder as
+        // near/middle (the game's mDiameter changes continuously with camera boom/height as the
+        // player moves, re-rasterising the whole far map and making its texel staircase crawl),
+        // keep full-slice light-space depth bounds, centre on the unclipped slice and snap the
+        // origin to the host texel grid. Visible caster bounds that change when a wall/cliff is
+        // partly off-screen then cannot slide the crop window over receivers or clamp their
+        // lookup depth. Preserve the game's world-space constant caster bias: the projection
+        // depth span changed from the game's clipped span to the full-slice span, so scale the
+        // normalized constant offset by old/new (the slope term does not depend on depth span).
         const float cp10 = (float)ldf32(ctx + kShadowCtxCroppedProjection + 10 * 4);
         const float game_depth = (std::fabs(cp10) > 1e-12f && std::isfinite(cp10)) ? 2.0f / std::fabs(cp10) : 0.0f;
         float cx = slice.bounds.center_x, cy = slice.bounds.center_y;
-        // Hold the far depth span on the same rotation-invariant diameter need as near/middle
-        // (under the stability switch only; the far side/crop reference stays the game's).
+        // Hold the far depth span and side on the same rotation-invariant diameter need as
+        // near/middle (under the stability switch only).
         depth_need = std::max(slice.bounds.depth, slice.bounds.diameter);
+        need = slice.stable > 0.0f && std::isfinite(slice.stable) ? slice.stable : game;
+        if (!(need > 0.0f) || !std::isfinite(need) || need > game * 2.0f) need = game;
         {
             std::lock_guard<std::mutex> lock(g_crop_lock);
             if (g_crop_state.size() > 16) g_crop_state.clear();
             render::ShadowCropState& state = g_crop_state[ctx];
+            const float before = state.held;
+            use = render::shadow_crop_apply(state, need, interp::logic_steps());
+            heldBefore = before > 0.0f ? before : need;
+            changed = state.held != before;
+            if (!(use >= need) || !std::isfinite(use)) use = need;
             if (snap_w > 0.0f && snap_h > 0.0f) {
-                render::shadow_crop_update_anchor(state, slice.bounds, game, snap_w, snap_h);
-                render::shadow_crop_snap_center(state, slice.bounds, game, snap_w, snap_h, cx, cy);
+                render::shadow_crop_update_anchor(state, slice.bounds, use, snap_w, snap_h);
+                render::shadow_crop_snap_center(state, slice.bounds, use, snap_w, snap_h, cx, cy);
             }
             if (depth_need > 0.0f && std::isfinite(depth_need)) {
                 depth_before = state.held_depth;
@@ -3844,7 +3852,7 @@ extern "C" void hook_027C8270(Cpu* c) {
             }
         }
         if (!(depth_use >= depth_need) || !std::isfinite(depth_use)) depth_use = depth_need;
-        patch_crop_projection(ctx, slice, game, cx, cy, depth_use);
+        patch_crop_projection(ctx, slice, use, cx, cy, depth_use);
         float unitsScale = 1.0f;
         if (game_depth > 0.0f && std::isfinite(game_depth) && depth_use > 0.0f && std::isfinite(depth_use))
             unitsScale = game_depth / depth_use;
@@ -3859,11 +3867,11 @@ extern "C" void hook_027C8270(Cpu* c) {
                                  std::fabs(p[6]) < 1e-4f && std::fabs(p[7]) < 1e-3f &&
                                  std::fabs(p[12]) < 1e-6f && std::fabs(p[13]) < 1e-6f && std::fabs(p[14]) < 1e-6f &&
                                  std::fabs(p[15] - 1.0f) < 1e-6f;
-        const float clipped_cx = xy_identity ? -raw_tx * game * 0.5f : 0.0f;
-        const float clipped_cy = xy_identity ? -raw_ty * game * 0.5f : 0.0f;
+        const float clipped_cx = xy_identity ? -raw_tx * use * 0.5f : 0.0f;
+        const float clipped_cy = xy_identity ? -raw_ty * use * 0.5f : 0.0f;
         shadow_trace::note_crop_bounds(ctx, slice.bounds.center_x, slice.bounds.center_y, slice.bounds.extent_x,
                                        slice.bounds.extent_y, slice.bounds.depth, depth_use, clipped_cx,
-                                       clipped_cy, game);
+                                       clipped_cy, use);
     } else if (farActor && !render::shadow_uniform()) {
         render::set_shadow_bias_scale(2, 1.0f, 1.0f);
     }

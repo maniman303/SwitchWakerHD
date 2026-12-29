@@ -111,12 +111,20 @@ reconstruction, crop/holds) under **Shadow stability improvements**; continuity 
   filter invariance, direct shadow sampling) are in
   `docs/shadow-flat-surface-shimmer-ideas.md`. No further P1-style resolution/crop/kernel
   group until the mask sampling path is diagnosed.
-- **P1 replacement (2026-12-29): FAILED perf gate, off by default.** Dev **Shadow P1:
-  full-resolution mask** (`switchShadowP1Mask`, opt-in only, inert while stability is off;
-  debug `shadowp1`) renders the actual 720p-guest RGBA8 mask chain (640x360/320x180/160x90)
-  at 2x size (primary 1280x720 at internal 1.0). Stock-clock toggle: Dragon Roost
-  29.91 -> 20.49 fps (-9.42 +-0.07), Outset village 28.38 -> 20.44 fps (-7.94 +-0.20);
-  rejected as default. The old `switchShadowP1` key stays inert.
+- **P1 replacement (2026-12-29): final-resolution mask chain, on by default.** Full 2x
+  primary mask failed the perf gate (Dragon Roost 29.91 -> 20.49 fps, Outset village
+  28.38 -> 20.44, GPU ~24 -> ~48 ms), so **Shadow P1: final-resolution mask chain**
+  (`switchShadowP1Mask`, default on, inert while stability is off; debug `shadowp1`) keeps
+  the primary 640x360 pass and scales only the 160x90/320x180 downsample levels to 2x, so
+  lit materials sample a 640x360 mask instead of 320x180. Stock-clock toggle at Outset
+  village: 27.92 -> 27.80 fps (-0.12 +-0.05, -0.4%), GPU ~25.6 -> ~26.8 ms. Player visual
+  check pending. The old `switchShadowP1` key stays inert.
+- **Far cascade side hold (2026-12-29):** the far/actor cascade's crop side was the last
+  live camera-derived map state (`mDiameter` changed with camera boom/height/far split as
+  the player moved, re-rasterising the far map every frame and making static shadow
+  staircases crawl). Under the stability switch it now uses the same rotation-invariant
+  diameter ladder hold and host-grid anchor/snap as middle; no GPU cost, fixes the
+  player-movement-only crawling clue. Player visual check pending.
 
 ---
 

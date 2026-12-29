@@ -31,7 +31,7 @@ bool shadow_stability();
 void set_shadow_stability(bool on);
 bool shadow_p0();
 void set_shadow_p0(bool on);
-bool shadow_p1();  // off by default (~30% fps cost): opt-in full-resolution mask A/B
+bool shadow_p1();  // final-resolution mask chain (default on)
 void set_shadow_p1(bool on);
 int shadow_diag_mask();
 bool shadow_diag(int bit);

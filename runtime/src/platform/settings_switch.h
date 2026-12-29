@@ -50,7 +50,7 @@ constexpr const char* kKeyShadowUniform = "switchShadowUniform";  // "1" on (the
 constexpr const char* kKeyShadowStability = "switchShadowStability";
 // Dev tab P0 group (on by default, gated under Shadow stability improvements): "0" off
 constexpr const char* kKeyShadowP0 = "switchShadowP0";
-// Dev tab P1 full-resolution shadow mask (off by default: ~30% fps cost; "1" opt-in, gated under stability).
+// Dev tab P1 final-resolution shadow mask chain (on by default, gated under stability): "0" off.
 // (switchShadowP1 is an old inert key from the reverted P1 group; never read)
 constexpr const char* kKeyShadowP1Mask = "switchShadowP1Mask";
 constexpr const char* kKeyAmbientOcclusion = "switchAmbientOcclusion";  // "1" on (the default), "0" off (gfxsw::skip_ao)

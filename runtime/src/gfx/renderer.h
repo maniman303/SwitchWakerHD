@@ -223,10 +223,10 @@ void set_shadow_stability(bool on);
 // receiver-plane footprint, fixed map-axis bounded kernel, per-tap receiver bias.
 bool shadow_p0();
 void set_shadow_p0(bool on);
-// P1 full-resolution shadow mask (Dev tab A/B, off by default, gated under stability): render
-// the game's 640x360 sun-shadow light/mask chain at 2x its guest size (1280x720 at internal
-// 1.0) so the primary mask matches scene depth pixels 1:1. Costs ~30% fps at stock clocks;
-// opt-in visual A/B only.
+// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, gated under stability):
+// renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow mask chain at
+// 2x, so the mask level materials sample is 640x360 instead of 320x180 (primary pass stays
+// 640x360; full 2x primary measured ~-30% fps and is not done).
 bool shadow_p1();
 void set_shadow_p1(bool on);
 inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }

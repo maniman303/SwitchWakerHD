@@ -795,17 +795,18 @@ bool is_shadow_map(const Surface* s) {
     return s->renderTarget && s->isDepth && s->format == 5 && s->width == 1024 && s->height == 1024 && s->slices <= 3 &&
            s->mips <= 1;
 }
-// P1 full-resolution shadow mask (render::shadow_full_mask): the game's sun-shadow light/mask
-// chain. At the 720p guest set it is RGBA8 (format 0x1A) 640x360 (primary/temp), 320x180 (half)
-// and 160x90 (quarter); the 960x540/480x270/240x135 surfaces of that size are the separate
-// post-processing chain (RGB10A2), not the shadow mask. Rendering the mask chain at 2x its
-// guest size makes the primary mask 1280x720 at internal 1.0, matching scene depth 1:1.
-// Guest sizes, coordinates and all shaders are unchanged.
+// P1 final-resolution shadow mask chain (render::shadow_full_mask): the game's sun-shadow
+// light/mask chain at the 720p guest set is RGBA8 (format 0x1A): 640x360 primary/temp,
+// 320x180 half (sampled by lit materials) and 160x90 quarter (the 960x540/480x270/240x135
+// surfaces of that size are the separate RGB10A2 post-processing chain, not the shadow mask).
+// The primary pass stays 640x360 (2x primary measured ~30% fps loss), but the two small
+// downsample levels render at 2x their guest size: the final mask lit materials sample is then
+// 640x360 (1280x720 screen bilinear) instead of 320x180, removing the coarsest 4x screen-grid
+// stair steps at a small fill cost. Guest sizes, coordinates and all shaders unchanged.
 bool shadow_mask_surface(const Surface* s) {
     if (!s || s->isDepth || s->fmt.compressed || s->slices != 1 || s->mips > 1 || s->format != 0x1A)
         return false;
-    return (s->width == 640 && s->height == 360) || (s->width == 320 && s->height == 180) ||
-           (s->width == 160 && s->height == 90);
+    return (s->width == 320 && s->height == 180) || (s->width == 160 && s->height == 90);
 }
 float wanted_scale_uncached(const Surface* s) {
     if (render::shadow_full_mask() && shadow_mask_surface(s)) {

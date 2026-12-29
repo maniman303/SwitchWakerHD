@@ -548,14 +548,14 @@ void tab_developer() {
         help("P0 flat/steep-angle shimmer group: analytic receiver-plane footprint, fixed map-axis\n"
              "bounded lookup kernel, and per-tap receiver-plane depth bias. Inert while Shadow\n"
              "stability improvements is off; saved.");
-        if (check("Shadow P1: full-resolution mask", gfxsw::shadow_p1(), &on)) {
+        if (check("Shadow P1: final-resolution mask chain", gfxsw::shadow_p1(), &on)) {
             gfxsw::set_shadow_p1(on);
             hostui::post([on] { hostui::set(kKeyShadowP1Mask, on ? "1" : "0"); });
         }
-        help("P1: renders the game's 640x360 sun-shadow/light-buffer mask chain at twice its\n"
-             "size (1280x720 at internal 1.0) so the primary mask matches depth pixels 1:1.\n"
-             "Off by default: measured ~-30% fps (20.5 vs 29.9 Dragon Roost, 20.4 vs 28.4\n"
-             "Outset village, GPU ~24 -> ~48 ms). Opt-in A/B only; inert while stability is off.");
+        help("P1: renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow\n"
+             "mask chain at 2x, so lit materials sample a 640x360 mask instead of 320x180.\n"
+             "The primary 640x360 mask pass is unchanged (full 2x primary measured ~-30% fps).\n"
+             "Inert while Shadow stability improvements is off; saved.");
     }
     heading("Shadow wave diagnostics (not saved)");
     {

@@ -33,21 +33,23 @@ constant, so mask undersampling/moire beats grow; PREP-13 also removed the exist
 split/fade interpolation, which can reopen seam band motion. Lesson: stop tuning resolution,
 crop and kernel branches before proving the sampling path itself.
 
-**P1 replacement (2026-12-29): full-resolution shadow mask, FAILED the perf gate and
-default off.** The `fullmask` idea is now isolated as Dev **Shadow P1: full-resolution
-mask** (`switchShadowP1Mask`, **off by default**, saved, inert while **Shadow stability
-improvements** is off; debug server `shadowp1 [0|1]`), an opt-in visual A/B only.
-At the port's fixed 720p guest target set the actual sun-shadow mask chain is RGBA8 (format
-0x1A) **640x360** primary/temp, **320x180** half and **160x90** quarter; the earlier
-`fullmask` diagnostic matched 960x540/480x270/240x135 RGB10A2 **post-processing** surfaces,
-not the shadow mask. P1 renders the five mask surfaces at 2x their guest size: primary
-1280x720 at internal 1.0, half 640x360, quarter 320x180. Stock-clock in-boot toggle
-(`dragonroost,outset_village`, 600 frames, ABBA x2): Dragon Roost 29.91 -> 20.49 fps
-(-9.42 +-0.07), Outset village 28.38 -> 20.44 fps (-7.94 +-0.20); GPU ~24 -> ~48 ms
-(mask pass ~0.6 ms -> ~24 ms with the 4x mask pixels). Rejected as a default; kept only as
-an optional A/B switch. The old `switchShadowP1` key from the reverted group remains inert
-and is not read. Only the diagnostic switches `normaloff` and `noblur` remain (renumbered
-bits 0 and 1).
+**P1 replacement (2026-12-29): final-resolution shadow mask chain, on by default.** The
+`fullmask` idea is isolated as Dev **Shadow P1: final-resolution mask chain**
+(`switchShadowP1Mask`, **on by default**, saved, inert while **Shadow stability
+improvements** is off; debug server `shadowp1 [0|1]`). At the port's fixed 720p guest target
+set the actual sun-shadow mask chain is RGBA8 (format 0x1A) **640x360** primary/temp,
+**320x180** half (sampled by lit materials) and **160x90** quarter; the earlier `fullmask`
+diagnostic matched 960x540/480x270/240x135 RGB10A2 **post-processing** surfaces, not the
+shadow mask. Rendering the whole chain at 2x (primary 1280x720) failed the stock-clock perf
+gate hard (Dragon Roost 29.91 -> 20.49 fps, Outset village 28.38 -> 20.44 fps, GPU ~24 ->
+~48 ms), so instead P1 keeps the primary 640x360 pass and scales only the two small
+downsample levels (160x90/320x180) by 2x: the mask level lit materials sample becomes
+640x360 instead of 320x180, removing the coarsest 4x screen-grid stair steps at a small
+fill cost. Stock-clock in-boot toggle at Outset village (`outset_village`, 600 frames,
+ABBA x2): 27.92 -> 27.80 fps (-0.12 +-0.05, -0.4%), GPU ~25.6 -> ~26.8 ms; the three
+surfaces scaled are 160x90 -> 320x180 (two) and 320x180 -> 640x360 (final). Player visual
+check pending. The old `switchShadowP1` key from the reverted group remains inert and is not
+read. Only the diagnostic switches `normaloff` and `noblur` remain (renumbered bits 0 and 1).
 
 **Revised root-cause hypothesis (2026-12-28): the two-stage screen-space mask is the
 specific implementation problem.** Most games sample/filter shadow maps at full output
@@ -158,6 +160,17 @@ this, and whether the port's rendering has a general steep-angle problem beyond 
    tested view (near cascade already 2048 or the screen mask chain dominates), `nearfixed`
    did nothing (map orientation does not change texel world size), and `nobox` did nothing
    (the fixed box was not the limiter there).
+
+**Movement clue (2026-12-29): the staircase moves only while the player moves, and is
+stable when standing.** That points at a continuously changing crop/map state rather than
+the mask chain: the far/actor cascade (view 2) was the one cascade whose crop side stayed
+the live game `mDiameter` (near and middle already hold theirs), so walking changed the
+camera boom/height/far split and re-rasterised the far map at a new texel scale every frame,
+making its staircase crawl like a chainsaw chain even for static casters. Fixed under the
+stability switch (2026-12-29): far now uses the same rotation-invariant diameter ladder hold
+(`shadow_crop_apply`) and host-grid anchor/snap as middle, with coverage margin;
+`shadow_crop.h`/`interp_fx.cpp` `hook_027C8270` far branch. The old `fullmask`/P1 mask-chain
+work did not affect this because the mask chain was not the moving state.
 
 Scope: **when the shadow-receiving surface is seen at a shallow/grazing camera angle (low
 camera), the shadow edges stair-step and shimmer, especially while the player moves; the same
