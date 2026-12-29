@@ -702,6 +702,66 @@ void test_shadow_receiver() {
     assert(!rewrite_shadow_receiver(missingLight) && missingLight == before);
 }
 
+void test_shadow_moments_rewrite() {
+    // a mask body that rewrite_shadow_area accepts, then the P3 moment rewrite
+    const std::string mask =
+        "layout(set = 1, binding = 2) uniform ufBlock { ivec4 uf_remappedPS[18]; };\n"
+        "TEXTURE_LAYOUT(1, 1, 1) uniform sampler2DArrayShadow textureUnitPS1;\n"
+        "void main() {\n"
+        "ivec4 R0i = ivec4(0); ivec4 R1i = ivec4(0); ivec4 R2i = ivec4(0); ivec4 R3i = ivec4(0); ivec4 R127i = ivec4(0);\n"
+        "R0i.x = floatBitsToInt(intBitsToFloat(R127i.z) + intBitsToFloat(R127i.w));\n"
+        "PV0ix = floatBitsToInt(20.0 * intBitsToFloat(R2i.w));\n"
+        "R3i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w))));\n"
+        "R0i.x = floatBitsToInt(texture(textureUnitPS1, vec4(intBitsToFloat(R0i.x),intBitsToFloat(R0i.y),intBitsToFloat(R0i.z),intBitsToFloat(R0i.w))));\n"
+        "}\n";
+    std::string src = mask;
+    assert(rewrite_shadow_area(src, 1.0f / 1024.0f, shadow_filter_config(1024)) == 2);
+    assert(src.find("TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArray wwhdSunMoments;") == std::string::npos);
+    assert(rewrite_shadow_moments(src, 512.0f));
+    assert(src.find("TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArray wwhdSunMoments;") != std::string::npos);
+    assert(src.find("TEXTURE_LAYOUT(2, 1, 3)") > src.find("TEXTURE_LAYOUT(1, 1, 1)"));
+    assert(src.find("if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;") == std::string::npos);
+    assert(src.find("if (p.z > 0.5) return wwhdShadowMomentLookup(p, dUvX, dUvY, dwdx, dwdy);") != std::string::npos);
+    assert(src.find("if (p.z > 0.5) return wwhdShadowKernelCoarse") == std::string::npos);
+    assert(src.find("float wwhdMomentVisibility(vec4 b, float z)") < src.find("float wwhdShadowKernel("));
+    assert(src.find("float wwhdShadowMomentLookup(vec4 p") < src.find("float wwhdShadowKernel("));
+    assert(src.find("const float texels = 512;") != std::string::npos);
+    assert(src.find("textureGrad(wwhdSunMoments, vec3(p.xy, p.z - 1.0), dUvX, dUvY)") != std::string::npos);
+    assert(src.find("float w = clamp(b.z, 0.0, 1.0);") != std::string::npos);
+    assert(src.find("return mix(1.0, occ, w);") != std::string::npos);
+    // fail closed on a source without the generated wrapper / declaration
+    std::string other = "void main() {}\n";
+    const std::string before = other;
+    assert(!rewrite_shadow_moments(other, 512.0f) && other == before);
+    std::string noLayer = src;
+    noLayer.replace(noLayer.find("    // P3 moment maps are sampled at the effective layer size (no coarse UV ratio)."), 84,
+                    "    if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;");
+    // a second call must not double-declare / must fail closed once the wrapper is already replaced
+    const std::string twice = src;
+    assert(!rewrite_shadow_moments(src, 512.0f) && src == twice);
+
+    // CPU check of the clear-aware 2-moment VSM formula (b = sum z, sum z^2, coverage)
+    auto vsm = [](double sumZ, double sumZ2, double w, double z) {
+        if (w <= 1e-6) return 1.0;
+        const double mean = sumZ / w, m2 = sumZ2 / w;
+        const double var = std::max(0.0, m2 - mean * mean);
+        const double d = z - mean;
+        const double occ = d <= 0.0 ? 1.0 : std::clamp(var / (var + d * d + 1e-12), 0.0, 1.0);
+        return 1.0 + (occ - 1.0) * std::clamp(w, 0.0, 1.0);
+    };
+    // constant depth 0.5: lit in front, shadowed behind
+    assert(vsm(0.5, 0.25, 1.0, 0.49) > 0.99);
+    assert(vsm(0.5, 0.25, 1.0, 0.51) < 0.05);
+    // empty footprint (coverage 0): lit even when z > 0
+    assert(vsm(0.0, 0.0, 0.0, 0.9) > 0.99);
+    // half coverage of depth 0.5: half shadowed behind it
+    assert(std::fabs(vsm(0.25, 0.125, 0.5, 0.6) - 0.5) < 1e-6);
+    // half at 0.3 and half at 0.7: Chebyshev bounds the upper tail (known VSM light bleeding for z <= mean)
+    const double b1 = 0.5, b2 = 0.5 * (0.09 + 0.49);
+    assert(vsm(b1, b2, 1.0, 0.4) > 0.99 && vsm(b1, b2, 1.0, 0.6) > 0.5 && vsm(b1, b2, 1.0, 0.6) < 0.9);
+    assert(vsm(b1, b2, 1.0, 0.2) > 0.99 && vsm(b1, b2, 1.0, 0.8) < 0.5);
+}
+
 void test_ao_contact() {
     // the SSAO occlusion pass's depth-difference scale, seven times in the game's body
     std::string glsl = "void main() {\n"
@@ -760,6 +820,7 @@ int main() {
     test_shadow_edges();
     test_shadow_filter_rewrite();
     test_shadow_receiver();
+    test_shadow_moments_rewrite();
     test_ao_contact();
     test_classification();
     std::puts("area_sample: ok");

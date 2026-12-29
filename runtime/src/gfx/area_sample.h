@@ -853,6 +853,63 @@ inline bool rewrite_shadow_blur_off(std::string& src) {
     return true;
 }
 
+// P3 prefiltered middle/far shadows (docs/shadow-system-rewrite.md): replace the coarse
+// (middle/far) compare kernel with one anisotropic lookup of a clear-aware 2-moment variance
+// shadow map (sum z, sum z^2, coverage in RGBA32F; 512 cap) using Chebyshev visibility. Clear
+// texels (depth 1.0) are excluded from the moments: the fill stores them with coverage 0, so
+// normalized filtering does not wash small casters out against the empty shadow map. RGBA32F
+// 1024 4-moment MSM cost ~6 ms GPU at 1024; this stays at 512. Near keeps D16 hardware compare.
+// Adds a sampler2DArray wwhdSunMoments at Vulkan binding 3 (set 1; PS0=0, PS1=1, ufBlock=2),
+// sampled with the receiver's analytic footprint gradients. `moment_texels` is the moment
+// chain's effective resolution (capped 512). Fails closed if the generated shape is missing.
+inline bool rewrite_shadow_moments(std::string& src, float moment_texels = 512.0f) {
+    const std::string samplerOld = "uniform sampler2DArrayShadow textureUnitPS";
+    const size_t sp = src.find(samplerOld);
+    if (sp == std::string::npos) return false;
+    const size_t spLineEnd = src.find('\n', sp);
+    if (spLineEnd == std::string::npos) return false;
+    const std::string layerUv = "    if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;";
+    if (src.find(layerUv) == std::string::npos) return false;
+    const std::string from = "if (p.z > 0.5) return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);";
+    const size_t at = src.find(from);
+    if (at == std::string::npos) return false;
+    const size_t kernel = src.find("float wwhdShadowKernel(sampler2DArrayShadow");
+    if (kernel == std::string::npos) return false;
+    src.replace(at, from.size(), "if (p.z > 0.5) return wwhdShadowMomentLookup(p, dUvX, dUvY, dwdx, dwdy);");
+    src.replace(src.find(layerUv), layerUv.size(),
+                "    // P3 moment maps are sampled at the effective layer size (no coarse UV ratio).");
+    char helper[4096];
+    std::snprintf(helper, sizeof helper,
+        "// Variance shadow map visibility from the filtered moments (docs/shadow-system-rewrite.md)\n"
+        "float wwhdMomentVisibility(vec4 b, float z) {\n"
+        "    // Clear-aware 2-moment VSM: b = (sum z, sum z^2, coverage), normalized by coverage\n"
+        "    float w = clamp(b.z, 0.0, 1.0);\n"
+        "    if (w <= 1e-6) return 1.0;\n"
+        "    float mean = b.x / max(b.z, 1e-6);\n"
+        "    float m2 = b.y / max(b.z, 1e-6);\n"
+        "    float var = max(m2 - mean * mean, 0.0);\n"
+        "    float d = z - mean;\n"
+        "    float occ = d <= 0.0 ? 1.0 : clamp(var / (var + d * d + 1e-12), 0.0, 1.0);\n"
+        "    return mix(1.0, occ, w);\n"
+        "}\n"
+        "float wwhdShadowMomentLookup(vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
+        "    const float texels = %.10g;\n"
+        "    vec2 dx = dUvX * texels;\n"
+        "    vec2 dy = dUvY * texels;\n"
+        "    float A = dot(dx, dx), C = dot(dy, dy);\n"
+        "    float tr = A + C;\n"
+        "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+        "    float disc = sqrt(max(tr * tr - 4.0 * det * det, 0.0));\n"
+        "    float smax = sqrt(max(0.5 * (tr + disc), 0.0));\n"
+        "    float bias = wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, clamp(smax, 1.0, 4.0));\n"
+        "    vec4 m = textureGrad(wwhdSunMoments, vec3(p.xy, p.z - 1.0), dUvX, dUvY);\n"
+        "    return wwhdMomentVisibility(m, p.w - bias);\n"
+        "}\n", double(moment_texels));
+    src.insert(kernel, helper);
+    src.insert(spLineEnd + 1, "TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArray wwhdSunMoments;\n");
+    return true;
+}
+
 // Built-in, always-on footprint-aware filter for the sun shadow mask (Default layout only; no
 // player option). The game's two dithered compares are each a single 2x2 bilinear depth-compare at
 // one UV; when a screen pixel's footprint on the shadow map is larger than 2 host texels (far

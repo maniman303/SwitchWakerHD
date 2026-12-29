@@ -33,6 +33,10 @@ bool shadow_p0();
 void set_shadow_p0(bool on);
 bool shadow_p1();  // final-resolution mask chain (default on)
 void set_shadow_p1(bool on);
+bool shadow_p3();  // P3 prefiltered middle/far shadows (moment maps; default off initially)
+void set_shadow_p3(bool on);
+bool shadow_p3_available();
+void set_shadow_p3_available(bool available);
 int shadow_diag_mask();
 bool shadow_diag(int bit);
 void set_shadow_diag(int bit, bool on);
@@ -102,9 +106,6 @@ int shader_compile_threads();
 void set_shader_compile_threads(int n);
 bool draw_opt(int which);
 void set_draw_opt(int which, bool on);
-// guest MEM2 imported for the GPU (zero-copy vertex, index and uniform buffers); see gfx/deko/dk.h import_*.
-// Always on when the kernel cache operations are exposed to the process.
-bool import_guest();
 // texture eviction (gfx/deko/surfaces.cpp, issue #11): frames a texture may stay unused before it leaves the image
 // heap (0: only under memory pressure); evict_textures_now: every texture unused for a few frames goes at the next
 // frame. Any thread (the debug server's "evict")

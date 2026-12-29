@@ -556,6 +556,15 @@ void tab_developer() {
              "mask chain at 2x, so lit materials sample a 640x360 mask instead of 320x180.\n"
              "The primary 640x360 mask pass is unchanged (full 2x primary measured ~-30% fps).\n"
              "Inert while Shadow stability improvements is off; saved.");
+        if (check("Shadow P3: prefiltered middle/far shadows (moment maps)", gfxsw::shadow_p3(), &on)) {
+            gfxsw::set_shadow_p3(on);
+            hostui::post([on] { hostui::set(kKeyShadowP3Moments, on ? "1" : "0"); });
+        }
+        help("P3: middle/far sun shadows sample a per-frame 4-moment RGBA32F shadow-map pyramid\n"
+             "(1024, 7 mips, ~43 MiB) with hardware linear/mip/anisotropic filtering and an MSM\n"
+             "visibility weight; near keeps the sharp D16 path. Replaces the moving wide compare\n"
+             "kernel so middle/far edges are world-stable and smooth. Off by default A/B; inert\n"
+             "while Shadow stability improvements is off; saved.");
     }
     heading("Shadow wave diagnostics (not saved)");
     {

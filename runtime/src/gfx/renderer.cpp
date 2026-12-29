@@ -101,6 +101,19 @@ void set_shadow_p0(bool on) { g_shadowP0.store(on, std::memory_order_relaxed); }
 std::atomic<bool> g_shadowP1{true};
 bool shadow_p1() { return g_shadowP1.load(std::memory_order_relaxed); }
 void set_shadow_p1(bool on) { g_shadowP1.store(on, std::memory_order_relaxed); }
+// P3 prefiltered middle/far shadows (moment maps; Dev A/B, off by default initially):
+// WWHD_SHADOW_P3 supplies the no-settings default; the saved switchShadowP3Moments key
+// overrides it when present (settings_switch.cpp).
+std::atomic<bool> g_shadowP3{[] {
+    const char* e = std::getenv("WWHD_SHADOW_P3");
+    return e && *e && std::strcmp(e, "0") != 0;
+}()};
+bool shadow_p3() { return g_shadowP3.load(std::memory_order_relaxed); }
+void set_shadow_p3(bool on) { g_shadowP3.store(on, std::memory_order_relaxed); }
+// cleared when the RGBA32F moment image cannot be created/render on the device
+std::atomic<bool> g_shadowP3Available{true};
+bool shadow_p3_available() { return g_shadowP3Available.load(std::memory_order_relaxed); }
+void set_shadow_p3_available(bool available) { g_shadowP3Available.store(available, std::memory_order_relaxed); }
 std::atomic<int> g_shadowDiag{0};
 int shadow_diag_mask() { return g_shadowDiag.load(std::memory_order_relaxed); }
 bool shadow_diag(int bit) { return (shadow_diag_mask() & bit) != 0; }

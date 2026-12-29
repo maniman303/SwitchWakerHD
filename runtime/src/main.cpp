@@ -651,10 +651,6 @@ int main(int argc, char** argv) {
         std::string saved;
         rprof::start(hostui::get(rprof::kSettingKey, saved) && saved == "1");
         fprof::start();  // the frame profile (frame_profile.h; WWHD_FRAME_PROFILE, the Dev tab's switch)
-#ifdef __SWITCH__
-        // guest MEM2 imported for the GPU (dk.h import_*) and the larger lookup tables: the Dev tab's saved
-        // switches, on by default
-#endif
         gfx::gamepad_backdrop::load_options();
         gfx::auto_pip_options::load_options();  // Display > GamePad screen > Song list while conducting (#694)
         // Settings > Graphics > Shader compile: off (default) / fast (background_shaders.h;

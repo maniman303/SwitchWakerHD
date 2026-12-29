@@ -472,6 +472,14 @@ debugsrv::Reply shadowp1(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_p1(a[0] != "0");
     return debugsrv::ok(std::string("shadowp1 ") + (gfxsw::shadow_p1() ? "on" : "off"));
 }
+// "shadowp3 [0|1]": P3 prefiltered middle/far shadow A/B (moment maps; off by default)
+debugsrv::Reply shadowp3(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_p3(a[0] != "0");
+    return debugsrv::ok("shadowp3 requested " + std::string(gfxsw::shadow_p3() ? "on" : "off") + " effective " +
+                        (gfxsw::shadow_stability() && gfxsw::shadow_p3() && gfxsw::shadow_p3_available() ? "on" : "off") +
+                        ", stability " + (gfxsw::shadow_stability() ? "on" : "off") + ", available " +
+                        (gfxsw::shadow_p3_available() ? "yes" : "no"));
+}
 // "shadowdiag [normal|noblur] [0|1]": shadow-wave diagnostic switches (off, not saved)
 debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
     auto bit_of = [](const std::string& name) -> int {
@@ -654,6 +662,7 @@ void start() {
                           shadowuniform);
     debugsrv::add_command("shadowp0", "shadowp0 [0|1]  (A/B) P0 flat-angle shadow stability group", shadowp0);
     debugsrv::add_command("shadowp1", "shadowp1 [0|1]  (A/B) P1 full-resolution shadow mask", shadowp1);
+    debugsrv::add_command("shadowp3", "shadowp3 [0|1]  (A/B) P3 prefiltered middle/far shadow moments", shadowp3);
     debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
                           shadowdiag);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
