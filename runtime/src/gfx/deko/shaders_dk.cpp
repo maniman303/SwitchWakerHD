@@ -102,7 +102,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 80;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 83;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
@@ -114,6 +114,9 @@ constexpr uint32_t kTransVersion = 80;  // (this fork, #37) 2: exact keys (varia
                                         // 30: receiver bias limited to near/middle (far actor layer unchanged)
                                         // 31: middle/far mask crossfade (gated by the stability option)
                                         // 80: P3 removed; 5-tap coarse box; dead fixed-axis kernel removed
+                                        // 81: conservative min-depth half-resolution LOD shadow map (middle/far)
+                                        // 82: LOD used from smax 4 (fixed box5 covers the chainsaw range)
+                                        // 83: P0 removed (analytic footprint, per-tap bias)
                                         // 35: receiver bias 2-LSB D16 floor for fixed-reference caster bias
                                         // 39: receiver base gathered depth (R4i.x) under Shadow stability improvements
                                         // 40: receiver center-bilinear depth and matching normal (texelFetch neighbor grid)
@@ -528,7 +531,8 @@ void cache_dk_translation(const Shader* sh, uint64_t base, uint32_t units) {
     w.put(units);
     w.put<uint32_t>(sh->vertex ? d->outputParameterMask : 0);  // (version 2) the exports, for the key (variant_core)
     w.put(sh->glslHash);
-    w.put<uint8_t>(sh->fragmentWhy);
+    // (version 81) bit 7 of fragmentWhy: the 2112-byte sun mask shader (output-side marker only)
+    w.put<uint8_t>(sh->fragmentWhy | (sh->sunShadowMask ? 0x80 : 0));
     w.put<uint32_t>(d->pixelColorOutputMask);
     w.put<uint8_t>(d->textureUnitListCount);
     for (int t = 0; t < LATTE_NUM_MAX_TEX_UNITS; t++) w.put<uint8_t>(d->textureUnitList[t]);
@@ -917,6 +921,12 @@ void set_bindings(Shader* sh, const ShaderCode& code) {
         const int vk = sh->mapping.textureUnitToBindingPoint[t];
         if (vk >= 0 && vk < kMaxVkBinding) sh->textureSlot[t] = b.sampler[vk];
     }
+    // Only the sun mask shader (the synthetic binding 3 sampler) may bind the min-depth LOD map;
+    // ordinary shaders with a sampler at Vulkan binding 3 keep their game texture.
+    sh->shadowLodSlot = (sh->sunShadowMask && b.sampler[Shader::kShadowLodBinding] >= 0 &&
+                         b.sampler[Shader::kShadowLodBinding] < kMaxSamplers)
+                            ? b.sampler[Shader::kShadowLodBinding]
+                            : -1;
     sh->ufBlockSlot = int8_t(b.ufBlockSlot >= 0 && b.ufBlockSlot < kMaxUniformBuffers ? b.ufBlockSlot : -1);
     sh->uboCount = 0;
     for (int i = 0; i < LATTE_NUM_MAX_UNIFORM_BUFFERS; i++)
@@ -1293,7 +1303,9 @@ Shader* shader_from_record(uint64_t key, bool vertex, std::pair<uint32_t, uint32
     }
     auto owned = std::make_unique<Shader>();
     Shader* shader = owned.get();
-    shader->fragmentWhy = r.get<uint8_t>();
+    const uint8_t fragmentWhy = r.get<uint8_t>();
+    shader->fragmentWhy = fragmentWhy & 0x7F;
+    shader->sunShadowMask = (fragmentWhy & 0x80) != 0;
     auto dec = std::make_unique<LatteDecompilerShader>(vertex ? LatteConst::ShaderType::Vertex : LatteConst::ShaderType::Pixel);
     dec->pixelColorOutputMask = r.get<uint32_t>();
     dec->textureUnitListCount = r.get<uint8_t>();
@@ -1382,7 +1394,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             if (render::shadow_uniform()) mask ^= 0xD1B54A32D192ED03ull;
             if (render::shadow_stability()) {
                 mask ^= 0xA24BAED4963EE407ull;
-                if (render::shadow_p0()) mask ^= 0x8C2D3F4A1B5E6079ull;
+                if (render::shadow_lod_effective()) mask ^= 0x4F1BBCDCBFA540E9ull;
             }
             if (diagBits & render::kShadowDiagNormalOffsetOff)
                 mask ^= 0x6C8E9CF570932BD5ull * uint64_t(diagBits);
@@ -1444,6 +1456,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
                 size, (unsigned long long)base, error);
         return shader;
     }
+    if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) shader->sunShadowMask = true;
     if (output.strictMulInputs && g_strictMulLogged++ < kLoggedFailures)
         LOG("[dk] vertex shader at %08X (program %016llx) uses input slots %X that its fetch shader does not fill: "
             "translated with the GPU's multiplication (0 * x = 0), as the Rito post office's letters need",
@@ -1482,12 +1495,9 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             // The mask receiver center-depth/normal fix is a stability improvement (Dev > Shadow
             // stability improvements), not part of the player-facing continuity option.
             const bool stability = render::shadow_stability();
-            const bool p0On = stability && render::shadow_p0();
             const int diagBits = render::shadow_diag_mask();
-            bool receiverApplied = false;
             if (stability) {
-                receiverApplied = gfx::area_sample::rewrite_shadow_receiver(glsl, p0On);
-                if (!receiverApplied)
+                if (!gfx::area_sample::rewrite_shadow_receiver(glsl))
                     LOG("[shadow-filter] receiver center-depth rewrite not applied: mask shape not matched");
             }
             bool normalOffsetOff = false;
@@ -1512,19 +1522,20 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const float farCrossfade = 0.0f;
             const bool coarseBox = stability;
             const bool receiverBias = render::shadow_uniform();
-            const bool perTapOn = p0On && receiverBias;
+            const bool shadowLod = render::shadow_lod_effective();
+            const float lodTexels = float(std::max(1, basePixels / 2));
             const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
                                                                        crossfade, coarseBox, baseFilter, coarseRatio,
-                                                                       receiverBias, farCrossfade, p0On);
+                                                                       receiverBias, farCrossfade, shadowLod,
+                                                                       lodTexels, 4.0f);
             LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
-                "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, analytic footprint %s, "
-                "per-tap bias %s, normal offset off %s, diag 0x%X, %zu bytes",
+                "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, shadow LOD %s, "
+                "normal offset off %s, diag 0x%X, %zu bytes",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
                 crossfade > 0.0f ? "10%" : "off", farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off",
-                receiverBias ? "on" : "off",
-                (p0On && receiverApplied) ? "on" : "off", perTapOn ? "on" : "off",
+                receiverBias ? "on" : "off", shadowLod ? "on" : "off",
                 normalOffsetOff ? "on" : "off", diagBits, glsl.size());
         } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&
                    (render::shadow_diag_mask() & render::kShadowDiagNoMaskBlur)) {

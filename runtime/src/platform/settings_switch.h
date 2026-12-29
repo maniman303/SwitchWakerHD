@@ -48,11 +48,11 @@ constexpr const char* kKeyShadowScale = "switchShadowScale";  // shadow map scal
 constexpr const char* kKeyShadowUniform = "switchShadowUniform";  // "1" on (the default: tight held middle crop + near/middle mask crossfade), "0" off
 // Dev tab A/B option (on by default): the shadow stability improvements (79ad3cd + df12cfd); "0" off
 constexpr const char* kKeyShadowStability = "switchShadowStability";
-// Dev tab P0 group (on by default, gated under Shadow stability improvements): "0" off
-constexpr const char* kKeyShadowP0 = "switchShadowP0";
 // Dev tab P1 final-resolution shadow mask chain (on by default, gated under stability): "0" off.
 // (switchShadowP1 is an old inert key from the reverted P1 group; never read)
 constexpr const char* kKeyShadowP1Mask = "switchShadowP1Mask";
+// Dev tab min-depth half-resolution middle/far LOD (on by default, gated under stability): "0" off.
+constexpr const char* kKeyShadowLod = "switchShadowLod";
 constexpr const char* kKeyAmbientOcclusion = "switchAmbientOcclusion";  // "1" on (the default), "0" off (gfxsw::skip_ao)
 constexpr const char* kKeyAnisoLevel = "switchAnisoLevel";  // anisotropic filtering: 1 (off, the default), 2, 4, 8, 16
 constexpr const char* kKeyAniso = "switchAniso";  // the old on/off key: read only when switchAnisoLevel is absent ("1" = 16x), never written

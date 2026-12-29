@@ -462,15 +462,18 @@ debugsrv::Reply shadowuniform(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_uniform(a[0] != "0");
     return debugsrv::ok(std::string("shadowuniform ") + (gfxsw::shadow_uniform() ? "on" : "off"));
 }
-// "shadowp0 [0|1]": P0 flat/steep-angle group A/B (on by default)
-debugsrv::Reply shadowp0(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_p0(a[0] != "0");
-    return debugsrv::ok(std::string("shadowp0 ") + (gfxsw::shadow_p0() ? "on" : "off"));
-}
 // "shadowp1 [0|1]": P1 full-resolution shadow mask A/B (on by default)
 debugsrv::Reply shadowp1(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_p1(a[0] != "0");
     return debugsrv::ok(std::string("shadowp1 ") + (gfxsw::shadow_p1() ? "on" : "off"));
+}
+// "shadowlod [0|1]": min-depth half-resolution middle/far LOD A/B (on by default)
+debugsrv::Reply shadowlod(const debugsrv::Args& a) {
+    if (!a.empty()) gfxsw::set_shadow_lod(a[0] != "0");
+    return debugsrv::ok("shadowlod requested " + std::string(gfxsw::shadow_lod() ? "on" : "off") + " effective " +
+                        (gfxsw::shadow_stability() && gfxsw::shadow_lod() && gfxsw::shadow_lod_available() ? "on" : "off") +
+                        ", stability " + (gfxsw::shadow_stability() ? "on" : "off") + ", available " +
+                        (gfxsw::shadow_lod_available() ? "yes" : "no"));
 }
 // "shadowdiag [normal|noblur] [0|1]": shadow-wave diagnostic switches (off, not saved)
 debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
@@ -652,8 +655,8 @@ void start() {
                           shadowstability);
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
-    debugsrv::add_command("shadowp0", "shadowp0 [0|1]  (A/B) P0 flat-angle shadow stability group", shadowp0);
     debugsrv::add_command("shadowp1", "shadowp1 [0|1]  (A/B) P1 full-resolution shadow mask", shadowp1);
+    debugsrv::add_command("shadowlod", "shadowlod [0|1] (A/B) min-depth half-resolution middle/far LOD", shadowlod);
     debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
                           shadowdiag);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);

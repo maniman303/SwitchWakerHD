@@ -127,3 +127,12 @@ Read: `& $py -I tools\switch\wwhd_debug.py raw logtext`
 
 - P3 middle/far moment shadows were removed from the code (moment image/pass, mip blits, shader rewrite, sampler slot, Dev/debug/settings switches, host tests). The design, debug log and issues research remain documented as a failed experiment: the 512-capped point-sampled 2-moment VSM wobbled/deformed while moving and raised GPU load.
 - Stability optimization kept: `wwhdShadowBox5` is a true 5-tap cross, dead `fixed_axis`/`fixed_kernel` code removed, near shadow map 2x unchanged.
+
+## Update: conservative min-depth LOD shadow map (Idea 2)
+
+- Implemented a 2-layer Z16 min-depth LOD image at basePixels/2 (512x512 at Original) from the game's D16 middle/far layers: each texel is the minimum of its 2x2 D16 block (conservative, thin casters preserved). Mask shader uses it with the existing hardware compare sampler (Lequal) when full-res footprint smax > 4, so the fixed 5-tap cross covers full-res smax 4..8 and the wide kernel covers more beyond. Fill is 2 layers x 512x512, ~2.1M D16 fetches, 1 MiB, no float/moments/mips. A/B: WWHD_SHADOW_LOD=0 in [dev]; kTransVersion 82. Threshold 4 selected so the chainsaw range uses fixed box5 instead of the rotating wide kernel. Player confirmed better chainsaw and acceptable performance.
+- Dev tab switch added for the LOD map: **Shadow LOD: min-depth half-resolution middle/far** (`switchShadowLod`, saved, default on, gated under Shadow stability improvements) and debug `shadowlod [0|1]`; toggling rekeys/invalidates the mask variant.
+
+## Update: P0 removed
+
+- Removed P0 (analytic receiver-plane footprint, per-tap receiver bias, fixed map-axis kernel leftovers) from `area_sample.h`, shader key/version, renderer/backend, settings, Dev tab and debug server. It had no conclusive visual effect and cost performance. Consistent shadow detail keeps the legacy centre receiver-plane bias and all stability perks; near shadow map 2x unchanged. `kTransVersion` 83. Old `switchShadowP0`/`shadowp0` controls are gone; stale settings keys are ignored.

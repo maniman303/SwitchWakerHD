@@ -219,10 +219,6 @@ void set_shadow_uniform(bool on);
 // test. Any thread; shader variants are invalidated on change.
 bool shadow_stability();
 void set_shadow_stability(bool on);
-// P0 flat/steep-angle group (Dev tab A/B, on by default, gated under stability): analytic
-// receiver-plane footprint, fixed map-axis bounded kernel, per-tap receiver bias.
-bool shadow_p0();
-void set_shadow_p0(bool on);
 // P1 final-resolution shadow mask chain (Dev tab A/B, on by default, gated under stability):
 // renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow mask chain at
 // 2x, so the mask level materials sample is 640x360 instead of 320x180 (primary pass stays
@@ -230,6 +226,12 @@ void set_shadow_p0(bool on);
 bool shadow_p1();
 void set_shadow_p1(bool on);
 inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }
+// Conservative min-depth half-resolution LOD map for middle/far (WWHD_SHADOW_LOD=0 disables for A/B).
+bool shadow_lod();
+void set_shadow_lod(bool on);
+bool shadow_lod_available();
+void set_shadow_lod_available(bool available);
+inline bool shadow_lod_effective() { return shadow_stability() && shadow_lod() && shadow_lod_available(); }
 // Diagnostic switches for the shadow-wave investigation (Dev tab, off by default, not saved):
 // normaloff: zero the receiver normal-offset lookup shift in the mask;
 // noblur: bypass the mask's 3-tap Gaussian blur.

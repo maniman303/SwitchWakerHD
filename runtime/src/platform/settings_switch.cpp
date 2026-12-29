@@ -308,8 +308,8 @@ void apply_at_start() {
         if (hostui::get(kKeyShadowScale, v) && !v.empty()) gfxsw::set_shadow_scale(float(atof(v.c_str())));
         if (hostui::get(kKeyShadowUniform, v) && !v.empty()) gfxsw::set_shadow_uniform(v == "1");
         if (hostui::get(kKeyShadowStability, v) && !v.empty()) gfxsw::set_shadow_stability(v != "0");
-        if (hostui::get(kKeyShadowP0, v) && !v.empty()) gfxsw::set_shadow_p0(v != "0");
         if (hostui::get(kKeyShadowP1Mask, v) && !v.empty()) gfxsw::set_shadow_p1(v != "0");
+        if (hostui::get(kKeyShadowLod, v) && !v.empty()) gfxsw::set_shadow_lod(v != "0");
         if (hostui::get(kKeyAmbientOcclusion, v) && !v.empty()) gfxsw::set_skip_ao(v == "0");
         if (hostui::get(kKeyFxaa, v) && !v.empty()) gfxsw::set_fxaa(v == "1");
         if (hostui::get(kKeyFsr, v) && !v.empty()) gfxsw::set_fsr(v == "1");

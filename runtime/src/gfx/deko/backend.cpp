@@ -14,6 +14,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "dk_draw.h"
 #include "render_prof.h"
 #include "dk_shaders.h"
+#include "dk_shadow_lod.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
 #include "frame_pacing.h"  // (this fork, #23) hardware NWindow swap interval selection
@@ -64,6 +65,7 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "present_vsh_dksh.h"
 #include "radial_blur_fsh_dksh.h"
 #include "radial_down_fsh_dksh.h"
+#include "shadow_lod_fsh_dksh.h"
 #include "text_fsh_dksh.h"
 #include "text_vsh_dksh.h"
 
@@ -154,8 +156,10 @@ DkShader g_shaders[kShaderCount];
 bool g_shaderOk[kShaderCount] = {};
 DkShader g_presentShaders[2];  // the present pass of the game's picture (vertex, fragment)
 DkShader g_radialShaders[2];   // radial screen blur: half-size downsample, composite (Switch only)
+DkShader g_lodShader;          // conservative min-depth half-resolution shadow LOD fill
 bool g_presentOk = false;
 bool g_radialOk = false;
+bool g_lodOk = false;
 std::atomic<int> g_debugMessages{0};
 
 // deko3d's messages. Only the debug library (libdeko3dd, WWHD_DEKO3D_DEBUG_LIB) calls this: its checks of
@@ -204,10 +208,12 @@ void load_shaders() {
                   code_load(g_presentShaders[1], present_fsh_dksh, uint32_t(present_fsh_dksh_size), "present_fsh");
     g_radialOk = code_load(g_radialShaders[0], radial_down_fsh_dksh, uint32_t(radial_down_fsh_dksh_size), "radial_down_fsh") &&
                  code_load(g_radialShaders[1], radial_blur_fsh_dksh, uint32_t(radial_blur_fsh_dksh_size), "radial_blur_fsh");
-    bytes += present_vsh_dksh_size + present_fsh_dksh_size + radial_down_fsh_dksh_size + radial_blur_fsh_dksh_size;
-    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s, radial blur %s (%zu bytes of DKSH)", ok, int(kShaderCount),
-        g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown",
-        g_radialOk ? "loaded" : "NOT loaded", bytes);
+    g_lodOk = code_load(g_lodShader, shadow_lod_fsh_dksh, uint32_t(shadow_lod_fsh_dksh_size), "shadow_lod_fsh");
+    bytes += present_vsh_dksh_size + present_fsh_dksh_size + radial_down_fsh_dksh_size + radial_blur_fsh_dksh_size +
+             shadow_lod_fsh_dksh_size;
+    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s, radial blur %s, shadow LOD %s (%zu bytes of DKSH)", ok,
+        int(kShaderCount), g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown",
+        g_radialOk ? "loaded" : "NOT loaded", g_lodOk ? "loaded" : "NOT loaded", bytes);
 }
 
 ImageAlloc g_swapMem[kSwapImages], g_depthMem;
@@ -1386,6 +1392,200 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     return true;
 }
 
+// ---- conservative min-depth half-resolution shadow LOD (Idea 2) ----
+// Middle/far D16 layers are reduced 2x2 by minimum depth into a 2-layer Z16 image. The mask samples
+// it with the normal hardware compare path for footprints beyond the full-resolution filter cap.
+SurfaceImage g_lodImage;
+uint64_t g_lodFrame = ~0ull;
+uint64_t g_lodLastUsed = 0;
+bool g_lodLogged = false;
+uint32_t g_lodSourceViews[2] = {0, 0};  // D16 layers 1/2 as 2D R16_UNORM views
+const Surface* g_lodSourceSurface = nullptr;
+const DkImage* g_lodSourceImage = nullptr;
+
+void free_lod_image() {
+    if (g_lodImage.valid) {
+        if (g_lodImage.imageId) image_descriptor_free_later(g_lodImage.imageId);
+        image_free_later(g_lodImage.mem);
+        g_lodImage = SurfaceImage{};
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        if (g_lodSourceViews[i]) {
+            image_descriptor_free_later(g_lodSourceViews[i]);
+            g_lodSourceViews[i] = 0;
+        }
+    }
+    g_lodSourceSurface = nullptr;
+    g_lodSourceImage = nullptr;
+    g_lodFrame = ~0ull;
+}
+
+bool create_lod_image(uint32_t size) {
+    DkImageLayoutMaker m;
+    dkImageLayoutMakerDefaults(&m, R.device);
+    m.type = DkImageType_2DArray;
+    m.flags = DkImageFlags_UsageRender;
+    m.format = DkImageFormat_Z16;
+    m.dimensions[0] = size;
+    m.dimensions[1] = size;
+    m.dimensions[2] = 2;
+    m.mipLevels = 1;
+    image_tile_size_fix(m, size);
+    SurfaceImage img;
+    img.type = DkImageType_2DArray;
+    img.pw = size;
+    img.ph = size;
+    img.layers = 2;
+    img.flags = m.flags;
+    img.format = m.format;
+    dkImageLayoutInitialize(&img.layout, &m);
+    const uint64_t bytes = dkImageLayoutGetSize(&img.layout);
+    img.mem = image_alloc(uint32_t(bytes), dkImageLayoutGetAlignment(&img.layout));
+    dkImageInitialize(&img.image, &img.layout, img.mem.block, img.mem.offset);
+    img.valid = true;
+    DkImageView v;
+    dkImageViewDefaults(&v, &img.image);
+    v.type = DkImageType_2DArray;
+    img.imageId = image_descriptor_alloc();
+    image_descriptor_write(img.imageId, v);
+    g_lodImage = img;
+    // Initialize both layers to clear depth 1.0: a frame that samples the LOD map before its fill
+    // (no shadow map yet) reads fully lit instead of uninitialized depth.
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    for (uint32_t layer = 0; layer < 2; layer++) {
+        DkImageView target;
+        dkImageViewDefaults(&target, &g_lodImage.image);
+        target.type = DkImageType_2D;
+        target.mipLevelOffset = 0;
+        target.mipLevelCount = 1;
+        target.layerOffset = uint16_t(layer);
+        dkCmdBufBindRenderTargets(R.cmd, nullptr, 0, &target);
+        set_view(0, 0, size, size);
+        dkCmdBufClearDepthStencil(R.cmd, true, 1.0f, 0, 0);
+    }
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    forget_state();
+    if (!g_lodLogged) {
+        g_lodLogged = true;
+        LOG("[shadow-lod] image %ux%u x2 Z16 min-depth LOD (%.2f MiB), threshold 4 full-res texels",
+            size, size, double(bytes) / 1048576.0);
+    }
+    return true;
+}
+
+void set_lod_available(bool available) {
+    if (render::shadow_lod_available() == available) return;
+    render::set_shadow_lod_available(available);
+    gfxdk::invalidate_shader_variants();
+}
+
+void shadow_lod_begin_frame() {
+    if (!render::shadow_stability() || !render::shadow_lod()) {
+        if (g_lodImage.valid && R.frame > g_lodLastUsed + 300) {
+            free_lod_image();
+            set_lod_available(false);
+            LOG("[shadow-lod] image freed (LOD off)");
+        }
+        return;
+    }
+    if (!g_lodOk || !g_presentOk) {
+        set_lod_available(false);
+        return;
+    }
+    const uint32_t size = std::max<uint32_t>(1, uint32_t(render::shadow_base_map_pixels()) / 2);
+    if (!g_lodImage.valid || g_lodImage.pw != size) {
+        free_lod_image();
+        try {
+            if (!create_lod_image(size)) {
+                set_lod_available(false);
+                return;
+            }
+        } catch (const std::exception& e) {
+            LOG("[shadow-lod] image allocation failed, falling back to full-res: %s", e.what());
+            set_lod_available(false);
+            return;
+        }
+        g_lodFrame = ~0ull;
+    }
+    g_lodLastUsed = R.frame;
+    set_lod_available(true);
+}
+
+uint32_t shadow_lod_texture() { return g_lodImage.valid ? g_lodImage.imageId : 0; }
+
+bool shadow_lod_frame(Surface* shadowMap) {
+    if (!g_lodOk || !g_presentOk || !render::shadow_lod_effective() || !shadowMap || !shadowMap->img.valid ||
+        !shadowMap->img.imageId || shadowMap->img.layers < 3) return false;
+    if (g_lodFrame == R.frame) return true;
+    const uint32_t size = std::max<uint32_t>(1, uint32_t(render::shadow_base_map_pixels()) / 2);
+    if (!g_lodImage.valid || g_lodImage.pw != size) {
+        free_lod_image();
+        try {
+            if (!create_lod_image(size)) {
+                set_lod_available(false);
+                return false;
+            }
+        } catch (const std::exception& e) {
+            LOG("[shadow-lod] image allocation failed, falling back to full-res: %s", e.what());
+            set_lod_available(false);
+            return false;
+        }
+    }
+    g_lodLastUsed = R.frame;
+    g_lodFrame = R.frame;
+    gpu_pass_mark("shadow LOD fill", nullptr, nullptr);
+    forget_state();
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    if (!g_lodSourceViews[0] || g_lodSourceSurface != shadowMap || g_lodSourceImage != &shadowMap->img.image) {
+        for (uint32_t i = 0; i < 2; i++) {
+            if (g_lodSourceViews[i]) image_descriptor_free_later(g_lodSourceViews[i]);
+            DkImageView sv;
+            dkImageViewDefaults(&sv, &shadowMap->img.image);
+            sv.type = DkImageType_2D;  // one layer (middle/far) of the D16 array
+            sv.format = DkImageFormat_R16_Unorm;
+            sv.layerOffset = uint16_t(i + 1);
+            g_lodSourceViews[i] = image_descriptor_alloc();
+            image_descriptor_write(g_lodSourceViews[i], sv);
+        }
+        g_lodSourceSurface = shadowMap;
+        g_lodSourceImage = &shadowMap->img.image;
+        LOG("[shadow-lod] source D16 views layers 1/2 (%08X %ux%u slices %u)", shadowMap->addr,
+            shadowMap->img.pw, shadowMap->img.ph, shadowMap->img.layers);
+    }
+    commit_descriptors();
+    static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
+                                                DkSwizzle_PositiveW};
+    const DkShader* sh[] = {&g_presentShaders[0], &g_lodShader};
+    for (uint32_t layer = 0; layer < 2; layer++) {
+        DkImageView target;
+        dkImageViewDefaults(&target, &g_lodImage.image);
+        target.type = DkImageType_2D;
+        target.mipLevelOffset = 0;
+        target.mipLevelCount = 1;
+        target.layerOffset = uint16_t(layer);
+        const DkResHandle tex = dkMakeTextureHandle(g_lodSourceViews[layer], kPresentNearestSamplerId);
+        dkCmdBufSetViewportSwizzles(R.cmd, 0, &kIdentity, 1);
+        dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
+        dkCmdBufBindRenderTargets(R.cmd, nullptr, 0, &target);
+        bind_pass_state(false, false);
+        DkDepthStencilState ds;
+        dkDepthStencilStateDefaults(&ds);
+        ds.depthTestEnable = true;
+        ds.depthWriteEnable = true;
+        ds.depthCompareOp = DkCompareOp_Always;
+        dkCmdBufBindDepthStencilState(R.cmd, &ds);
+        set_view(0, 0, size, size);
+        dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, sh, 2);
+        dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, &tex, 1);
+        dkCmdBufBindVtxAttribState(R.cmd, nullptr, 0);
+        dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
+        dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    }
+    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
+    forget_state();
+    return true;
+}
+
 // The frame's commands start here (dk.h): at the first GX2 command that records after a present, or at the
 // present itself when none did
 void begin_commands() {
@@ -1407,9 +1607,10 @@ void begin_commands() {
     if (!samplersWritten) {
         // the renderer's samplers (dk_surfaces.h): 0 linear, clamped; 1 linear and 2 nearest, clamped
         // (kPresentLinearSamplerId, kPresentNearestSamplerId: the present pass); 3 linear with a linear mip
-        // filter, clamped (kOverlayMippedSamplerId: the overlay's mipmapped textures)
-        DkSamplerDescriptor d[4];
-        for (int i = 0; i < 4; i++) {
+        // filter, clamped (kOverlayMippedSamplerId: the overlay's mipmapped textures); 4 linear compare, clamp
+        // (kShadowLodSamplerId: conservative min-depth shadow LOD, compare function 3 = Lequal)
+        DkSamplerDescriptor d[5];
+        for (int i = 0; i < 5; i++) {
             DkSampler s;
             dkSamplerDefaults(&s);
             s.minFilter = s.magFilter = i == 2 ? DkFilter_Nearest : DkFilter_Linear;
@@ -1419,10 +1620,15 @@ void begin_commands() {
             // reductions (the compact panel from the expanded picture's texture) from picking a lower, softer mip.
             s.lodBias = i == int(kOverlayMippedSamplerId) ? -0.5f : 0.0f;
             s.maxAnisotropy = i == int(kOverlayMippedSamplerId) ? 16.0f : 1.0f;
+            if (i == int(kShadowLodSamplerId)) {
+                s.compareEnable = true;
+                s.compareOp = DkCompareOp_Lequal;
+            }
             s.wrapMode[0] = s.wrapMode[1] = s.wrapMode[2] = DkWrapMode_ClampToEdge;
             dkSamplerDescriptorInitialize(&d[i], &s);
         }
-        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2 && kOverlayMippedSamplerId == 3,
+        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2 && kOverlayMippedSamplerId == 3 &&
+                          kShadowLodSamplerId == 4,
                       "sampler slots");
         dkCmdBufPushData(R.cmd, sampler_descriptors(), d, sizeof d);
         dkCmdBufBarrier(R.cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
@@ -1433,6 +1639,7 @@ void begin_commands() {
     surfaces_frame_start();
     shaders_frame_start();
     draw_frame_start();
+    shadow_lod_begin_frame();
 }
 
 // The commands recorded so far go to the GPU (dk_draw.h): GX2Flush, GX2DrawDone and every few hundred draws
@@ -2113,15 +2320,6 @@ void set_shadow_stability(bool on) {
         LOG("[shadow] stability improvements %s (from the next shadow pass)", on ? "on" : "off");
     }
 }
-bool shadow_p0() { return render::shadow_p0(); }
-void set_shadow_p0(bool on) {
-    const bool was = render::shadow_p0();
-    render::set_shadow_p0(on);
-    if (render::shadow_p0() != was) {
-        gfxdk::invalidate_shader_variants();
-        LOG("[shadow] P0 flat-angle stability %s (from the next shadow pass)", on ? "on" : "off");
-    }
-}
 bool shadow_p1() { return render::shadow_p1(); }
 void set_shadow_p1(bool on) {
     const bool was = render::shadow_full_mask();
@@ -2129,6 +2327,18 @@ void set_shadow_p1(bool on) {
     if (render::shadow_full_mask() != was) {
         gfxdk::invalidate_shader_variants();
         LOG("[shadow] P1 full-resolution shadow mask %s (from the next frames)", on ? "on" : "off");
+    }
+}
+bool shadow_lod() { return render::shadow_lod(); }
+bool shadow_lod_available() { return render::shadow_lod_available(); }
+void set_shadow_lod(bool on) {
+    const bool was = render::shadow_lod_effective();
+    render::set_shadow_lod(on);
+    if (render::shadow_lod_effective() != was) {
+        gfxdk::invalidate_shader_variants();
+        LOG("[shadow] LOD min-depth middle/far %s (effective %s, stability %s, available %s)",
+            on ? "requested" : "off", render::shadow_lod_effective() ? "on" : "off",
+            render::shadow_stability() ? "on" : "off", render::shadow_lod_available() ? "yes" : "no");
     }
 }
 int shadow_diag_mask() { return render::shadow_diag_mask(); }

@@ -36,6 +36,7 @@
 #include "batch_dk.h"
 #include "dk_capture.h"
 #include "dk_shaders.h"
+#include "dk_shadow_lod.h"
 #include "dk_surfaces.h"
 #include "dk_sync.h"
 #include "gfx/renderer.h"
@@ -276,6 +277,7 @@ uint32_t g_frameDraws = 0;    // draws executed in the frame being recorded: the
 // the draw being prepared: renders the GamePad picture; its targets' internal resolution
 bool g_gamepadDrawing = false;
 float g_drawScale = 1.0f;
+Surface* g_lastShadowMap = nullptr;  // shadow map source for the min-depth LOD fill
 bool g_drawSamplesRendered = false;  // it samples a texture the GPU rendered
 bool g_drawDepthWrites = false;      // it writes its depth buffer (depth writes or a stencil test on)
 bool g_drawSamplesBoundDepth = false;  // it samples its bound depth buffer in place (dk_sync.h)
@@ -666,6 +668,14 @@ bool prepare_stage(const uint32_t* r, Shader* sh, const std::array<Surface*, 8>&
         out.tex[slot] = dkMakeTextureHandle(view, smp);
         out.texMask |= 1u << slot;
         scene_report::texture_bind(s->addr, s->width, s->height);  // (the scene report; a no-op while off)
+    }
+    if (!sh->vertex && sh->shadowLodSlot >= 0) {
+        const int slot = sh->shadowLodSlot;
+        const uint32_t lodTex = shadow_lod_texture();
+        if (slot < kMaxSamplers && lodTex) {
+            out.tex[slot] = dkMakeTextureHandle(lodTex, kShadowLodSamplerId);
+            out.texMask |= 1u << slot;
+        }
     }
     lap.sub(g_res.textureNs);
     return true;
@@ -2714,6 +2724,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
         // middle/far render at the player's scale into the lower-left sub-rect (the mask scales
         // their UV by the matching ratio).
         g_drawScale = render::shadow_layer_scale(int(depthSlice));
+        g_lastShadowMap = depth;
     } else if (depth && depth->scale != g_drawScale) {
         log_once(0x5CA1E000u ^ depth->addr, "[dk] draw with targets at different internal resolutions: %s",
                  trace_name(depth) + " at " + std::to_string(depth->scale) + ", color at " + std::to_string(g_drawScale));
@@ -2851,6 +2862,10 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     g_traceVertices.clear();
     if (g_capture) capture_draw_begin();
     lap.sub(g_res.targetNs);  // (the scissor)
+    // Conservative min-depth half-resolution LOD for middle/far: build once per frame before the
+    // mask draw's resources are packed (the custom pass forgets the draw state).
+    if (!depthOnly && ps->shadowLodSlot >= 0 && render::shadow_lod_effective())
+        shadow_lod_frame(g_lastShadowMap);
     if (depthOnly) stages[kPixelStage].texMask = stages[kPixelStage].uboMask = 0;
     if (!prepare_stage(r, vs, colors, depth, stages[kVertexStage], lap) ||
         (!depthOnly && !prepare_stage(r, ps, colors, depth, stages[kPixelStage], lap))) {

@@ -541,12 +541,6 @@ void tab_developer() {
              "own shadow resolution/crop/filter before those fixes, for an A/B test. Consistent shadow\n"
              "detail (Picture tab) still controls its crossfade and caster-bias scaling independently.\n"
              "Applies from the next shadow pass; saved.");
-        if (check("Shadow P0: flat-angle stability", gfxsw::shadow_p0(), &on)) {
-            gfxsw::set_shadow_p0(on);
-            hostui::post([on] { hostui::set(kKeyShadowP0, on ? "1" : "0"); });
-        }
-        help("P0 flat/steep-angle shimmer group: analytic receiver-plane footprint and per-tap\n"
-             "receiver-plane depth bias. Inert while Shadow stability improvements is off; saved.");
         if (check("Shadow P1: final-resolution mask chain", gfxsw::shadow_p1(), &on)) {
             gfxsw::set_shadow_p1(on);
             hostui::post([on] { hostui::set(kKeyShadowP1Mask, on ? "1" : "0"); });
@@ -555,6 +549,15 @@ void tab_developer() {
              "mask chain at 2x, so lit materials sample a 640x360 mask instead of 320x180.\n"
              "The primary 640x360 mask pass is unchanged (full 2x primary measured ~-30% fps).\n"
              "Inert while Shadow stability improvements is off; saved.");
+        if (check("Shadow LOD: min-depth half-resolution middle/far", gfxsw::shadow_lod(), &on)) {
+            gfxsw::set_shadow_lod(on);
+            hostui::post([on] { hostui::set(kKeyShadowLod, on ? "1" : "0"); });
+        }
+        help("LOD: builds a half-resolution Z16 min-depth map from the middle/far D16 layers\n"
+             "(512x512 at Original) and samples it when the full-res footprint exceeds 4 texels,\n"
+             "so the fixed 5-tap cross covers the chainsaw range. Min depth is conservative:\n"
+             "thin casters stay, shadows may be slightly thicker. Inert while Shadow stability\n"
+             "improvements is off; saved.");
     }
     heading("Shadow wave diagnostics (not saved)");
     {

@@ -29,10 +29,11 @@ void set_shadow_uniform(bool on);
 // crop + side/depth holds, near grid snap/depth hold, coarse-layer minimum filter box
 bool shadow_stability();
 void set_shadow_stability(bool on);
-bool shadow_p0();
-void set_shadow_p0(bool on);
 bool shadow_p1();  // final-resolution mask chain (default on)
 void set_shadow_p1(bool on);
+bool shadow_lod();  // min-depth half-resolution middle/far LOD (default on)
+void set_shadow_lod(bool on);
+bool shadow_lod_available();
 int shadow_diag_mask();
 bool shadow_diag(int bit);
 void set_shadow_diag(int bit, bool on);

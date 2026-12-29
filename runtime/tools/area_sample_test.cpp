@@ -458,10 +458,8 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const float strength = 1.00;") != std::string::npos);
     assert(src.find("const bool wwhdCoarseBox = true;") != std::string::npos);
     assert(src.find("const bool wwhdReceiverBias = true;") != std::string::npos);
-    assert(src.find("const bool wwhdPerTapBias = true;") != std::string::npos);
-    assert(src.find("grad = wwhdShadowGrad(dx, dy, dwdx, dwdy);") != std::string::npos);
     assert(src.find("p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") != std::string::npos);
-    assert(src.find("return w + clamp(dot(grad, o), -0.005, 0.005) - (2.0 / 65535.0);") != std::string::npos);
+    assert(src.find("wwhdPerTapBias") == std::string::npos);
     assert(src.find("if (wwhdReceiverBias && p.z < 1.5)") == std::string::npos);
     assert(src.find("float floorBias = 2.0 / 65535.0;") != std::string::npos);
     assert(src.find("if (abs(det) < 1e-12) return floorBias;") != std::string::npos);
@@ -484,12 +482,10 @@ void test_shadow_filter_rewrite() {
     assert(rewrite_shadow_area(noBox, 1.0f / 1024.0f, low, 0.0f, false) == 2);
     assert(noBox.find("const bool wwhdCoarseBox = false;") != std::string::npos);
     assert(noBox.find("const bool coarse = wwhdCoarseBox;") == std::string::npos);
-    assert(noBox.find("const bool wwhdPerTapBias = false;") != std::string::npos);
     // Consistent shadow detail off bakes the receiver-plane bias off (A/B).
     std::string noBias = mask;
     assert(rewrite_shadow_area(noBias, 1.0f / 1024.0f, low, 0.0f, true, low, 1.0f, false) == 2);
     assert(noBias.find("const bool wwhdReceiverBias = false;") != std::string::npos);
-    assert(noBias.find("const bool wwhdPerTapBias = false;") != std::string::npos);
     assert(src.find("vec2 dx = dUvX * texels;") != std::string::npos && src.find("vec2 dy = dUvY * texels;") != std::string::npos);
     assert(src.find("return wwhdShadowKernel(t, wwhdShadowLayerUv(p), dFdx(baseUv), dFdy(baseUv), dFdx(p.w), dFdy(p.w));") != std::string::npos);
     assert(src.find("float wwhdShadowKernelNear(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy)") != std::string::npos);
@@ -510,23 +506,24 @@ void test_shadow_filter_rewrite() {
     assert(src.find("wwhdShadowWide(textureUnitPS1, vec4(intBitsToFloat(R3i.x),intBitsToFloat(R3i.y),intBitsToFloat(R3i.z),intBitsToFloat(R3i.w)), vec2(intBitsToFloat(R127i.z), intBitsToFloat(R127i.w)))") != std::string::npos);
     assert(src.find("texture(textureUnitPS1") == std::string::npos);
     assert(src.find("wwhdShadowWideD") != std::string::npos && src.find("wwhdShadowProject") == std::string::npos);
-    // NEW-1 analytic footprint path: present when the receiver rewrite ran (stability on).
-    std::string analyticMask = mask;
-    analyticMask.insert(analyticMask.find("void main() {") + std::strlen("void main() {\n"),
-                        "vec3 wwhdReceiverPdX = vec3(0.0); vec3 wwhdReceiverPdY = vec3(0.0); float wwhdReceiverPlane = 0.0;\n");
-    assert(rewrite_shadow_area(analyticMask, 1.0f / 1024.0f, low) == 2);
-    assert(analyticMask.find("wwhdShadowAnalyticDx") != std::string::npos);
-    assert(analyticMask.find("wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[6]") != std::string::npos);
-    assert(analyticMask.find("wwhdShadowWideD(textureUnitPS1") != std::string::npos);
-    assert(analyticMask.find("wwhdShadowWide(textureUnitPS1") == std::string::npos);
-    // P0 sub-option toggle: per-tap off bakes the legacy centre bias. The wide kernel always
-    // follows the footprint's major eigen-axis.
+    assert(src.find("wwhdShadowLod") == std::string::npos);
+    // Conservative min-depth half-resolution LOD map for middle/far: adds the synthetic compare
+    // sampler and a half-resolution coarse kernel, dispatched only above the full-res footprint cap.
+    std::string lodMask = mask;
+    assert(rewrite_shadow_area(lodMask, 1.0f / 2048.0f, high, 0.0f, true, low, 0.5f, true, 0.0f, true, 512.0f,
+                               4.0f) == 2);
+    assert(lodMask.find("TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArrayShadow wwhdShadowLod;") != std::string::npos);
+    assert(lodMask.find("float wwhdShadowKernelCoarseLod(sampler2DArrayShadow t") != std::string::npos);
+    assert(lodMask.find("wwhdShadowKernelCoarseLod(wwhdShadowLod, lp, dUvX, dUvY, dwdx, dwdy)") != std::string::npos);
+    assert(lodMask.find("const float ts = 0.001953125;") != std::string::npos);  // 1 / 512
+    assert(lodMask.find("const float texels = 512;") != std::string::npos);
+    assert(lodMask.find("if (smax > 4) {") != std::string::npos);
+    assert(lodMask.find("vec4 lp = vec4(p.xy / wwhdCoarseUvRatio, p.z - 1.0, p.w);") != std::string::npos);
+    // The wide kernel follows the footprint's major eigen-axis; no analytic/P0 path.
     assert(src.find("axis = normalize(v);") != std::string::npos);
     assert(src.find("float eu = length(vec2(dx.x, dy.x));") == std::string::npos);
-    std::string legacyBias = mask;
-    assert(rewrite_shadow_area(legacyBias, 1.0f / 1024.0f, low, 0.0f, true, low, 1.0f, true, 0.0f, false) == 2);
-    assert(legacyBias.find("const bool wwhdPerTapBias = false;") != std::string::npos);
-    assert(legacyBias.find("p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);") != std::string::npos);
+    assert(src.find("wwhdShadowAnalytic") == std::string::npos);
+    assert(src.find("wwhdReceiverPdX") == std::string::npos);
 
     // The normal-offset-removed variant is the same lookup shape and also rewrites.
     std::string noNormal = mask;
@@ -588,16 +585,6 @@ void test_shadow_filter_rewrite() {
     assert(cross.find("R3i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("R0i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("texture(textureUnitPS1") == std::string::npos);
-    // NEW-1 combined with crossfade.
-    std::string analyticCross = crossMask;
-    analyticCross.insert(analyticCross.find("void main() {") + std::strlen("void main() {\n"),
-                         "vec3 wwhdReceiverPdX = vec3(0.0); vec3 wwhdReceiverPdY = vec3(0.0); float wwhdReceiverPlane = 0.0;\n");
-    assert(rewrite_shadow_area(analyticCross, 1.0f / 1024.0f, low, kShadowCrossfadeBand) == 2);
-    assert(analyticCross.find("wwhdShadowProjDeriv(wwhdReceiverPdX, uf_remappedPS[6]") != std::string::npos);
-    assert(analyticCross.find("wwhdPrimDx = wwhdAn0x.xy") != std::string::npos);
-    assert(analyticCross.find("wwhdShadowWideD(textureUnitPS1, vec4(intBitsToFloat(R3i.x)") != std::string::npos);
-    assert(analyticCross.find("all(equal(wwhd_q2, wwhd_q1)) ? wwhd_s1 : wwhdShadowWideD(") != std::string::npos);
-    assert(analyticCross.find("vec2 wwhdDx0 = dFdx(wwhdProj0.xy);") != std::string::npos);
     // Middle/far crossfade (stability option on, Consistent shadow detail off): only layers 1/2,
     // the median threshold, the second cascade projection, and the middle-side lit fallback.
     std::string farCross = crossMask;
@@ -672,16 +659,11 @@ void test_shadow_receiver() {
     std::string src = mask(true, true, true);
     assert(rewrite_shadow_receiver(src));
     assert(src.find("ivec4 R4i = ivec4(0);\nfloat wwhdCenterDepth = 0.0; vec3 wwhdReceiverN = "
-                    "vec3(0.0); float wwhdReceiverValid = 0.0; vec3 wwhdReceiverPdX = vec3(0.0); vec3 wwhdReceiverPdY = vec3(0.0); float wwhdReceiverPlane = 0.0;") != std::string::npos);
-    assert(src.find("wwhdReceiverPdX = wwhdZ0 * (") != std::string::npos);
-    assert(src.find("wwhdReceiverPlane = 1.0;") != std::string::npos);
-    // Analytic footprint off (P0 toggle): receiver depth/normal fix still applies, no analytic vars.
-    std::string noAnalytic = mask(true, true, true);
-    assert(rewrite_shadow_receiver(noAnalytic, false));
-    assert(noAnalytic.find("wwhdReceiverPdX") == std::string::npos);
-    assert(noAnalytic.find("wwhdReceiverPlane") == std::string::npos);
-    assert(noAnalytic.find("wwhdCenterDepth = mix(mix(wd00") != std::string::npos);
-    assert(noAnalytic.find("PV1iz = floatBitsToInt(wwhdCenterDepth);") != std::string::npos);
+                    "vec3(0.0); float wwhdReceiverValid = 0.0;") != std::string::npos);
+    assert(src.find("wwhdReceiverPdX") == std::string::npos);
+    assert(src.find("wwhdReceiverPlane") == std::string::npos);
+    assert(src.find("wwhdCenterDepth = mix(mix(wd00") != std::string::npos);
+    assert(src.find("PV1iz = floatBitsToInt(wwhdCenterDepth);") != std::string::npos);
     assert(src.find(gather.substr(0, gather.size() - 1) + "\n{\n    vec2 wwhdUV") != std::string::npos);
     assert(src.find("wwhdCenterDepth = mix(mix(wd00, wd10, wwhdF.x), mix(wd01, wd11, wwhdF.x), wwhdF.y);") !=
            std::string::npos);

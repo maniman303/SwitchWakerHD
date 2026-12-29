@@ -92,15 +92,22 @@ void set_shadow_uniform(bool on) { g_shadowUniform.store(on, std::memory_order_r
 std::atomic<bool> g_shadowStability{true};
 bool shadow_stability() { return g_shadowStability.load(std::memory_order_relaxed); }
 void set_shadow_stability(bool on) { g_shadowStability.store(on, std::memory_order_relaxed); }
-// P0 flat/steep-angle shadow group (Dev tab A/B, on by default, gated under stability).
-std::atomic<bool> g_shadowP0{true};
-bool shadow_p0() { return g_shadowP0.load(std::memory_order_relaxed); }
-void set_shadow_p0(bool on) { g_shadowP0.store(on, std::memory_order_relaxed); }
 // P1 final-resolution shadow mask chain (Dev tab A/B, on by default, gated under stability):
 // raises the 320x180/160x90 mask-chain levels to 2x so materials sample a 640x360 mask.
 std::atomic<bool> g_shadowP1{true};
 bool shadow_p1() { return g_shadowP1.load(std::memory_order_relaxed); }
 void set_shadow_p1(bool on) { g_shadowP1.store(on, std::memory_order_relaxed); }
+// Conservative min-depth half-resolution LOD map for middle/far. On by default under stability;
+// WWHD_SHADOW_LOD=0 disables for an A/B test.
+std::atomic<bool> g_shadowLod{[] {
+    const char* e = std::getenv("WWHD_SHADOW_LOD");
+    return !(e && *e == '0');
+}()};
+bool shadow_lod() { return g_shadowLod.load(std::memory_order_relaxed); }
+void set_shadow_lod(bool on) { g_shadowLod.store(on, std::memory_order_relaxed); }
+std::atomic<bool> g_shadowLodAvailable{false};
+bool shadow_lod_available() { return g_shadowLodAvailable.load(std::memory_order_relaxed); }
+void set_shadow_lod_available(bool available) { g_shadowLodAvailable.store(available, std::memory_order_relaxed); }
 std::atomic<int> g_shadowDiag{0};
 int shadow_diag_mask() { return g_shadowDiag.load(std::memory_order_relaxed); }
 bool shadow_diag(int bit) { return (shadow_diag_mask() & bit) != 0; }

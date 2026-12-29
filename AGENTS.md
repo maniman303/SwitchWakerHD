@@ -150,7 +150,8 @@ After a crash the server is gone with the game: ask the user to start it again, 
 
 Options and A/B switches for a test go into the in-game menu (Dev tab, behind its "Show developer options" checkbox), not into
 `settings.ini`'s `[dev]` section; `[dev]` is for developer variables read at start (docs/switch-port.md,
-"Rule for test builds").
+"Rule for test builds"). **Every A/B-testable option must have a switch in the Dev tab** — either the shared switch that
+gates it or a unique checkbox; an env/[dev] variable or debug-server command alone is not enough.
 
 ### Without the console: Eden
 
