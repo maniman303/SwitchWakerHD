@@ -219,6 +219,18 @@ inline void shadow_crop_snap_center(const ShadowCropState& state, const ShadowCr
     }
 }
 
+// Shadow maps are D16: snapping the depth projection's translation to whole normalized-depth
+// steps keeps the quantization grid world-fixed while the cascade follows the camera. Otherwise
+// the depth offset slides continuously as the player moves, every caster texel's D16 value
+// re-rounds at a different phase, and the compare contour (the shadow edge) crawls.
+inline constexpr float kShadowDepthStep = 2.0f / 65535.0f;  // one D16 step in clip-z
+inline float shadow_crop_snap_depth_translation(float trans_z) {
+    if (!std::isfinite(trans_z)) return trans_z;
+    const double q = std::floor(double(trans_z) / double(kShadowDepthStep) + 0.5);
+    const float out = float(q * double(kShadowDepthStep));
+    return std::isfinite(out) ? out : trans_z;
+}
+
 // Patch the cropped projection (correction * light projection, row-major 4x4) to the full-slice
 // crop: centre (already snapped by shadow_crop_snap_center), side in clip x/y, depth centred on
 // the full-slice z bounds with `depth_span` (or the slice's own depth when 0/invalid). The span
@@ -239,7 +251,7 @@ inline bool shadow_crop_patch_projection(const ShadowCropBounds& b, const float 
     float span = b.depth;
     if (have_z && depth_span > 0.0f && std::isfinite(depth_span)) span = std::max(b.depth, depth_span);
     const float scale_z = have_z ? 2.0f / span : 1.0f;
-    const float trans_z = have_z ? -(b.max_z + b.min_z) / span : 0.0f;
+    const float trans_z = have_z ? shadow_crop_snap_depth_translation(-(b.max_z + b.min_z) / span) : 0.0f;
     for (int c = 0; c < 4; c++) {
         out[0 * 4 + c] = scale_xy * projection[0 * 4 + c] + trans_x * projection[3 * 4 + c];
         out[1 * 4 + c] = scale_xy * projection[1 * 4 + c] + trans_y * projection[3 * 4 + c];

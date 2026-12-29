@@ -123,8 +123,11 @@ reconstruction, crop/holds) under **Shadow stability improvements**; continuity 
   live camera-derived map state (`mDiameter` changed with camera boom/height/far split as
   the player moved, re-rasterising the far map every frame and making static shadow
   staircases crawl). Under the stability switch it now uses the same rotation-invariant
-  diameter ladder hold and host-grid anchor/snap as middle; no GPU cost, fixes the
-  player-movement-only crawling clue. Player visual check pending.
+  diameter ladder hold and host-grid anchor/snap as middle; no GPU cost. Follow-up walk
+  trace showed the remaining movement: depth projection translation `cp[11]` changed
+  continuously (~3-6 D16 LSB per step) while x/y stayed locked. Added
+  `shadow_crop_snap_depth_translation` (snap depth translation to whole `2/65535` clip-z
+  steps) for near and mode-2 cascades; zero GPU cost. Player visual check pending.
 
 ---
 

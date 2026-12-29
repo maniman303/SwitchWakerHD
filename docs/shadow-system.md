@@ -19,7 +19,8 @@ Dev tab (behind **Show developer options**) has **Shadow stability improvements*
 gates the stability work as one A/B switch: static near-only 2x resolution, full-slice mode-2
 crop geometry with side/depth holds and grid anchor, near mode-1 x/y extent hold/grid snap/
 depth hold, coarse/fixed lookup boxes, primary-mask receiver center-depth/normal fix, analytic
-receiver-plane footprint, fixed map-axis bounded kernel and per-tap receiver bias. It also has
+receiver-plane footprint, footprint-eigen-axis bounded anisotropic kernel (fixed 5-texel box
+below its threshold) and per-tap receiver bias. It also has
 two saved default-on group toggles gated under it: **Shadow P0: flat-angle stability**
 (`switchShadowP0`) and **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask`;
 debug server `shadowp1 [0|1]`), which renders the 160x90/320x180 downsample levels of the
@@ -183,6 +184,10 @@ Contract summary:
   centre + held depth span (`farCoverage`, `78092bbf`), host-grid anchored; under
   **Consistent shadow detail** far slice uses middle's normalized bias scale and draws
   world/extra lists.
+- **Depth quantization snap (2026-12-29):** all cascades snap the depth projection
+  translation to whole D16 steps (`shadow_crop_snap_depth_translation`, `2/65535` clip z),
+  so the 16-bit depth grid is world-fixed like the x/y host-texel grid and does not re-round
+  continuously while the player moves.
 - **60 fps split/fade interpolation**: on blended pass while `g_in_shadow_pass` and
   `split_blend_on()` (environment `WWHD_INTERP_SHADOW_SPLIT` not 0, interp bit 16), hooks read
   current splits (`+0x254/+0x264`) or fades (`+0x1D4`), keep per-surface/per-env `SplitRec`

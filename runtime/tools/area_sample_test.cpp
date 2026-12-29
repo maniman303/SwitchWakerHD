@@ -446,7 +446,7 @@ void test_shadow_filter_rewrite() {
     assert(src.find("float wwhdShadowReceiverBias(vec2 dx, vec2 dy, float dwdx, float dwdy, float radius)") < src.find("void main("));
     assert(src.find("const float texels = 1024;") != std::string::npos);
     assert(src.find("const int taps = 8;") != std::string::npos);
-    assert(src.find("const int minorTaps") == std::string::npos);
+    assert(src.find("const int minorTaps = 2;") != std::string::npos);
     assert(src.find("const float strength = 1.00;") != std::string::npos);
     assert(src.find("const bool wwhdCoarseBox = true;") != std::string::npos);
     assert(src.find("const bool wwhdReceiverBias = true;") != std::string::npos);
@@ -465,11 +465,12 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const bool box5 = wwhdCoarseBox && p.z < 1.5;") != std::string::npos);
     assert(src.find("if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, grad, ts);") != std::string::npos);
     assert(src.find("wide = mix(wwhdShadowBox(t, p, grad, ts), wide, w);") != std::string::npos);
-    assert(src.find("float eu = length(vec2(dx.x, dy.x));") != std::string::npos);
-    assert(src.find("float ev = length(vec2(dx.y, dy.y));") != std::string::npos);
-    assert(src.find("int gridN = (taps >= 12) ? 4 : 3;") != std::string::npos);
-    assert(src.find("bool alongU = eu >= ev;") != std::string::npos);
-    assert(src.find("axis = normalize(v)") == std::string::npos);
+    assert(src.find("axis = normalize(v);") != std::string::npos);
+    assert(src.find("float eu = length(vec2(dx.x, dy.x));") == std::string::npos);
+    assert(src.find("float ev = length(vec2(dx.y, dy.y));") == std::string::npos);
+    assert(src.find("int gridN = (taps >= 12) ? 4 : 3;") == std::string::npos);
+    assert(src.find("bool alongU = eu >= ev;") == std::string::npos);
+    assert(src.find("axis = normalize(v);") != std::string::npos);
     // The Dev tab's shadow stability option can bake the coarse box off (A/B).
     std::string noBox = mask;
     assert(rewrite_shadow_area(noBox, 1.0f / 1024.0f, low, 0.0f, false) == 2);

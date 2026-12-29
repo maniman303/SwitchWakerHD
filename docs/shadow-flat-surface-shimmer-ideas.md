@@ -19,6 +19,30 @@ windfall 30.00 / dragonroost 29.80 fps at stock clocks, Outset village 28.74 fps
 branch/footprint evaluation used device logs/config plus `shadowtrace` matrix capture instead
 of a throwaway GPU readback probe. Player visual approval of the flat/90° result is pending.
 
+**Current status and next ideas (2026-12-29):**
+- **On by default now:** P1 final-resolution mask chain (scales the 160x90/320x180 downsample
+  levels to 2x; materials sample 640x360; Outset village 27.92 -> 27.80 fps, -0.4%, GPU
+  ~25.6 -> ~26.8 ms); far-cascade side hold (rotation-invariant diameter ladder + host-grid
+  anchor); D16 depth-translation snap (`shadow_crop_snap_depth_translation`, `2/65535` clip z)
+  on all cascades; wide shadow lookup kernel now footprint-eigen-axis instead of fixed
+  map-axis grid (deployed, visual check pending).
+- **Ruled out by trace/AB:** x/y crop side/scale/origin drift, far live side, depth
+  quantization phase, 960x540 post buffer / mask-chain downsample, receiver normal offset,
+  fixed-box-only changes. Standing vs walking trace: projections x/y and held sides matched
+  once far hold + depth snap landed; remaining artifact is shadow-map sampling.
+- **Working root cause:** anisotropic minification aliasing of the binary D16 compare map.
+  deko3d compare samplers get no hardware anisotropic filtering (`maxAnisotropy` is excluded
+  for compare in `descriptors.cpp`) and the shadow map has one mip. The software kernel is
+  capped at ~9/13 texels major support (12 taps near 2048, 8 taps middle/far 1024, spacing
+  <= 1 texel, 2 minor rows); grazing footprints can exceed that, so moving edges crawl.
+- **Next levers, in order:** (1) player check + stock-clock perf toggle of the eigen-axis
+  kernel; (2) if residual at extreme grazing, raise bounded tap support for large smax
+  (e.g. near 16/20 taps or 4 minor rows, spacing <= 1) only for pixels over the current cap,
+  measure perf; (3) prefiltered shadow visibility/coverage mip or VSM/ESM fallback (compare
+  sampler one mip/no aniso; extra target/pass/bandwidth, perf-gated); (4) if movement is
+  still tied to moving caster silhouettes (Link), caster-side coverage/alpha or sub-texel
+  edge-fit PCF. Temporal accumulation remains rejected for ghosting/cost.
+
 **P1 result: FAILED and reverted (2026-12-28).** The whole P1 group (NEW-6 near fixed axes,
 PREP-2 rectangular crop, PREP-1 middle/far 2x, NEW-7 weighted plane-fit normal, PREP-9 alpha
 bias, PREP-13 split/cull alignment, PREP-14 split hold) was built, deployed and reverted
@@ -161,6 +185,19 @@ this, and whether the port's rendering has a general steep-angle problem beyond 
    did nothing (map orientation does not change texel world size), and `nobox` did nothing
    (the fixed box was not the limiter there).
 
+**Anisotropic filter cause (2026-12-29): the P0 wide kernel was the remaining anti-aliasing
+bug.** At grazing angles the shadow-map footprint is anisotropic and usually diagonal in
+map UV. The P0 fixed map-axis wide kernel used U/V extents (`eu`,`ev`) and, when both
+exceeded 2 texels (any diagonal footprint), selected a 3x3/4x4 grid whose per-axis spacing
+was clamped to 1 texel: only ~5 texels of support regardless of footprint size, and along
+map axes instead of the footprint's major eigenvector. Every moving shadow edge therefore
+undersampled its own footprint and its steps crawled like a chainsaw chain; the deko3d
+compare sampler also has no hardware anisotropic filtering (maxAnisotropy is excluded for
+compare samplers) and the shadow map has one mip. Fix (2026-12-29): the wide kernel now
+always uses the footprint's major/minor eigen-axis with spacing `<=1` and support tied to
+`smax/smin` (analytic receiver-plane derivatives stay on under P0); the fixed 5-texel box
+still covers small footprints. This is a real anti-aliasing fix, not a map-state hold.
+
 **Movement clue (2026-12-29): the staircase moves only while the player moves, and is
 stable when standing.** That points at a continuously changing crop/map state rather than
 the mask chain: the far/actor cascade (view 2) was the one cascade whose crop side stayed
@@ -171,6 +208,15 @@ stability switch (2026-12-29): far now uses the same rotation-invariant diameter
 (`shadow_crop_apply`) and host-grid anchor/snap as middle, with coverage margin;
 `shadow_crop.h`/`interp_fx.cpp` `hook_027C8270` far branch. The old `fullmask`/P1 mask-chain
 work did not affect this because the mask chain was not the moving state.
+Follow-up trace during an automated 2 s walk (2026-12-29): all three cascades' x/y side,
+scale and whole-texel origin matched; the far side hold worked, but the depth projection
+translation `cp[11]` changed continuously every step (~3-6 D16 LSB per step). The x/y grid
+is world-locked, but the D16 depth grid was not: every caster texel's stored D16 depth
+re-rounded at a moving phase as the player walked, moving the compare contour (shadow edge
+teeth) while the camera translated. Fix: `shadow_crop_snap_depth_translation` snaps the
+depth projection translation to whole normalized-depth steps (`2/65535` clip z) for all three
+cascades (near manual z patch and mode-2 `shadow_crop_patch_projection`), keeping the D16
+depth grid world-fixed like the x/y host-texel grid. Zero GPU cost.
 
 Scope: **when the shadow-receiving surface is seen at a shallow/grazing camera angle (low
 camera), the shadow edges stair-step and shimmer, especially while the player moves; the same
@@ -216,7 +262,7 @@ receiver error**, and stabilised the lookup for thin moving casters:
 | Crop geometry | Mode-2 side = full-slice 3D diameter × 1.06, held 8-step ladder (1.25 headroom, 45-step window); near mode-1 x/y extents held (1.0 headroom); depth spans held on diameter need (1.5 headroom, 90-step window); centres world-fixed host-grid anchored/snapped. Far keeps game side, full-slice centre + held depth span. |
 | Caster bias | Fixed world-space constant reference (`kShadowBiasReferenceSpan = 790`) under stability; slope geometry-derived (`nearPixels/1024`, middle side ratio × `basePixels/1024`); far uses middle's normalized scale; receiver-plane bias 2-LSB D16 floor. |
 | Mask receiver | `rewrite_shadow_receiver` (stability): 3x3 `texelFetch` center-bilinear receiver depth from scene depth + rebuilt center normal (fixes 960x540 mask vs 1280x720 depth 4/3-grid corner/center mismatch). |
-| Mask filter | Fixed 3x3-tap / 5-texel tent `wwhdShadowBox5` for **near/middle**, `smax <= 4`, blended to footprint kernel over 4..5. Far fixed 3x3-host-texel box (`wwhdShadowBox`, 4 bilinear compares) for `smax <= 2.5`, blended over 2.5..3.5. Above (near/middle `smax > 4..5`, far `> 2.5..3.5`) the **view-dependent eigen-axis footprint kernel** runs (SVD of `dFdx/dFdy(baseUv)`, taps along major eigenvector, width `2 + strength*(smax-2)`, optional minor rows). |
+| Mask filter | Fixed 3x3-tap / 5-texel tent `wwhdShadowBox5` for **near/middle**, `smax <= 4`, blended to footprint kernel over 4..5. Far fixed 3x3-host-texel box (`wwhdShadowBox`, 4 bilinear compares) for `smax <= 2.5`, blended over 2.5..3.5. Above (near/middle `smax > 4..5`, far `> 2.5..3.5`) the **footprint eigen-axis kernel** runs (analytic receiver-plane footprint, taps along major eigenvector, width `2 + strength*(smax-2)`, optional minor rows; fixed map-axis grid removed 2026-12-29). |
 | Duplicate compare | Equal dithered UVs (`mNoiseWidth` measured **0** console) reuse first filtered result. |
 | Cascades | 60 fps blended passes interpolate splits/fades; `shadow_uniform()` enables near/middle crossfade (±10% split 1), far world/extra caster lists, far bias alignment, receiver bias; middle/far mask crossfade **disabled** (`farCrossfade = 0`). |
 | Mask chain | Guest 960x540 mask → 3-tap screen Gaussian → half-res shrink/blur/enlarge (240x135/480x270). Depth-aware `shadow_edges`/`shadow_rims` twins in `area_sample.h` are Vulkan-only, not deko/Switch. |

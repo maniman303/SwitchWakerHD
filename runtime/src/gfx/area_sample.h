@@ -1014,7 +1014,12 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     const bool analytic = src.find("wwhdReceiverPdX") != std::string::npos &&
                           src.find("wwhdReceiverPdY") != std::string::npos &&
                           src.find("wwhdReceiverPlane") != std::string::npos;
-    const bool fixed_kernel = coarse_box && fixed_axis;
+    // Grazing footprints are anisotropic and often diagonal in shadow-map UV: align the wide
+    // kernel with the footprint's major eigen-axis. The fixed map-axis grid under-sampled
+    // diagonal footprints (its 4x4 taps span only 5 texels, moving teeth followed the edge);
+    // keep fixed boxes for small footprints below, but the wide kernel must follow smax/smin.
+    (void)fixed_axis;
+    const bool fixed_kernel = false;
     const bool per_tap = coarse_box && receiver_bias && per_tap_bias;
     const std::string from = "texture(textureUnitPS" + unit + ", vec4(";
     // Both the normal-offset form (20.0 * normal shadow term) and the normal-offset-removed variant

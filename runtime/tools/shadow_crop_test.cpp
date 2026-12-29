@@ -500,6 +500,14 @@ int main() {
         assert(cp[10] == keep10 && cp[11] == keep11);
         assert(!shadow_crop_patch_projection_xy(b, identity, 0.0f, 4.0f, 0.0f, 0.0f, cp));
         assert(!shadow_crop_patch_projection_xy(b, identity, 8.0f, std::nanf(""), 0.0f, 0.0f, cp));
+        // Depth translation snaps to whole D16 steps (world-fixed depth quantization grid).
+        const float z0 = shadow_crop_snap_depth_translation(-9.00012f);
+        const float z1 = shadow_crop_snap_depth_translation(-9.00019f);
+        assert(close(z0 / kShadowDepthStep, std::round(z0 / kShadowDepthStep), 1e-4f));
+        assert(close(z1 / kShadowDepthStep, std::round(z1 / kShadowDepthStep), 1e-4f));
+        float cpz[16] = {0.01f, 0, 0, 5.0f, 0, 0.02f, 0, -7.0f, 0, 0, -0.003f, -9.0f, 0, 0, 0, 1};
+        assert(shadow_crop_patch_projection(b, identity, 8.0f, 1.0f, -2.0f, cpz, 400.0f));
+        assert(close(cpz[11] / kShadowDepthStep, std::round(cpz[11] / kShadowDepthStep), 1e-4f));
     }
 
     // ---- a stable band holds the side; a real drop settles to the headroom ladder

@@ -1510,19 +1510,18 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const float farCrossfade = 0.0f;
             const bool coarseBox = stability;
             const bool receiverBias = render::shadow_uniform();
-            const bool fixedAxisOn = p0On;
             const bool perTapOn = p0On && receiverBias;
             const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
                                                                        crossfade, coarseBox, baseFilter, coarseRatio,
                                                                        receiverBias, farCrossfade, p0On, p0On);
             LOG("[shadow-filter] sun mask built-in footprint filter: near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
-                "far crossfade %s, coarse box %s, receiver bias %s, fixed axis %s, analytic footprint %s, "
+                "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, analytic footprint %s, "
                 "per-tap bias %s, normal offset off %s, diag 0x%X, %zu bytes",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps, double(baseFilter.strength), allocPixels, filtered,
                 crossfade > 0.0f ? "10%" : "off", farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off",
-                receiverBias ? "on" : "off", fixedAxisOn ? "on" : "off",
+                receiverBias ? "on" : "off",
                 (p0On && receiverApplied) ? "on" : "off", perTapOn ? "on" : "off",
                 normalOffsetOff ? "on" : "off", diagBits, glsl.size());
         } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&

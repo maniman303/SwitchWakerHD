@@ -3728,7 +3728,7 @@ extern "C" void hook_027C8270(Cpu* c) {
                     if (held_depth > 0.0f && std::isfinite(held_depth) && held_depth >= need_depth) {
                         const float sign = cp[10] > 0.0f ? 1.0f : -1.0f;
                         const float new_scale = sign * 2.0f / held_depth;
-                        const float new_trans = -new_scale * cz;
+                        const float new_trans = render::shadow_crop_snap_depth_translation(-new_scale * cz);
                         stf32(ctx + kShadowCtxCroppedProjection + 10 * 4, new_scale);
                         stf32(ctx + kShadowCtxCroppedProjection + 11 * 4, new_trans);
                         if (state.held_depth != before)
