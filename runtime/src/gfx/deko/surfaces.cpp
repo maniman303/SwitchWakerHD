@@ -1588,24 +1588,6 @@ bool same_2d_class(const Surface* a, const Surface* b) {
 }
 }  // namespace
 
-// temporary moment-shadow prototype: 2D-engine linear blit of each 2x2 mip step for both layers
-bool blit_moment_proto_mips(SurfaceImage& img, uint32_t size, uint32_t levels) {
-    if (!img.valid || levels < 2) return false;
-    sync_transfer_begin(true);  // the fill's raw draw is not in work_counter(): wait for it before the 2D blits
-    for (uint32_t layer = 0; layer < img.layers; layer++) {
-        for (uint32_t l = 1; l < levels; l++) {
-            DkImageView sv = transfer_view(img, l - 1), dv = transfer_view(img, l);
-            sv.layerOffset = dv.layerOffset = uint16_t(layer);
-            const uint32_t sw = std::max(1u, size >> (l - 1)), dw = std::max(1u, size >> l);
-            const DkImageRect sr = {0, 0, 0, sw, sw, 1};
-            const DkImageRect dr = {0, 0, 0, dw, dw, 1};
-            dkCmdBufBlitImage(R.cmd, &sv, &sr, &dv, &dr, DkBlitFlag_FilterLinear, 0);
-        }
-    }
-    transfer_end();
-    return true;
-}
-
 bool blit(Surface* src, uint32_t srcLevel, uint32_t srcLayer, uint32_t sw, uint32_t sh, Surface* dst, uint32_t dstLevel,
           uint32_t dstLayer, uint32_t dw, uint32_t dh) {
     if (!src || !dst || !src->img.valid || !dst->img.valid) return false;

@@ -33,10 +33,6 @@ bool shadow_p0();
 void set_shadow_p0(bool on);
 bool shadow_p1();  // final-resolution mask chain (default on)
 void set_shadow_p1(bool on);
-bool shadow_p3();  // P3 prefiltered middle/far shadows (moment maps; default off initially)
-void set_shadow_p3(bool on);
-bool shadow_p3_available();
-void set_shadow_p3_available(bool available);
 int shadow_diag_mask();
 bool shadow_diag(int bit);
 void set_shadow_diag(int bit, bool on);

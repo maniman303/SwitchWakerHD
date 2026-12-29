@@ -53,8 +53,6 @@ constexpr const char* kKeyShadowP0 = "switchShadowP0";
 // Dev tab P1 final-resolution shadow mask chain (on by default, gated under stability): "0" off.
 // (switchShadowP1 is an old inert key from the reverted P1 group; never read)
 constexpr const char* kKeyShadowP1Mask = "switchShadowP1Mask";
-// Dev tab P3 prefiltered middle/far shadow moments (off by default initially, gated under stability): "1" on, "0" off
-constexpr const char* kKeyShadowP3Moments = "switchShadowP3Moments";
 constexpr const char* kKeyAmbientOcclusion = "switchAmbientOcclusion";  // "1" on (the default), "0" off (gfxsw::skip_ao)
 constexpr const char* kKeyAnisoLevel = "switchAnisoLevel";  // anisotropic filtering: 1 (off, the default), 2, 4, 8, 16
 constexpr const char* kKeyAniso = "switchAniso";  // the old on/off key: read only when switchAnisoLevel is absent ("1" = 16x), never written

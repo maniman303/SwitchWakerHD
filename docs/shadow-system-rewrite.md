@@ -1,9 +1,11 @@
 # Sun shadow system rewrite: world-stable, prefiltered middle/far shadows
 
-Status: **design proposal for review, 2026-12-29**. No implementation yet. Target: Switch deko3d
-720p/30 fps first; desktop renderers keep their existing path unless later ported deliberately.
-Primary prefiltered representation: **moment shadow maps (MSM, 4 moments)**; ESM is the cheap
-fallback to benchmark, VSM is not the default (see 3.1 and 8).
+Status: **failed experiment, 2026-12-29 — implemented as P3 and removed.** The P3 middle/far moment
+shadow implementation wobbled/deformed while the player moved and raised GPU load; it was removed from
+the code. This document is kept as the design record and analysis of why the approach failed. Target:
+Switch deko3d 720p/30 fps first; desktop renderers keep their existing path unless later ported
+deliberately. Primary prefiltered representation: **moment shadow maps (MSM, 4 moments)**; ESM is the
+cheap fallback to benchmark, VSM is not the default (see 3.1 and 8).
 
 ## 1. Problem and root cause (what we actually know)
 

@@ -53,7 +53,6 @@ struct alignas(64) Shader {
     VertexLayout* vtx = nullptr;   // vtxLayout.get() (draw.cpp, vertex shaders)
     ShaderStatus status = ShaderStatus::Pending;
     bool vertex = false;
-    bool sunShadowMask = false;  // the 2112-byte sun shadow mask program (Fix::GatherRays)
     bool scaleUniforms = false;  // reads uf_fragCoordScale / uf_texNScale (internal resolution, P3)
     // a pixel shader whose GLSL can change depth or stencil results or memory: it discards (kills, the alpha
     // test), writes gl_FragDepth, or stores to images. Without it, a draw with no color target needs no pixel
@@ -70,8 +69,6 @@ struct alignas(64) Shader {
     uint8_t texUnit[LATTE_NUM_MAX_TEX_UNITS];        // dec->textureUnitList
     uint8_t texSampler[LATTE_NUM_MAX_TEX_UNITS];     // by unit: dec->textureUnitSamplerAssignment, 0xFF = none
     uint32_t texCompare = 0;                         // bit per unit: dec->textureUsesDepthCompare
-    int8_t shadowMomentSlot = -1;                    // P3 moment map sampler (Vulkan binding 3) in deko slots
-    static constexpr int kShadowMomentBinding = 3;
     // (this fork, memory round 2) the last frame a draw used it (draw.cpp): variants idle for long are freed and
     // rebuilt from their translation record when drawn again (shaders_frame_start)
     uint32_t drawnFrame = 0;

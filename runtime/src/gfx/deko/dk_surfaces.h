@@ -72,7 +72,6 @@ constexpr uint32_t kPresentImageId = 0, kPresentLinearSamplerId = 1, kPresentNea
 // can be much larger than the HUD unit it is drawn in (the minimap's smoothed island picture in a 190-unit panel), and
 // minifying it without mips aliases into a staircase
 constexpr uint32_t kOverlayMippedSamplerId = 3;
-constexpr uint32_t kShadowMomentSamplerId = 4;  // P3 moment map: linear/mip/aniso, clamp
 constexpr uint32_t kGamepadImageId = 64;
 // a free image descriptor slot; fatal() naming the count when the 8192 slots are used up
 uint32_t image_descriptor_alloc();
@@ -358,8 +357,6 @@ bool fxaa_pass(const SurfaceImage& src, const SurfaceImage& dst, bool linear);
 // frame is read. The caller owns the request (mods::radial_blur_peek/clear).
 bool radial_down_pass(const SurfaceImage& src, const SurfaceImage& dst);
 bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const SurfaceImage& dst, float strength);
-// temporary moment-shadow prototype: 2D-engine linear downsample chain of a 2-layer mip image
-bool blit_moment_proto_mips(SurfaceImage& img, uint32_t size, uint32_t levels);
 bool radial_blur_scene(Surface* shown, float strength);
 // the frame end (copy_to_scan): the pending request applied to a picture no HUD switch reached
 void radial_blur_frame_end(Surface* shown);

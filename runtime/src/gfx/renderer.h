@@ -230,15 +230,6 @@ void set_shadow_p0(bool on);
 bool shadow_p1();
 void set_shadow_p1(bool on);
 inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }
-// P3 prefiltered middle/far shadows (moment shadow maps; docs/shadow-system-rewrite.md):
-// Dev A/B switch, off by default, gated under Shadow stability improvements. availability
-// is cleared if the RGBA32F moments cannot be allocated/rendered on this device.
-bool shadow_p3();
-void set_shadow_p3(bool on);
-bool shadow_p3_available();
-void set_shadow_p3_available(bool available);
-inline bool shadow_moment_effective() { return shadow_stability() && shadow_p3() && shadow_p3_available(); }
-
 // Diagnostic switches for the shadow-wave investigation (Dev tab, off by default, not saved):
 // normaloff: zero the receiver normal-offset lookup shift in the mask;
 // noblur: bypass the mask's 3-tap Gaussian blur.

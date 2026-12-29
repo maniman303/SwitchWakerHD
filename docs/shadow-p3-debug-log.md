@@ -116,3 +116,14 @@ Read: `& $py -I tools\switch\wwhd_debug.py raw logtext`
 - Build 55 (CpuCached | GpuUncached import) removed the flicker but rendered text black/grey and drove GPU load to 99%: uncached GPU reads of guest memory are far too slow and the import path is not worth keeping.
 - Removed the guest MEM2 import feature entirely (memory.cpp, dk.h, draw.cpp index path, backend.cpp, switch_renderer.h, main.cpp; reverted the GX2Invalidate game-thread clean). Vertex, index and uniform data always use the per-frame stream copies again.
 - render::invalidate bumps R.streamGen for flags 0x45 (attribute, uniform and CPU mode 0x40) so quadInvalidate after writing vertex buffers drops the per-frame upload cache.
+
+## Update: stability mask optimizations
+
+- Reduced the stability coarse box `wwhdShadowBox5` from a 3x3 loop (9 taps) to a true 5-tap cross (center + 4 neighbors), matching its "5-texel tent" comment. Near/middle small-footprint mask lookups drop from 9 to 5 taps per lookup (up to 18 -> 10 taps per pixel with the two lookups).
+- Removed the dead `fixed_axis`/`fixed_kernel` P0 branch in `area_sample.h` (the parameter was ignored and `fixed_kernel` was hard-coded false; the wide kernel always used the eigen-axis path). Updated the P0/P3 Dev tab help text to match the actual implementation.
+- Near shadow map 2x left unchanged.
+
+## Final update: P3 removed as failed experiment
+
+- P3 middle/far moment shadows were removed from the code (moment image/pass, mip blits, shader rewrite, sampler slot, Dev/debug/settings switches, host tests). The design, debug log and issues research remain documented as a failed experiment: the 512-capped point-sampled 2-moment VSM wobbled/deformed while moving and raised GPU load.
+- Stability optimization kept: `wwhdShadowBox5` is a true 5-tap cross, dead `fixed_axis`/`fixed_kernel` code removed, near shadow map 2x unchanged.

@@ -64,7 +64,6 @@ extern "C" char* fake_heap_end;  // libnx: the end of the heap malloc grows into
 #include "present_vsh_dksh.h"
 #include "radial_blur_fsh_dksh.h"
 #include "radial_down_fsh_dksh.h"
-#include "shadow_moment_fsh_dksh.h"
 #include "text_fsh_dksh.h"
 #include "text_vsh_dksh.h"
 
@@ -155,10 +154,8 @@ DkShader g_shaders[kShaderCount];
 bool g_shaderOk[kShaderCount] = {};
 DkShader g_presentShaders[2];  // the present pass of the game's picture (vertex, fragment)
 DkShader g_radialShaders[2];   // radial screen blur: half-size downsample, composite (Switch only)
-DkShader g_momentShader;       // P3 moment map fill (both layers, MRT); mips via 2D blits
 bool g_presentOk = false;
 bool g_radialOk = false;
-bool g_momentOk = false;
 std::atomic<int> g_debugMessages{0};
 
 // deko3d's messages. Only the debug library (libdeko3dd, WWHD_DEKO3D_DEBUG_LIB) calls this: its checks of
@@ -207,12 +204,10 @@ void load_shaders() {
                   code_load(g_presentShaders[1], present_fsh_dksh, uint32_t(present_fsh_dksh_size), "present_fsh");
     g_radialOk = code_load(g_radialShaders[0], radial_down_fsh_dksh, uint32_t(radial_down_fsh_dksh_size), "radial_down_fsh") &&
                  code_load(g_radialShaders[1], radial_blur_fsh_dksh, uint32_t(radial_blur_fsh_dksh_size), "radial_blur_fsh");
-    g_momentOk = code_load(g_momentShader, shadow_moment_fsh_dksh, uint32_t(shadow_moment_fsh_dksh_size), "shadow_moment_fsh");
-    bytes += present_vsh_dksh_size + present_fsh_dksh_size + radial_down_fsh_dksh_size + radial_blur_fsh_dksh_size +
-             shadow_moment_fsh_dksh_size;
-    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s, radial blur %s, shadow moments %s (%zu bytes of DKSH)", ok,
-        int(kShaderCount), g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown",
-        g_radialOk ? "loaded" : "NOT loaded", g_momentOk ? "loaded" : "NOT loaded", bytes);
+    bytes += present_vsh_dksh_size + present_fsh_dksh_size + radial_down_fsh_dksh_size + radial_blur_fsh_dksh_size;
+    LOG("[dk] embedded shaders: %d of %d loaded, present pass %s, radial blur %s (%zu bytes of DKSH)", ok, int(kShaderCount),
+        g_presentOk ? "loaded" : "NOT loaded: the game's picture cannot be shown",
+        g_radialOk ? "loaded" : "NOT loaded", bytes);
 }
 
 ImageAlloc g_swapMem[kSwapImages], g_depthMem;
@@ -1391,165 +1386,6 @@ bool radial_blur_pass(const SurfaceImage& sharp, const SurfaceImage& blur, const
     return true;
 }
 
-// ---- P3 prefiltered middle/far shadows (docs/shadow-system-rewrite.md): a 2-layer RG32F
-// mipmapped moment image filled from the game's D16 layers 1/2 once per frame when the mask draws.
-SurfaceImage g_momentImage;
-uint64_t g_momentFrame = ~0ull;
-uint64_t g_momentLastUsed = 0;
-bool g_momentLogged = false;
-// D16 shadow image viewed as R16_UNORM for normal (non-compare) texture sampling in the moment fill
-// pass: the default depth view does not sample as .r under a plain sampler2DArray.
-uint32_t g_momentSourceViews[2] = {0, 0};  // D16 layers 1 and 2 as 2D R16_UNORM views
-const Surface* g_momentSourceSurface = nullptr;
-const DkImage* g_momentSourceImage = nullptr;
-
-DkImageView moment_target_view(const SurfaceImage& img, uint32_t level, uint32_t layer) {
-    DkImageView v;
-    dkImageViewDefaults(&v, &img.image);
-    v.type = DkImageType_2D;  // one layer of the 2D array
-    v.mipLevelOffset = uint8_t(level);
-    v.mipLevelCount = 1;
-    v.layerOffset = uint16_t(layer);
-    return v;
-}
-
-void free_moment_image() {
-    if (!g_momentImage.valid) return;
-    if (g_momentImage.imageId) image_descriptor_free_later(g_momentImage.imageId);
-    image_free_later(g_momentImage.mem);
-    g_momentImage = SurfaceImage{};
-}
-
-bool create_moment_image(uint32_t size) {
-    uint32_t mips = 1;
-    while ((size >> mips) >= 32 && mips < 6) mips++;
-    DkImageLayoutMaker m;
-    dkImageLayoutMakerDefaults(&m, R.device);
-    m.type = DkImageType_2DArray;
-    m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
-    m.format = DkImageFormat_RGBA32_Float;
-    m.dimensions[0] = size;
-    m.dimensions[1] = size;
-    m.dimensions[2] = 2;
-    m.mipLevels = mips;
-    image_tile_size_fix(m, size);
-    SurfaceImage img;
-    img.type = DkImageType_2DArray;
-    img.pw = size;
-    img.ph = size;
-    img.layers = 2;
-    img.flags = m.flags;
-    img.format = m.format;
-    dkImageLayoutInitialize(&img.layout, &m);
-    const uint64_t bytes = dkImageLayoutGetSize(&img.layout);
-    img.mem = image_alloc(uint32_t(bytes), dkImageLayoutGetAlignment(&img.layout));
-    dkImageInitialize(&img.image, &img.layout, img.mem.block, img.mem.offset);
-    img.valid = true;
-    DkImageView v;
-    dkImageViewDefaults(&v, &img.image);
-    v.type = DkImageType_2DArray;
-    img.imageId = image_descriptor_alloc();
-    image_descriptor_write(img.imageId, v);
-    g_momentImage = img;
-    if (!g_momentLogged) {
-        g_momentLogged = true;
-        LOG("[shadow-moments] image %ux%u x2 layers RGBA32F %u mips, %.1f MiB", size, size, mips,
-            double(bytes) / 1048576.0);
-    }
-    return true;
-}
-
-void shadow_moments_begin_frame() {
-    if (!render::shadow_moment_effective()) {
-        if (g_momentImage.valid && R.frame > g_momentLastUsed + 300) {
-            free_moment_image();
-            LOG("[shadow-moments] image freed (P3 off)");
-        }
-        return;
-    }
-    const uint32_t size = std::min<uint32_t>(512, std::max<uint32_t>(1, uint32_t(render::shadow_base_map_pixels())));
-    if (!g_momentImage.valid || g_momentImage.pw != size) {
-        free_moment_image();
-        try {
-            if (!create_moment_image(size)) render::set_shadow_p3_available(false);
-        } catch (const std::exception& e) {
-            LOG("[shadow-moments] image allocation failed, falling back to D16: %s", e.what());
-            render::set_shadow_p3_available(false);
-            gfxdk::invalidate_shader_variants();
-            return;
-        }
-        g_momentFrame = ~0ull;
-    }
-    g_momentLastUsed = R.frame;
-}
-
-uint32_t shadow_moments_texture() { return g_momentImage.valid ? g_momentImage.imageId : 0; }
-
-bool shadow_moments_frame(Surface* shadowMap) {
-    if (!g_momentOk || !g_presentOk || !render::shadow_moment_effective() || !shadowMap || !shadowMap->img.valid ||
-        !shadowMap->img.imageId || shadowMap->img.layers < 3 || !g_momentImage.valid) return false;
-    if (g_momentFrame == R.frame) return true;
-    const uint32_t size = g_momentImage.pw;
-    uint32_t levels = 1;
-    while ((size >> levels) >= 32 && levels < 6) levels++;
-    const float ratio = float(render::shadow_base_map_pixels()) / float(render::shadow_map_pixels());
-    g_momentLastUsed = R.frame;
-    g_momentFrame = R.frame;
-    gpu_pass_mark("shadow moments fill", nullptr, nullptr);
-    forget_state();
-    sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
-    if (!g_momentSourceViews[0] || g_momentSourceSurface != shadowMap || g_momentSourceImage != &shadowMap->img.image) {
-        for (uint32_t i = 0; i < 2; i++) {
-            if (g_momentSourceViews[i]) image_descriptor_free_later(g_momentSourceViews[i]);
-            DkImageView sv;
-            dkImageViewDefaults(&sv, &shadowMap->img.image);
-            sv.type = DkImageType_2D;  // one layer (middle/far) of the D16 array
-            sv.format = DkImageFormat_R16_Unorm;  // Z16 depth bits, normal UNORM sampling
-            sv.layerOffset = uint16_t(i + 1);
-            g_momentSourceViews[i] = image_descriptor_alloc();
-            image_descriptor_write(g_momentSourceViews[i], sv);
-        }
-        g_momentSourceSurface = shadowMap;
-        g_momentSourceImage = &shadowMap->img.image;
-        LOG("[shadow-moments] source D16 views as R16_UNORM layers 1/2 (%08X %ux%u slices %u)", shadowMap->addr,
-            shadowMap->img.pw, shadowMap->img.ph, shadowMap->img.layers);
-    }
-    commit_descriptors();
-    {
-        static const DkViewportSwizzle kIdentity = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
-                                                    DkSwizzle_PositiveW};
-        const DkShader* sh[] = {&g_presentShaders[0], &g_momentShader};
-        for (uint32_t layer = 0; layer < 2; layer++) {
-            DkImageView target = moment_target_view(g_momentImage, 0, layer);
-            const DkImageView* colors[] = {&target};
-            constexpr uint32_t kUboSize = 256;
-            StreamAlloc u = stream_alloc(kUboSize, DK_UNIFORM_BUF_ALIGNMENT);
-            if (!u) break;
-            float params[4] = {ratio, 0.0f, 0.0f, 0.0f};
-            memcpy(u.cpu, params, sizeof params);
-            const DkResHandle tex = dkMakeTextureHandle(g_momentSourceViews[layer], kPresentNearestSamplerId);
-            dkCmdBufSetViewportSwizzles(R.cmd, 0, &kIdentity, 1);
-            dkCmdBufSetPrimitiveRestart(R.cmd, false, 0);
-            dkCmdBufBindRenderTargets(R.cmd, colors, 1, nullptr);
-            bind_pass_state(false, false);
-            set_view(0, 0, size, size);
-            dkCmdBufBindShaders(R.cmd, DkStageFlag_GraphicsMask, sh, 2);
-            const DkBufExtents ubo = {u.gpu, kUboSize};
-            dkCmdBufBindUniformBuffers(R.cmd, DkStage_Fragment, 0, &ubo, 1);
-            dkCmdBufBindTextures(R.cmd, DkStage_Fragment, 0, &tex, 1);
-            dkCmdBufBindVtxAttribState(R.cmd, nullptr, 0);
-            dkCmdBufBindVtxBufferState(R.cmd, nullptr, 0);
-            dkCmdBufDraw(R.cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
-        }
-        sync_barrier(DkBarrier_Fragments, DkInvalidateFlags_Image, SyncWhy::ReadAfterWrite);
-        gpu_pass_mark("shadow moments mips", nullptr, nullptr);
-        blit_moment_proto_mips(g_momentImage, size, levels);
-    }
-    forget_state();
-    return true;
-}
-
-
 // The frame's commands start here (dk.h): at the first GX2 command that records after a present, or at the
 // present itself when none did
 void begin_commands() {
@@ -1571,29 +1407,22 @@ void begin_commands() {
     if (!samplersWritten) {
         // the renderer's samplers (dk_surfaces.h): 0 linear, clamped; 1 linear and 2 nearest, clamped
         // (kPresentLinearSamplerId, kPresentNearestSamplerId: the present pass); 3 linear with a linear mip
-        // filter, clamped (kOverlayMippedSamplerId: the overlay's mipmapped textures); 4 linear/mip/aniso
-        // clamp (kShadowMomentSamplerId: P3 moment map)
-        DkSamplerDescriptor d[5];
-        for (int i = 0; i < 5; i++) {
+        // filter, clamped (kOverlayMippedSamplerId: the overlay's mipmapped textures)
+        DkSamplerDescriptor d[4];
+        for (int i = 0; i < 4; i++) {
             DkSampler s;
             dkSamplerDefaults(&s);
-            const bool moment = i == int(kShadowMomentSamplerId);
             s.minFilter = s.magFilter = i == 2 ? DkFilter_Nearest : DkFilter_Linear;
-            s.mipFilter = (i == int(kOverlayMippedSamplerId) || moment) ? DkMipFilter_Linear : DkMipFilter_None;
+            s.mipFilter = i == int(kOverlayMippedSamplerId) ? DkMipFilter_Linear : DkMipFilter_None;
             // The HUD's pictures are pre-scaled to the size they are drawn at (the mods' smoothed minimap pictures,
             // game_layouts_fork.cpp), so this sampler mostly runs at LOD 0; the negative bias keeps the last, small
             // reductions (the compact panel from the expanded picture's texture) from picking a lower, softer mip.
             s.lodBias = i == int(kOverlayMippedSamplerId) ? -0.5f : 0.0f;
-            s.maxAnisotropy = i == int(kOverlayMippedSamplerId) ? 16.0f : moment ? 4.0f : 1.0f;
-            if (moment) {
-                s.lodClampMin = 0.0f;
-                s.lodClampMax = 4.0f;
-            }
+            s.maxAnisotropy = i == int(kOverlayMippedSamplerId) ? 16.0f : 1.0f;
             s.wrapMode[0] = s.wrapMode[1] = s.wrapMode[2] = DkWrapMode_ClampToEdge;
             dkSamplerDescriptorInitialize(&d[i], &s);
         }
-        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2 && kOverlayMippedSamplerId == 3 &&
-                          kShadowMomentSamplerId == 4,
+        static_assert(kPresentLinearSamplerId == 1 && kPresentNearestSamplerId == 2 && kOverlayMippedSamplerId == 3,
                       "sampler slots");
         dkCmdBufPushData(R.cmd, sampler_descriptors(), d, sizeof d);
         dkCmdBufBarrier(R.cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
@@ -1604,7 +1433,6 @@ void begin_commands() {
     surfaces_frame_start();
     shaders_frame_start();
     draw_frame_start();
-    shadow_moments_begin_frame();
 }
 
 // The commands recorded so far go to the GPU (dk_draw.h): GX2Flush, GX2DrawDone and every few hundred draws
@@ -2302,23 +2130,6 @@ void set_shadow_p1(bool on) {
         gfxdk::invalidate_shader_variants();
         LOG("[shadow] P1 full-resolution shadow mask %s (from the next frames)", on ? "on" : "off");
     }
-}
-bool shadow_p3() { return render::shadow_p3(); }
-void set_shadow_p3(bool on) {
-    const bool was = render::shadow_moment_effective();
-    render::set_shadow_p3(on);
-    if (render::shadow_moment_effective() != was) {
-        gfxdk::invalidate_shader_variants();
-        LOG("[shadow] P3 moment middle/far shadows %s (effective %s, stability %s, available %s)", on ? "requested" : "off",
-            render::shadow_moment_effective() ? "on" : "off", render::shadow_stability() ? "on" : "off",
-            render::shadow_p3_available() ? "yes" : "no");
-    }
-}
-bool shadow_p3_available() { return render::shadow_p3_available(); }
-void set_shadow_p3_available(bool available) {
-    const bool was = render::shadow_moment_effective();
-    render::set_shadow_p3_available(available);
-    if (render::shadow_moment_effective() != was) gfxdk::invalidate_shader_variants();
 }
 int shadow_diag_mask() { return render::shadow_diag_mask(); }
 bool shadow_diag(int bit) { return render::shadow_diag(bit); }
