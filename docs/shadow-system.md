@@ -1,8 +1,11 @@
 # Sun shadow system (Switch port): current reference
 
 Status: **Default-only** as of 2026-12-29 (`kTransVersion` 83; P0 removed as inconclusive/costly;
-P1 final-resolution mask chain and min-depth half-resolution middle/far LOD default on). The
-Picture tab has two shadow options:
+P1 final-resolution mask chain and min-depth half-resolution middle/far LOD default on). The recent
+anisotropy-aware LOD and steep-angle blur workarounds were reverted; the camera-independent
+fundamental fix plan is in
+[shadow-middle-far-stability-ideas.md](shadow-middle-far-stability-ideas.md) §9. The Picture tab
+has two shadow options:
 
 - **Shadow maps** (`0.5x` / `1x` / `2x`, saved as `switchShadowScale`; default Original) - guest
   always thinks 1024; host allocation scales, with per-layer effective widths.
@@ -361,8 +364,12 @@ Known limits of the lookup/filter (do not treat as fixed):
 - Near mode-1 light-view axes still rotate with camera view (`GetProjectionWithView`), so
   camera turns still re-rasterise near map orientation even with held extents/origin; open
   direction in flat-surface ideas.
-- Flat/steep-angle (`surface ~90° to camera`) shimmer: collected untested ideas and new
-  directions in
+- Flat/steep-angle (`surface ~90° to camera`) shimmer: the view-dependent filter, receiver
+  reconstruction jitter, and 640x360 mask-grid resampling still make shadow shape depend on camera
+  movement; the fundamental fix plan (camera-independent world-space filtering, stable receiver,
+  band-limited visibility / higher mask resolution) is in
+  [shadow-middle-far-stability-ideas.md](shadow-middle-far-stability-ideas.md) §9. Older collected
+  ideas are in
   [shadow-flat-surface-shimmer-ideas.md](shadow-flat-surface-shimmer-ideas.md).
 - Close-to-ground blocky staircasing (vanilla near magnification) addressed partially by
   static near-only 2x; dynamic near trigger and 4x near/detail map not implemented; see

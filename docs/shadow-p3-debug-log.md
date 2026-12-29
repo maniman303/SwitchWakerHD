@@ -136,3 +136,9 @@ Read: `& $py -I tools\switch\wwhd_debug.py raw logtext`
 ## Update: P0 removed
 
 - Removed P0 (analytic receiver-plane footprint, per-tap receiver bias, fixed map-axis kernel leftovers) from `area_sample.h`, shader key/version, renderer/backend, settings, Dev tab and debug server. It had no conclusive visual effect and cost performance. Consistent shadow detail keeps the legacy centre receiver-plane bias and all stability perks; near shadow map 2x unchanged. `kTransVersion` 83. Old `switchShadowP0`/`shadowp0` controls are gone; stale settings keys are ignored.
+
+## Reverted workarounds and fundamental fix plan
+
+- Tried and reverted: anisotropy-aware half/quarter min-depth LOD + LOD eigen-axis line (eroded angled shadow edges) and steep-angle blur based on footprint anisotropy or terrain-camera angle (workaround; did not stop shape changes with movement). Code is back to `kTransVersion` 83 (half-res LOD at `smax > 4` + P0 removed).
+- Root cause: the shadow value is not a fixed function of world position — the filter uses screen-space `dFdx/dFdy`, the receiver normal/offset is reconstructed from depth finite differences, and the visibility result is resampled on a moving 640x360 mask grid with non-band-limited binary compare/PCF. Full HD helping confirms screen-space sampling/reconstruction is the cause.
+- Fundamental plan (diagnostics to isolate normal vs filter vs mask grid; camera-independent fixed world-space filter; stable receiver normal/offset; world-space prefiltering or higher mask resolution after simplifying the mask pass; temporal only if residual) is recorded in `docs/shadow-middle-far-stability-ideas.md` §9.

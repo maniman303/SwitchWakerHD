@@ -449,3 +449,85 @@ needs stock-clock `perf_test.py` and `[dk] clocks`.
   DKSH/UAM compile of changed mask variants, NRO build/deploy, `0 failed` shaders.
 - Player acceptance: walking/running, turning, low camera/grazing ground, middle/far seam, thin
   palm/grass shadows, cliffs; no regression near sharpness/contact/acne.
+
+---
+
+## 9. Fundamental fix plan: stop shadows changing shape with camera movement
+
+Status: **plan only** (2026-12-29). The recent workarounds were tried and reverted:
+P0 removed as inconclusive/costly; anisotropy-aware half/quarter LOD + LOD line reverted (eroded
+angled edges); steep-angle blur (1.5x/1.75x, footprint or terrain-camera angle) reverted as a
+workaround. The accepted baseline is back to `kTransVersion` 83: half-res min-depth LOD at
+`smax > 4` + P0 removed.
+
+### 9.1 Why the shadow changes shape
+
+The shadow map is now world-fixed (crop/depth/host-texel snap, D16 depth snap, fixed caster bias),
+so map drift is no longer the main cause. The shadow **value** is still not a fixed function of
+world position. These stages depend on the camera:
+
+1. **View-dependent filter:** the mask lookup uses screen-space `dFdx/dFdy` to pick kernel width,
+   orientation, LOD level, and blur strength. Moving the camera changes the footprint and therefore
+   the filtered shadow edge even with a perfectly static shadow map.
+2. **Screen-space receiver reconstruction:** the mask rebuilds receiver position/normal from a 3x3
+   depth neighborhood finite difference, then applies the game's normal offset (up to 20 world
+   units). At grazing angles, small depth/normal errors shift the shadow lookup by several shadow
+   texels; that jitter moves with the camera/depth-grid phase.
+3. **Moving low-resolution mask grid:** the mask is evaluated at 640x360, then blurred, downsampled
+   and upsampled. As the camera moves, that grid sweeps across world-space shadow edges.
+4. **Non-band-limited visibility:** binary D16 compare + linear 2x2 PCF sampled at moving phases is
+   not a smooth world-space signal; discrete taps produce moire/chainsaw patterns that move.
+
+Full HD (internal 1920x1080 scaled to 720p) greatly reduces the issue because it makes the mask
+grid and depth texels 1.5x finer and shrinks the footprint. That confirms the problem is
+screen-space sampling/reconstruction, not shadow-map texel density. Full HD tanks performance
+because every pass scales.
+
+### 9.2 Required invariant
+
+For a fixed receiver world position and depth, the shadow result must be **identical regardless of
+camera position/orientation** (apart from ordinary screen-pixel resampling). It must not depend on
+screen-space derivatives, camera distance, reconstructed-normal noise, or mask-grid phase.
+
+### 9.3 Plan (in order)
+
+1. **Isolate the dominant camera-dependent stage with existing diagnostics**
+   - `shadowdiag normal` (no receiver normal offset): if shape movement drops sharply, normal
+     reconstruction/offset jitter is a primary cause.
+   - `shadowlod 0`: if movement changes noticeably, the footprint-driven LOD/filter path is
+     contributing.
+   - `shadowstability 0`: confirms the receiver rewrite/crop/filter group; do not ship this state.
+   - Build one temporary fixed-world-space-kernel variant (no `dFdx/dFdy`-driven width/orientation/
+     LOD/blur) to test the filter independently of mask resolution.
+2. **Make the filter camera-independent**
+   - Replace the screen-footprint-driven kernel selection with a fixed world-space/world-texel PCF
+     radius (or a fixed world-space prefiltered shadow map). No footprint-dependent strength,
+     orientation, LOD threshold, or blur. Same world-space receiver -> same filtered value from any
+     camera angle.
+   - Keep the existing world-fixed map state (crop/depth/texel snap, fixed caster bias).
+3. **Stabilize the receiver**
+   - Stop rebuilding the normal from depth finite differences at grazing angles (or use the game's
+     smooth interpolated normal; only use the reconstructed normal where it is stable).
+   - Clamp or remove the large view-dependent normal offset if the diagnostic shows it shifts the
+     lookup; measure contact/acne tradeoff.
+4. **Make the visibility signal band-limited before the mask grid samples it**
+   - Preferred: prefilter the shadow map in world space (mip/moment/min-max hierarchy). P3 failed
+     with a 512-capped, point-sampled 2-moment RGBA32F map (wobble/bleeding/cost); that is not proof
+     world-space prefiltering cannot work, but it must be full-resolution and carefully costed.
+   - Or evaluate the mask at near-final resolution (1.5x = 960x540 or full 1280x720). Full 2x
+     primary mask failed at ~-30% fps because the mask pass is heavy (8 depth fetches + normal
+     rebuild + many taps); simplify receiver/filter first so a higher-res mask can fit the budget.
+   - A fixed world-space kernel + smooth visibility should make 640x360 -> P1 640x360 resampling
+     behave like normal texture sampling instead of moving chainsaw teeth.
+5. **Temporal accumulation/TAA only if residual remains**, not first (ghosting/disocclusion risk).
+6. **Validate** with logs/counters and player walking/turning on flat and sloped terrain; stock
+   clocks; no screenshots.
+
+### 9.4 Do not repeat
+
+- More blur strength, earlier blur thresholds, anisotropy LOD/quarter mip/line kernels, or
+  view-dependent kernel tuning: they change the shadow shape with the view by construction and
+  cannot satisfy §9.2.
+- Raising shadow-map resolution/crop tightening without matching world-space filtering (P1 group
+  failure: amplified moire).
+- Full 2x primary mask without a cost budget.
