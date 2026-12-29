@@ -24,8 +24,14 @@ of a throwaway GPU readback probe. Player visual approval of the flat/90° resul
   levels to 2x; materials sample 640x360; Outset village 27.92 -> 27.80 fps, -0.4%, GPU
   ~25.6 -> ~26.8 ms); far-cascade side hold (rotation-invariant diameter ladder + host-grid
   anchor); D16 depth-translation snap (`shadow_crop_snap_depth_translation`, `2/65535` clip z)
-  on all cascades; wide shadow lookup kernel now footprint-eigen-axis instead of fixed
-  map-axis grid (deployed, visual check pending).
+  on all cascades; wide shadow lookup kernel footprint-eigen-axis (player confirmed this
+  improved the moving teeth); **middle/far normal-blur boost** (`kShadowCoarseStrength = 1.5`,
+  same tap count: coarse strength 1.0 -> 1.5 at 1024 and 1.25 -> 1.875 at 2048, width capped
+  at taps+1; near cascade unchanged; deployed, visual check pending).
+- **Tried and reverted (2026-12-29):** extended bounded footprint tier (`16x4`/`20x4` + true
+  Jacobian clamp): no visual improvement; reverted for its extra compares. P2 median mask
+  filter (separable 5-tap median blended 50% into the 448 mask Gaussian G): no visual
+  improvement; reverted.
 - **Ruled out by trace/AB:** x/y crop side/scale/origin drift, far live side, depth
   quantization phase, 960x540 post buffer / mask-chain downsample, receiver normal offset,
   fixed-box-only changes. Standing vs walking trace: projections x/y and held sides matched

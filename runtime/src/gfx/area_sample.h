@@ -877,6 +877,10 @@ inline ShadowFilterConfig shadow_filter_config(int map_pixels) {
     if (map_pixels >= 2048) return {12, 2, 1.25f};
     return {8, 2, 1.0f};
 }
+// Middle/far cascades use the same footprint kernel with a slightly stronger normal blur
+// (wider support for the same tap count, capped at taps+1): they are naturally softer and it
+// damps the remaining moving edge teeth while leaving the near cascade sharp.
+inline constexpr float kShadowCoarseStrength = 1.5f;
 
 // The pure footprint calculation the generated GLSL mirrors (used by area_sample_test):
 // J maps one screen pixel's (x, y) delta to shadow-UV delta in host texels:

@@ -1499,7 +1499,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const int basePixels = std::max(1, render::shadow_base_map_pixels());
             const int nearPixels = std::max(1, render::shadow_near_map_pixels());
             const auto nearFilter = gfx::area_sample::shadow_filter_config(nearPixels);
-            const auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
+            auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
+            baseFilter.strength *= gfx::area_sample::kShadowCoarseStrength;  // middle/far only
             const float coarseRatio = std::clamp(float(basePixels) / float(allocPixels), 0.0f, 1.0f);
             const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
             // The middle/far crossfade is disabled until the far cascade contains the same

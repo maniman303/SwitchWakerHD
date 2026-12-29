@@ -20,7 +20,7 @@ gates the stability work as one A/B switch: static near-only 2x resolution, full
 crop geometry with side/depth holds and grid anchor, near mode-1 x/y extent hold/grid snap/
 depth hold, coarse/fixed lookup boxes, primary-mask receiver center-depth/normal fix, analytic
 receiver-plane footprint, footprint-eigen-axis bounded anisotropic kernel (fixed 5-texel box
-below its threshold) and per-tap receiver bias. It also has
+below its threshold; middle/far strength x1.5 normal blur) and per-tap receiver bias. It also has
 two saved default-on group toggles gated under it: **Shadow P0: flat-angle stability**
 (`switchShadowP0`) and **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask`;
 debug server `shadowp1 [0|1]`), which renders the 160x90/320x180 downsample levels of the
@@ -260,7 +260,9 @@ kernel + per-tap receiver bias).
 
 Applied to any 2112-byte sun mask `Fix::GatherRays` (always-on). Configuration selected from
 effective map width (`shadow_filter_config`): `<=1024`: 8 taps, 2 minor rows, strength 1.00
-(max line support 9 host texels); `>=2048`: 12 taps, 2 rows, 1.25 (max 13).
+(max line support 9 host texels); `>=2048`: 12 taps, 2 rows, 1.25 (max 13). The middle/far
+(config `base`) kernel multiplies strength by `kShadowCoarseStrength` = 1.5 (1.50 / 1.875),
+widening its normal blur for the same tap count (capped at `taps+1`); near is unchanged.
 
 Generated helper `wwhdShadowWide`:
 - computes `dx/dy` derivatives of undithered base UV `R127i.z/w` multiplied by `mapPixels`

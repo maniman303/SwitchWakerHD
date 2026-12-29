@@ -423,6 +423,14 @@ void test_shadow_filter_rewrite() {
            std::fabs(an.spacingMajor - (2.21f / 7.0f)) < 1e-4f);
     ShadowFootprintPlan capped = shadow_footprint_plan(40.0f, 0.0f, 0.0f, 1.0f, low);
     assert(capped.spacingMajor == 1.0f && std::fabs(capped.supportMajor - 9.0f) < 1e-5f);
+    // middle/far normal-blur boost widens the same-tap kernel (capped at taps+1)
+    ShadowFilterConfig coarse = low;
+    coarse.strength *= kShadowCoarseStrength;
+    assert(std::fabs(kShadowCoarseStrength - 1.5f) < 1e-6f);
+    ShadowFootprintPlan boosted = shadow_footprint_plan(6.0f, 0.0f, 0.0f, 1.0f, coarse);
+    ShadowFootprintPlan plain = shadow_footprint_plan(6.0f, 0.0f, 0.0f, 1.0f, low);
+    assert(std::fabs(boosted.supportMajor - 8.0f) < 1e-4f && boosted.supportMajor > plain.supportMajor + 1.5f);
+    assert(boosted.lineTaps == plain.lineTaps);  // same compare count, no extra taps
     ShadowFootprintPlan both = shadow_footprint_plan(4.0f, 0.0f, 0.0f, 4.0f, low);
     assert(both.grid && both.gridMinorTaps == 2 && std::fabs(both.supportMajor - 4.0f) < 1e-4f);
     ShadowFootprintPlan just2 = shadow_footprint_plan(2.0f, 0.0f, 0.0f, 2.0f, low);
