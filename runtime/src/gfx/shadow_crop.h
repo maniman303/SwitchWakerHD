@@ -394,4 +394,6 @@ inline float shadow_crop_apply_depth(ShadowCropState& state, float need, uint64_
                                   params.depthHeadroom, params.depthWindowSteps);
 }
 
+
+
 }  // namespace render

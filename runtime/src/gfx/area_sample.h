@@ -964,9 +964,7 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
-                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f,
-                               bool shadow_lod = false, float lod_texels = 0.0f,
-                               float lod_min_smax = 4.0f) {
+                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     if (!(far_crossfade_fraction >= 0.0f) || !std::isfinite(far_crossfade_fraction) || far_crossfade_fraction > 0.5f)
@@ -1066,7 +1064,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
 
     char texelLit[32], pixelsLit[32], coarsePixelsLit[32], ratioLit[32], strengthLit[32], coarseStrengthLit[32],
-        crossLit[32], farCrossLit[32], lodTexelLit[32], lodPixelsLit[32], lodThresholdLit[32], lodStrengthLit[32];
+        crossLit[32], farCrossLit[32];
     const float mapPixels = texel > 0.0f ? 1.0f / texel : 1024.0f;
     std::snprintf(texelLit, sizeof texelLit, "%.10g", double(texel > 0.0f ? texel : 1.0f / 1024.0f));
     std::snprintf(pixelsLit, sizeof pixelsLit, "%.10g", double(mapPixels));
@@ -1076,16 +1074,6 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     std::snprintf(coarseStrengthLit, sizeof coarseStrengthLit, "%.2f", double(ccfg.strength));
     std::snprintf(crossLit, sizeof crossLit, "%.4g", double(crossfade_fraction));
     std::snprintf(farCrossLit, sizeof farCrossLit, "%.4g", double(far_crossfade_fraction));
-    const bool lod = shadow_lod && lod_texels > 0.0f && std::isfinite(lod_texels);
-    ShadowFilterConfig lodCfg{};
-    if (lod) {
-        lodCfg = shadow_filter_config(int(lod_texels + 0.5f));
-        lodCfg.strength *= kShadowCoarseStrength;
-        std::snprintf(lodTexelLit, sizeof lodTexelLit, "%.10g", double(1.0f / lod_texels));
-        std::snprintf(lodPixelsLit, sizeof lodPixelsLit, "%.10g", double(lod_texels));
-        std::snprintf(lodThresholdLit, sizeof lodThresholdLit, "%.10g", double(lod_min_smax > 0.0f ? lod_min_smax : 8.0f));
-        std::snprintf(lodStrengthLit, sizeof lodStrengthLit, "%.2f", double(lodCfg.strength));
-    }
 
     if (!crossfade) {
         // Replace back to front: the replacement is longer than the original.
@@ -1358,36 +1346,11 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     append_kernel("wwhdShadowKernelNear", taps, minorTaps, strengthLit, pixelsLit, "false", texelLit);
     append_kernel("wwhdShadowKernelCoarse", coarseTaps, coarseMinorTaps, coarseStrengthLit, coarsePixelsLit,
                   coarse_box ? "wwhdCoarseBox" : "false", texelLit);
-    if (lod)
-        append_kernel("wwhdShadowKernelCoarseLod", lodCfg.taps, lodCfg.minorTaps, lodStrengthLit, lodPixelsLit,
-                      coarse_box ? "wwhdCoarseBox" : "false", lodTexelLit);
-    if (lod) {
-        n += std::snprintf(body + n, sizeof body - size_t(n),
-            "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
-            "    if (p.z > 0.5) {\n"
-            "        vec2 ldx = dUvX * %s;\n"
-            "        vec2 ldy = dUvY * %s;\n"
-            "        float tr = dot(ldx, ldx) + dot(ldy, ldy);\n"
-            "        float det = ldx.x * ldy.y - ldx.y * ldy.x;\n"
-            "        float disc = sqrt(max(tr * tr - 4.0 * det * det, 0.0));\n"
-            "        float smax = sqrt(max(0.5 * (tr + disc), 0.0));\n"
-            "        if (smax > %s) {\n"
-            "            vec4 lp = vec4(p.xy / wwhdCoarseUvRatio, p.z - 1.0, p.w);\n"
-            "            return wwhdShadowKernelCoarseLod(wwhdShadowLod, lp, dUvX, dUvY, dwdx, dwdy);\n"
-            "        }\n"
-            "        return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-            "    }\n"
-            "    return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-            "}\n",
-            coarsePixelsLit, coarsePixelsLit, lodThresholdLit);
-    } else {
-        n += std::snprintf(body + n, sizeof body - size_t(n),
-            "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
-            "    if (p.z > 0.5) return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-            "    return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
-            "}\n");
-    }
     n += std::snprintf(body + n, sizeof body - size_t(n),
+        "float wwhdShadowKernel(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
+        "    if (p.z > 0.5) return wwhdShadowKernelCoarse(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+        "    return wwhdShadowKernelNear(t, p, dUvX, dUvY, dwdx, dwdy);\n"
+        "}\n"
         "vec4 wwhdShadowLayerUv(vec4 p) {\n"
         "    if (p.z > 0.5) p.xy *= wwhdCoarseUvRatio;\n"
         "    return p;\n"
@@ -1399,11 +1362,6 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    return wwhdShadowKernel(t, wwhdShadowLayerUv(p), dUvX, dUvY, dwdx, dwdy);\n"
         "}\n");
     src.insert(entry, body);
-    if (lod) {
-        const size_t lineEnd = src.find('\n', at);
-        if (lineEnd != std::string::npos)
-            src.insert(lineEnd + 1, "TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArrayShadow wwhdShadowLod;\n");
-    }
     return int(hits.size());
 }
 

@@ -46,12 +46,16 @@ constexpr const char* kKeyFpsCounter = "switchFpsCounter";
 constexpr const char* kKeyCaptureCombo = "switchCaptureCombo";
 constexpr const char* kKeyShadowScale = "switchShadowScale";  // shadow map scale: "0.5" (Fast), "1" (Original, the default), "2" (High)
 constexpr const char* kKeyShadowUniform = "switchShadowUniform";  // "1" on (the default: tight held middle crop + near/middle mask crossfade), "0" off
-// Dev tab A/B option (on by default): the shadow stability improvements (79ad3cd + df12cfd); "0" off
+// Dev tab shadow mode radio (saved, default New): "stability" (current shadow stability), "new"
+// (staircase motion fix, the default), "off" (the game's stability-off path).
+constexpr const char* kKeyShadowMode = "switchShadowMode";
+// Old Dev tab stability checkbox (read-only migration when switchShadowMode is absent: "0" -> off,
+// "1" -> new); never written again.
 constexpr const char* kKeyShadowStability = "switchShadowStability";
-// Dev tab P1 final-resolution shadow mask chain (on by default, gated under stability): "0" off.
+// Dev tab P1 final-resolution shadow mask chain (on by default, active in stability/new): "0" off.
 // (switchShadowP1 is an old inert key from the reverted P1 group; never read)
 constexpr const char* kKeyShadowP1Mask = "switchShadowP1Mask";
-// Dev tab min-depth half-resolution middle/far LOD (on by default, gated under stability): "0" off.
+// Old min-depth half-resolution middle/far LOD key: removed (all modes), never read.
 constexpr const char* kKeyShadowLod = "switchShadowLod";
 constexpr const char* kKeyAmbientOcclusion = "switchAmbientOcclusion";  // "1" on (the default), "0" off (gfxsw::skip_ao)
 constexpr const char* kKeyAnisoLevel = "switchAnisoLevel";  // anisotropic filtering: 1 (off, the default), 2, 4, 8, 16

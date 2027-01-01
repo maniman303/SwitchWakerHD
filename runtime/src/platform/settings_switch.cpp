@@ -307,9 +307,23 @@ void apply_at_start() {
         gfxsw::set_aniso_level(saved_aniso_level());
         if (hostui::get(kKeyShadowScale, v) && !v.empty()) gfxsw::set_shadow_scale(float(atof(v.c_str())));
         if (hostui::get(kKeyShadowUniform, v) && !v.empty()) gfxsw::set_shadow_uniform(v == "1");
-        if (hostui::get(kKeyShadowStability, v) && !v.empty()) gfxsw::set_shadow_stability(v != "0");
+        {
+            render::ShadowMode mode = render::ShadowMode::kNew;
+            bool legacy = false;
+            if (hostui::get(kKeyShadowMode, v) && !v.empty()) {
+                if (v == "stability") mode = render::ShadowMode::kStability;
+                else if (v == "off") mode = render::ShadowMode::kOff;
+                else if (v != "new") LOG("[shadow] unknown switchShadowMode=%s; using new", v.c_str());
+            } else if (hostui::get(kKeyShadowStability, v) && !v.empty()) {
+                legacy = true;
+                mode = v == "0" ? render::ShadowMode::kOff : render::ShadowMode::kNew;
+            }
+            gfxsw::set_shadow_mode(mode);
+            LOG("[shadow] mode %s (%s; baseline %s, new fix %s)", gfxsw::shadow_mode_key(mode),
+                legacy ? "migrated from legacy switchShadowStability" : "settings",
+                render::shadow_stability() ? "on" : "off", render::shadow_motion_fix() ? "on" : "off");
+        }
         if (hostui::get(kKeyShadowP1Mask, v) && !v.empty()) gfxsw::set_shadow_p1(v != "0");
-        if (hostui::get(kKeyShadowLod, v) && !v.empty()) gfxsw::set_shadow_lod(v != "0");
         if (hostui::get(kKeyAmbientOcclusion, v) && !v.empty()) gfxsw::set_skip_ao(v == "0");
         if (hostui::get(kKeyFxaa, v) && !v.empty()) gfxsw::set_fxaa(v == "1");
         if (hostui::get(kKeyFsr, v) && !v.empty()) gfxsw::set_fsr(v == "1");

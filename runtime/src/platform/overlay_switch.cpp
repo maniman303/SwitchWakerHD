@@ -530,17 +530,40 @@ void tab_developer() {
     }
     heading("Shadows (A/B test)");
     {
-        bool on;
-        if (check("Shadow stability improvements", gfxsw::shadow_stability(), &on)) {
-            gfxsw::set_shadow_stability(on);
-            hostui::post([on] { hostui::set(kKeyShadowStability, on ? "1" : "0"); });
+        using render::ShadowMode;
+        static const struct {
+            ShadowMode mode;
+            const char* label;
+            const char* id;
+            const char* tip;
+        } kModes[] = {
+            {ShadowMode::kStability, "Current shadow stability", "shmode_stability",
+             "Current shadow stability: the stability improvements as they are today (static near-only 2x,\n"
+             "stable crop/holds, near grid snap, fixed boxes, receiver rewrite), without the new staircase fix."},
+            {ShadowMode::kNew, "New: staircase motion fix", "shmode_new",
+             "New (default): the same stability baseline plus this fork's staircase-motion fixes (wide-branch\n"
+             "radius cap, analytic center bias where validated, split/fade freeze where needed, kernel tuning)."},
+            {ShadowMode::kOff, "Off", "shmode_off",
+             "Off: the game's own shadow resolution/crop/filter before the stability improvements."},
+        };
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Shadow mode");
+        for (int i = 0; i < 3; i++) {
+            if (i) ImGui::SameLine();
+            if (radio_tip(lbl(kModes[i].label, kModes[i].id).c_str(), gfxsw::shadow_mode() == kModes[i].mode,
+                          kModes[i].tip)) {
+                const ShadowMode m = kModes[i].mode;
+                const char* key = gfxsw::shadow_mode_key(m);
+                gfxsw::set_shadow_mode(m);
+                hostui::post([key] { hostui::set(kKeyShadowMode, key); });
+            }
         }
-        help("On (the default): static near-only 2x shadow map resolution (near 2048, middle/far 1024 at\n"
-             "Original), the stable full-slice middle/actor shadow crop with side/depth-span holds, the\n"
-             "near shadow grid snap/depth hold, and the coarse-layer minimum filter box. Off: the game's\n"
-             "own shadow resolution/crop/filter before those fixes, for an A/B test. Consistent shadow\n"
-             "detail (Picture tab) still controls its crossfade and caster-bias scaling independently.\n"
-             "Applies from the next shadow pass; saved.");
+        help("Which shadow pipeline is active. New (default) is an alternative to the existing shadow\n"
+             "stability setting, selectable here for A/B tests; Current shadow stability keeps the old path;\n"
+             "Off restores the game's own path before those fixes. Consistent shadow detail (Picture tab)\n"
+             "still controls its crossfade and caster-bias scaling independently. Applies from the next\n"
+             "shadow pass; saved.");
+        bool on;
         if (check("Shadow P1: final-resolution mask chain", gfxsw::shadow_p1(), &on)) {
             gfxsw::set_shadow_p1(on);
             hostui::post([on] { hostui::set(kKeyShadowP1Mask, on ? "1" : "0"); });
@@ -548,16 +571,7 @@ void tab_developer() {
         help("P1: renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow\n"
              "mask chain at 2x, so lit materials sample a 640x360 mask instead of 320x180.\n"
              "The primary 640x360 mask pass is unchanged (full 2x primary measured ~-30% fps).\n"
-             "Inert while Shadow stability improvements is off; saved.");
-        if (check("Shadow LOD: min-depth half-resolution middle/far", gfxsw::shadow_lod(), &on)) {
-            gfxsw::set_shadow_lod(on);
-            hostui::post([on] { hostui::set(kKeyShadowLod, on ? "1" : "0"); });
-        }
-        help("LOD: builds a half-resolution Z16 min-depth map from the middle/far D16 layers\n"
-             "(512x512 at Original) and samples it when the full-res footprint exceeds 4 texels,\n"
-             "so the fixed 5-tap cross covers the chainsaw range. Min depth is conservative:\n"
-             "thin casters stay, shadows may be slightly thicker. Inert while Shadow stability\n"
-             "improvements is off; saved.");
+             "Active in Current stability and New; inert when Shadow mode is Off; saved.");
     }
     heading("Shadow wave diagnostics (not saved)");
     {

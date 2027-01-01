@@ -507,18 +507,6 @@ void test_shadow_filter_rewrite() {
     assert(src.find("texture(textureUnitPS1") == std::string::npos);
     assert(src.find("wwhdShadowWideD") != std::string::npos && src.find("wwhdShadowProject") == std::string::npos);
     assert(src.find("wwhdShadowLod") == std::string::npos);
-    // Conservative min-depth half-resolution LOD map for middle/far: adds the synthetic compare
-    // sampler and a half-resolution coarse kernel, dispatched only above the full-res footprint cap.
-    std::string lodMask = mask;
-    assert(rewrite_shadow_area(lodMask, 1.0f / 2048.0f, high, 0.0f, true, low, 0.5f, true, 0.0f, true, 512.0f,
-                               4.0f) == 2);
-    assert(lodMask.find("TEXTURE_LAYOUT(2, 1, 3) uniform sampler2DArrayShadow wwhdShadowLod;") != std::string::npos);
-    assert(lodMask.find("float wwhdShadowKernelCoarseLod(sampler2DArrayShadow t") != std::string::npos);
-    assert(lodMask.find("wwhdShadowKernelCoarseLod(wwhdShadowLod, lp, dUvX, dUvY, dwdx, dwdy)") != std::string::npos);
-    assert(lodMask.find("const float ts = 0.001953125;") != std::string::npos);  // 1 / 512
-    assert(lodMask.find("const float texels = 512;") != std::string::npos);
-    assert(lodMask.find("if (smax > 4) {") != std::string::npos);
-    assert(lodMask.find("vec4 lp = vec4(p.xy / wwhdCoarseUvRatio, p.z - 1.0, p.w);") != std::string::npos);
     // The wide kernel follows the footprint's major eigen-axis; no analytic/P0 path.
     assert(src.find("axis = normalize(v);") != std::string::npos);
     assert(src.find("float eu = length(vec2(dx.x, dy.x));") == std::string::npos);

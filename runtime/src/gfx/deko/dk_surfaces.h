@@ -72,7 +72,6 @@ constexpr uint32_t kPresentImageId = 0, kPresentLinearSamplerId = 1, kPresentNea
 // can be much larger than the HUD unit it is drawn in (the minimap's smoothed island picture in a 190-unit panel), and
 // minifying it without mips aliases into a staircase
 constexpr uint32_t kOverlayMippedSamplerId = 3;
-constexpr uint32_t kShadowLodSamplerId = 4;  // conservative min-depth shadow LOD: compare, linear, clamp
 constexpr uint32_t kGamepadImageId = 64;
 // a free image descriptor slot; fatal() naming the count when the 8192 slots are used up
 uint32_t image_descriptor_alloc();

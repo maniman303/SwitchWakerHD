@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include "guest_addr.h"
 #include "gfx/renderer.h"
@@ -36,6 +37,35 @@ std::mutex g_bufMu;
 std::deque<std::string> g_buf;
 size_t g_bufBytes = 0;
 constexpr size_t kBufMax = 8u << 20;
+// Consecutive identical rows (idle frames) are stored once, so the ring keeps the whole
+// movement history instead of being overwritten by a long idle tail. Keyed by row type and
+// context; seq/ms/step/pass/t are ignored in the comparison.
+std::unordered_map<std::string, std::string> g_lastRow;
+
+bool dedupe_row(const std::string& line) {
+    if (line.find(" MARK ") != std::string::npos || line.size() < 18) return false;
+    const size_t typeAt = line.find("] ");
+    if (typeAt == std::string::npos || typeAt + 2 >= line.size()) return false;
+    const char type = line[typeAt + 2];
+    std::string key(1, type);
+    const size_t ctx = line.find(" ctx=");
+    if (ctx != std::string::npos) key += line.substr(ctx, 18);
+    std::string norm = line.substr(typeAt + 4);
+    for (const char* tok : {"seq=", "ms=", "step=", "pass=", "t="}) {
+        size_t at = norm.find(tok);
+        if (at == std::string::npos || at > 80) continue;
+        // only strip the leading header token (start of line or after one space)
+        if (at != 0 && norm[at - 1] != ' ') continue;
+        size_t e = norm.find(' ', at);
+        if (e == std::string::npos) continue;
+        norm.erase(at, e - at + 1);
+    }
+    std::lock_guard<std::mutex> lk(g_bufMu);
+    auto it = g_lastRow.find(key);
+    if (it != g_lastRow.end() && it->second == norm) return true;
+    g_lastRow[key] = std::move(norm);
+    return false;
+}
 
 void emit(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void emit(const char* fmt, ...) {
@@ -59,6 +89,7 @@ void emit(const char* fmt, ...) {
         line.resize(size_t(n));
     }
     va_end(ap2);
+    if (dedupe_row(line)) return;
     std::lock_guard<std::mutex> lk(g_bufMu);
     g_bufBytes += line.size() + 1;
     g_buf.push_back(std::move(line));
@@ -175,6 +206,7 @@ void clear() {
     std::lock_guard<std::mutex> lk(g_bufMu);
     g_buf.clear();
     g_bufBytes = 0;
+    g_lastRow.clear();
 }
 
 void start() {

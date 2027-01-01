@@ -1,7 +1,15 @@
 # Middle/far staircase motion fix: phased technical plan (senior-graphics reviewed)
 
-Status: **proposal only (2026-12-30); no code changed.** All prior review notes have been
-merged into this document and the standalone review files removed. Supporting analysis (combined Part I main + Part II independent):
+Status: **in progress, revised 2027-01-01 (2026-12-30 proposal).** Implemented and deployed
+2027-01-01: Stage 0 shadow-mode radio (`shadow_mode()`/`shadow_motion_fix()`, `switchShadowMode`,
+legacy `switchShadowStability` 0->Off/1->New migration, Dev radio, `shadowmode` debug command) and
+Stage 1 LOD removal (all modes; `kTransVersion` 84). Console evidence: log `[shadow] mode new
+(migrated from legacy switchShadowStability...)`, `[shadow-filter] ... mode new ... 36923 bytes`
+with no LOD sampler, embedded shaders without shadow LOD, no `[shadow-lod]`/`shadow LOD fill`,
+30 fps, stock clocks (CPU 1020/GPU 384/mem 1331), no crash. Remaining: Stage 0 trace/diagnostics
+and Stages 2-4 fixes (New-mode only). All prior
+review notes have been merged into this document and the standalone review files removed.
+Supporting analysis (combined Part I main + Part II independent):
 [docs/shadow-middle-far-player-variable.md](shadow-middle-far-player-variable.md).
 
 Observation: the staircasing moves **fluidly and proportionally with Link's movement — no
@@ -9,12 +17,26 @@ visible snapping**. Owner constraint: **simpler, and closer to the game without 
 shadow-stability additions, is better**; the min-depth **Shadow LOD map was itself a stability
 addition and is planned for complete removal**, not kept conditionally.
 
+**Revision 2027-01-01:** the new implementation is an **alternative to the existing shadow
+stability setting**, not a replacement for it. It is selected by a saved **Dev-tab radio**
+(behind "Show developer options") with three choices:
+
+1. **Current shadow stability** — today's stability improvements (minus the removed LOD map).
+2. **New: staircase motion fix** — **default**; the shared stability baseline plus this plan's
+   fixes.
+3. **Off** — today's stability-off game path.
+
+The legacy shadow stability setting and its code paths are **kept permanently** as option 1;
+nothing is flattened or deleted after acceptance (only the LOD map and temporary diagnostics
+are removed, per Stages 1/5). The new implementation is the default for fresh installs.
+
 Goals: remove/freeze the *extra* camera-dependent motion at fixed world positions, keep the
 30 fps / 1280×720 / stock-clock budget, introduce no regressions, and remove custom machinery
 where the original game path suffices. Console unavailable: every stage is code + host tests +
 logs/traces + player confirmation. No screenshots; no `decomp/`/submodule edits; no new
-player-facing option; every A/B-testable option gets a Dev-tab switch behind "Show developer
-options"; fresh-install defaults unchanged.
+Picture/player-facing option; every A/B-testable option gets a Dev-tab control behind "Show
+developer options" (the three-way shadow-mode radio satisfies this for the new implementation);
+pre-existing fresh-install defaults other than the new shadow-mode default stay unchanged.
 
 ---
 
@@ -46,7 +68,7 @@ primary ~-30% fps); wider global fixed boxes / adaptive 1-texel tap loops; tempo
 accumulation/TAA; P0 per-tap bias / analytic-footprint group; reverted anisotropy/quarter-LOD
 line kernels; reverted near fixed-axis / rectangular-crop / middle-far-2x / near-gradient-blur
 group; split hold-to-default layout; pixel/depth-map caching (animated casters redraw every
-pass); screenshots; `decomp/`/submodule edits; new player options; fresh-default changes.
+pass); screenshots; `decomp/`/submodule edits; new Picture/player options; other default changes.
 
 - **Consistent shadow detail** stays default with every perk (near/middle crossfade, far
   world/extra lists, receiver-plane bias, bias scaling, crop/depth/near-fit changes);
@@ -74,11 +96,84 @@ pass); screenshots; `decomp/`/submodule edits; new player options; fresh-default
 - Simplicity: remove custom systems where original-path sufficient; no new derived maps or
   state unless a measured repro requires it.
 
+### 1.1 Shadow mode: Dev-tab radio replacing the stability checkbox
+
+**Three-mode setting, one shared baseline, one new-implementation flag.** Add a `ShadowMode`
+enum/API in `renderer.h/.cpp`, exported through `switch_renderer.h`/`backend.cpp`:
+
+- Modes: `kStability` (current shadow stability), `kNew` (staircase motion fix, **default**),
+  `kOff` (game path). Saved names: `"stability"`, `"new"`, `"off"`.
+- `ShadowMode shadow_mode()` / `void set_shadow_mode(ShadowMode)`; the atomic initialises to
+  `kNew`. Add `bool shadow_motion_fix()` = `shadow_mode() == kNew` for this plan's fixes
+  (Stages 2–4). Keep `bool shadow_stability()` = `shadow_mode() != kOff` as the shared
+  **baseline** predicate: the existing stability features (near-only 2x, crop/holds, near grid
+  snap, receiver rewrite, coarse/fixed boxes, far-fit/caster-bias reference) run in both
+  `kStability` and `kNew`, so existing `shadow_stability()` call sites keep their meaning and
+  `kOff` remains today's stability-off game path. `set_shadow_stability(bool)` is replaced by
+  `set_shadow_mode`.
+- **Effective table:**
+
+  | Path/feature | `kStability` | `kNew` (default) | `kOff` |
+  |---|---|---|---|
+  | Existing stability improvements (`shadow_stability()`) | on | on | off (today's stability=0) |
+  | P1 mask chain (`shadow_p1()` sub-toggle) | on if enabled | on if enabled | inert (`shadow_full_mask()` stays `shadow_stability() && shadow_p1()`) |
+  | Consistent shadow detail (`shadow_uniform()`) | independent as today | independent as today | independent as today |
+  | Shadow LOD map | **removed** (Stage 1, all modes) | **removed** | n/a (was never effective) |
+  | New fixes (`shadow_motion_fix()`: Stages 2–4) | off | on | off |
+
+  `kStability` must not execute any `shadow_motion_fix()` code; `kNew` runs the same baseline
+  plus new fixes; `kOff` is unchanged by this plan (LOD was gated under stability, so its
+  removal does not alter `kOff`).
+
+**Dev-tab UI (`overlay_switch.cpp:531-561`, Shadows heading):** replace the **Shadow stability
+improvements** checkbox with a three-way radio group in the requested order: **Current shadow
+stability** / **New: staircase motion fix** (selected by default) / **Off**, using existing
+`radio_tip` with one tip per choice (what each mode does, new is the default fix, off is the
+game's resolution/crop/filter). Keep the P1 checkbox below it (help: inert when Shadow mode is
+Off); remove the LOD checkbox in Stage 1. Same **Show developer options** gate; labels in
+English as other Dev options. Changing the radio saves immediately via
+`hostui::post([m] { hostui::set(kKeyShadowMode, mode_name(m)); })`.
+
+**Saved key and migration (`settings_switch.h/.cpp`):**
+- New `kKeyShadowMode = "switchShadowMode"`, values `"stability"` / `"new"` / `"off"`.
+  Absent -> **`kNew` (default)**, and no key is auto-written at start (fresh installs show no
+  Settings change beyond the default).
+- `kKeyShadowStability` becomes read-only migration, used only when `switchShadowMode` is
+  absent: `"0"` -> `kOff`, `"1"` -> `kNew` (old "on" keeps the stability baseline, now the
+  default New mode; Current stability is selected explicitly in the radio); never written
+  again. Update the header comment accordingly.
+- `kKeyShadowLod` stays an inert never-read constant after Stage 1 (existing precedent).
+- Log `[shadow] mode stability|new|off` at start (and on change); include the mode in
+  `[shadow-filter]` (and trace header, Stage 0).
+
+**Live change (`set_shadow_mode`):** if the mode changed, invalidate shader variants, clear the
+shadow crop state (`g_crop_state`) and split/fade freeze state (Stage 3 epoch), and log
+`[shadow] mode <old> -> <new> (from the next shadow pass)`; applies from the next shadow pass.
+**Variant keying (`shaders_dk.cpp:1382-1408`):** keep the `shadow_stability()` key bit (true
+for Stability and New, false for Off), remove the LOD key term in Stage 1, and add a
+`shadow_motion_fix()` key term for the New-mode mask source (Stages 2/4). The three modes must
+never share a variant key when their generated source differs. `surfaces.cpp` memo `Key` keeps
+the `shadowStability` baseline bit; New adds no surface-size change, so no extra surface key
+term is needed (add one if a stage ever changes sizes). **Shader template:** both the
+Stability and New mask variants must exist in the redistilled template (Stage 1/5).
+
+**Debug server (`debug_switch.cpp:455-459,654`):** replace `shadowstability [0|1]` with
+`shadowmode [stability|new|off]` (no arg prints the current mode and effective baseline/new
+flags); `shadowlod` removed in Stage 1; `shadowp1` unchanged. `WWHD_SHADOW_STABLE=0` (retail
+far-fit A/B env in `interp_fx.cpp:3453`) stays a dev-only env, orthogonal to the radio.
+
 ---
 
 ## 2. Phased plan (cheap/proven/simplifying first)
 
-### Stage 0 — Trace + diagnostics (no default picture change)
+### Stage 0 — Field radio + trace + diagnostics (no default picture change)
+
+**Mode radio first (`§1.1`):** implement the saved three-way Dev-tab radio and
+`shadow_mode()`/`shadow_motion_fix()` plumbing before measurements. At Stage 0 no new fix is
+implemented, so `kNew` (default) behaves identically to today's stability pipeline and
+`kStability` is today's switch on; default picture does not change yet. Include the mode in the
+shadow trace header and `[shadow-filter]` log; Stage 0 A/Bs are run in `kNew` against
+`kStability` (and `kOff` as the game reference).
 
 **Trace plumbing (`shadow_trace.h/.cpp`):**
 - Existing `S` rows read `mpDistances`/`mFadeParameters` **after** `g_split_put_back` restores
@@ -122,8 +217,11 @@ removing the latent parity bug for grazing/far, removing a renderer-owned image/
 barriers, and eliminating cross-surface LOD reuse (fill is once per painted frame from
 `g_lastShadowMap`; TV and GamePad passes in the same frame currently reuse the first surface's
 LOD — see `draw.cpp:2868`, `backend.cpp:1519`). Return `smax > 4` middle/far pixels to the
-existing full-res wide eigen-axis kernel (path before LOD; no new system). Pre-validate with
-the existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B before deleting code.
+existing full-res wide eigen-axis kernel (path before LOD; no new system). **LOD is removed for
+all modes** (owner constraint): `kStability` loses the LOD map too (it was gated under
+stability); `kOff` is unaffected (LOD was never effective there). Pre-validate with the
+existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B in both `kNew` and `kStability` before
+deleting code.
 
 **Removal checklist (all references verified):**
 - `runtime/src/gfx/area_sample.h`: remove `shadow_lod`/`lod_texels`/`lod_min_smax` params,
@@ -162,11 +260,13 @@ the existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B before deleting code.
   `cmake/SwitchPort.cmake:151` (`CONFIGURE_DEPENDS`), so no CMake list edit; verify the glob
   drops it, remove the manual include, and clean stale generated `*_dksh.h`/build artifacts.
 - Renderer/settings/UI/debug: remove `shadow_lod`/`shadow_lod_available`/
-  `shadow_lod_effective` from `renderer.*`/`switch_renderer.h` and `WWHD_SHADOW_LOD` from
-  `renderer.cpp:101-110`; remove reader `settings_switch.cpp:312` (`kKeyShadowLod` stays as an
-  inert never-read constant with comment, precedent `switchShadowP1` at
-  `settings_switch.h:52`); remove Dev checkbox/help `overlay_switch.cpp:552-560` and `shadowlod`
-  command `debug_switch.cpp:470-476,659`.
+  `shadow_lod_effective` from `renderer.*` (keep the `shadow_stability()`/`shadow_motion_fix()`
+  mode API from §1.1; remove only the LOD helper) and from `switch_renderer.h`; remove
+  `WWHD_SHADOW_LOD` from `renderer.cpp:101-110`; remove reader `settings_switch.cpp:312`
+  (`kKeyShadowLod` stays as an inert never-read constant with comment, precedent
+  `switchShadowP1` at `settings_switch.h:52`); remove Dev checkbox/help
+  `overlay_switch.cpp:552-560` (keep the mode radio and P1 checkbox) and `shadowlod` command
+  `debug_switch.cpp:470-476,659`.
 - Docs: update live `docs/shadow-system.md` LOD mentions (`:29-34,290-299,336-338`, `:351-359`
   known-limits support text, `:391,393` controls/table) and the stale expected-log strength
   (`1.00x` vs actual `1.5x` at `shaders_dk.cpp:1514`); historical docs
@@ -176,10 +276,10 @@ the existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B before deleting code.
   - Pre-A/B `shadowlod 0`/`WWHD_SHADOW_LOD=0` vs on at repro, **chainsaw range** (`smax 4–8`
     middle where LOD previously replaced the wide kernel; remove-LOD returns rotating wide
     kernel — the motion LOD was originally added to suppress there), and **far horizon/grazing**
-    (wide support cap 9/3 texels vs LOD 18/6; may undersample/boil/thin). Player must accept;
-    explicit abort criterion: if chainsaw/far-horizon motion or aliasing is clearly worse,
-    keep LOD? (owner wants removal; then address with kernel/threshold work, do not silently
-    re-add LOD).
+    (wide support cap 9/3 texels vs LOD 18/6; may undersample/boil/thin), in both `kNew` and
+    `kStability`. Player must accept; explicit abort criterion: if chainsaw/far-horizon motion
+    or aliasing is clearly worse, keep LOD? (owner wants removal; then address with
+    kernel/threshold work in `kNew`, do not silently re-add LOD; `kStability` also loses LOD).
   - Logs: no `[shadow-lod]` lines, embedded-shader log without "shadow LOD", no `shadow LOD
     fill` in `[dk] GPU passes` (not "[dk] surfaces no LOD image" — image is renderer-owned);
     `[shadow-filter]` log updated; clean build no generated LOD header.
@@ -195,22 +295,34 @@ the existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B before deleting code.
 
 ### Stage 2 — Bias / normal: test cheap first; analytic bias only if indicted
 
+**Mode gate:** every Stage 2 change is a **New-mode-only** feature under
+`render::shadow_motion_fix()` (the receiver rewrite it builds on stays the shared baseline under
+`shadow_stability()`). `kStability` and `kOff` keep their current bias/normal code and generated
+source byte-for-byte. `biasconst`/`biasRadiusCap` are evaluated in `kNew` and compared with
+`kStability` via the §1.1 radio; add the `shadow_motion_fix()` term to the sun-mask `keyFor`
+key (`shaders_dk.cpp:1395-1398`) so New variants never alias Stability variants.
+
 1. **`biasconst` and radius cap — separate decisions.**
    - `biasconst` (radius=0, still 2-LSB floor) tests whether the screen-Jacobian `gu/gv` term
      moves the contour at repro. Add analytic bias only if the player/trace indicts it.
    - Radius growth is **inactive at repro** (middle/box5 floor 2.0 dominates `smax ≤ 3.33`;
      far base 1.5 dominates until blend). A fixed-radius cap is a **wide-branch-only**
-     simplification (`smax > ~3.3` middle / blend far); test it separately at grazing views
-     and keep only if visually neutral (slope acne risk if under-biased). Do not couple its
-     retention to a null `biasconst` result. Near stays legacy (`coarse=false` base radius 1.0;
-     no `fixed near/middle/far` claim).
-2. **Analytic centre bias (only if `biasconst` indicts bias), coarse kernels only.**
-   Scope: apply in the **coarse** kernel (`p.z > 0.5`, middle/far and crossfade alternate calls
-   whose alternate layer is middle); **near kernel stays on the legacy Jacobian** (avoids
-   near mode-1 non-affine `w` risk; alt-for-near-primary uses middle rows, affine, while
-   alt-for-middle-primary uses near rows through the legacy near kernel). Keep the single
-   centre-bias form and D16 floor (`p.w -= min((|gu|+|gv|)*radius + floor, 0.005)`), under
-   `shadow_uniform()`.
+     simplification (`smax > ~3.3` middle / blend far), **New-mode only**; test it separately
+     at grazing views and keep only if visually neutral (slope acne risk if under-biased). Do
+     not couple its retention to a null `biasconst` result. Near stays legacy (`coarse=false`
+     base radius 1.0; no `fixed near/middle/far` claim). `kStability` keeps the current
+     growing radius.
+2. **Analytic centre bias (only if `biasconst` indicts bias), coarse kernels only, New mode
+   only.**
+   Scope: emit only when `shadow_motion_fix()`; in `kStability`/`kOff` the mask keeps today's
+   Jacobian bias source. Apply in the **coarse** kernel (`p.z > 0.5`, middle/far and crossfade
+   alternate calls whose alternate layer is middle); **near kernel stays on the legacy
+   Jacobian** (avoids near mode-1 non-affine `w` risk; alt-for-near-primary uses middle rows,
+   affine, while alt-for-middle-primary uses near rows through the legacy near kernel). Keep
+   the single centre-bias form and D16 floor
+   (`p.w -= min((|gu|+|gv|)*radius + floor, 0.005)`), under `shadow_uniform()`. Pass the mode
+   as a `rewrite_shadow_area` argument (or derive the flag in `shaders_dk.cpp` and pass it);
+   update shape assertions/tests for the new parameter.
    - **Signature plumbing:** the receiver normal is main-local (`area_sample.h:808` decl,
      `:800-801` assign); kernel helpers are inserted before `void main` (`:1401`) and cannot
      reference it. Pass `N` + `valid` through `wwhdShadowWide`/`wwhdShadowWideD` into the
@@ -229,28 +341,33 @@ the existing `WWHD_SHADOW_LOD=0` / `shadowlod 0` A/B before deleting code.
      `1/texels`, not `2/texels` (state row space explicitly; host test verifies).
      **Degenerate determinant falls back to floor only** (`2/65535`, mirroring
      `area_sample.h:1252`), not floor+0.005 clamp (clamping at silhouettes light-leaks).
-   - **Validity/gating (avoid silent regression):** receiver rewrite currently only runs under
-     stability (`shaders_dk.cpp:1499-1502`), and its fail-closed bool result is only logged
-     (`:1500-1501`); thread `rewrite_shadow_receiver`'s applied result into
-     `rewrite_shadow_area`. Use analytic bias only when rewrite applied **and**
-     `valid > 0.5`; otherwise keep legacy Jacobian bias. Fail closed as a unit.
+   - **Validity/gating (avoid silent regression):** receiver rewrite runs under the shared
+     baseline (`shadow_stability()`, true in Stability and New; `shaders_dk.cpp:1499-1502`), and
+     its fail-closed bool result is only logged (`:1500-1501`); thread
+     `rewrite_shadow_receiver`'s applied result into `rewrite_shadow_area`. In `kNew`, use
+     analytic bias only when `shadow_motion_fix()` **and** rewrite applied **and**
+     `valid > 0.5`; otherwise keep legacy Jacobian bias (never silently mix). `kStability`
+     always keeps legacy Jacobian bias. Fail closed as a unit.
    - Host test: C++ mirror function (pattern `shadow_footprint_plan`, `area_sample.h:879`) +
      finite-difference test over random planes and random synthetic orthographic matrices
      matching the texture-space row convention; verify sign/units/floor/clamp/degenerate; no
      existing-test string regressions.
-3. **Optional view-space plane-fit normal — separate research/kill criterion.**
+3. **Optional view-space plane-fit normal — separate research/kill criterion, New mode only.**
    Receiver capture fetches **8** texels (`3×3 − wd22`; `wd22` would be a 9th fetch, +230k
    fetches/painted frame). Only if `normaloff`/trace shows normal jitter matters at repro
    (prior ablation neutral): specify 8-point/asymmetric or 9th-fetch fit, depth-similarity
    weights, per-neighbour unprojection (`Z = -c0x/(1-d·c0y)`), edge/silhouette residual
-   fallback to current cross product; note it also feeds game offset/softness (`:753-761`), so
-   it invalidates Stage 2.2 A/B results if landed together. Lower priority than bias tests.
+   fallback to current cross product; gate the emitted source with `shadow_motion_fix()` and
+   the `keyFor` New key term; note it also feeds game offset/softness (`:753-761`), so it
+   invalidates Stage 2.2 A/B results if landed together. Lower priority than bias tests.
 
-### Stage 3 — Split/fade freeze only if trace shows continuous drift (zero GPU)
+### Stage 3 — Split/fade freeze only if trace shows continuous drift (zero GPU, New mode only)
 
 Gate: implement only if Stage 0 trace shows splits/fades moving with player movement at the
 repro routes and coverage margin can absorb it. Live-captured values (never defaults/wide
-layout). If not needed, skip entirely.
+layout). If not needed, skip entirely. **Mode gate:** all freeze code is active only under
+`render::shadow_motion_fix()` (`kNew`); `kStability` and `kOff` keep today's live values and
+existing 60 fps interpolation behavior. Include the mode in the freeze epoch reset (§1.1).
 
 - **Freeze state/design:** extract the split/fade decision into a small header (pattern
   `shadow_crop.h`) with truth-table host tests (band/dwell/jump/mode/`n` mismatch, independent
@@ -259,13 +376,15 @@ layout). If not needed, skip entirely.
   with per-surface state under `g_split_lock`; **do not share decision across surfaces**—they
   may legitimately differ). Key by surface ptr, layer id, `n` from `surface+0x254`; mismatch →
   recapture/fail-open; save-state stale ptrs fail-open via step/ptr checks. Epoch reset:
-  new surface ptr, camera mode change, stability/uniform toggle, save-state load, stage/FOV.
+  new surface ptr, camera mode change, shadow mode toggle (Stability/New/Off),
+  stability/uniform toggle, save-state load, stage/FOV.
 - **Pass/order mechanics:**
-  - Precedence explicit: **freeze > 60 fps blend > live**. Apply freeze on all pass types when
-    active, independent of `WWHD_INTERP_SHADOW_SPLIT` / `split_blend_on()`; restructure the
-    early-out at `interp_fx.cpp:4061`; capture only on exact/record passes (first record pass
-    if session starts blended); never recapture in pass 2; if pass 2 precedes pass 0 in a
-    step, use previous frozen tuple.
+  - Precedence explicit: **freeze > 60 fps blend > live**, only in `kNew`; `kStability`/`kOff`
+    keep the existing blend/live order. In `kNew` apply freeze on all pass types when active,
+    independent of `WWHD_INTERP_SHADOW_SPLIT` / `split_blend_on()`; restructure the early-out
+    at `interp_fx.cpp:4061`; capture only on exact/record passes (first record pass if session
+    starts blended); never recapture in pass 2; if pass 2 precedes pass 0 in a step, use
+    previous frozen tuple.
   - Pass 0: `hook_027987BC` freezes `mpDistances` before contexts/corners/planes/env; save all
     modified words via `g_split_put_back`.
   - **Pass 2** is a separate `drawShadowPass` invocation reading `mpDistances[i+1]`
@@ -312,7 +431,7 @@ layout). If not needed, skip entirely.
   `hook_027987BC`. If live restore is kept for cull, use union band and perf-gate extra caster
   draws.
 
-### Stage 4 — Kernel/filter/aliasing last (only if Stages 1–3 leave residual crawl)
+### Stage 4 — Kernel/filter/aliasing last (only if Stages 1–3 leave residual crawl, New mode only)
 
 1. **Far blend threshold / repro straddle (conditional, move earlier if Stage 1 repro A/B
    still crawls):** `boxLimit = 2 + 1/strength` (`area_sample.h:1339`); with coarse strength
@@ -320,102 +439,145 @@ layout). If not needed, skip entirely.
    histogram of blend-band share; if substantial, consider a fixed per-cascade kernel/threshold
    covering observed repro range without adding taps or changing far behavior globally; state
    the trade-off (branch-by-cascade only reintroduces far undersampling). Do not blindly widen
-   boxes or restore P1 fixed-axis.
+   boxes or restore P1 fixed-axis. **Mode gate:** generated only when `shadow_motion_fix()` is
+   set (keyed by the §1.1 New key term); `kStability` keeps its current (post-LOD-removal)
+   kernel and `kOff` is unchanged. Record both Stability and New variants in the shader
+   template redistillation.
 2. **Conservative min/max depth hierarchy — demoted to out-of-scope research for this plan.**
    It is a new subsystem (world alignment, image(s), fill passes/barriers, sampler compare,
    mask uniform channel—padding slots used by `shadow_rims`; kernel use between min/max and
    full-res PCF unspecified; cost not budgeted) and contradicts the simplicity rule. Only
    revisit if Stages 1–3 leave unacceptable grazing residual; do not re-add LOD/moments/VSM.
 3. Leave mask blur chain/P1 unchanged (bounded `noblur` test in Stage 0 tells whether the
-   screen-space blur chain is a driver; if it is, address it separately, not with wider taps).
+   screen-space blur chain is a driver; if it is, address it separately, not with wider taps;
+   any such change is New-mode only and keyed like the kernel).
 
 ### Stage 5 — Verification, gates, definitions of done
 
-- **Dev switches:** `biasconst`, `biasRadiusCap`, analytic bias, plane-fit normal (only if
-  gated), split/fade freeze (only if used), kernel threshold experiment (if used). Show
-  developer options, not saved, off default; new diag bits keyed; remove/merge after
-  acceptance per §3.
+- **Dev switches:** **Shadow mode radio** (permanent: Current stability / New default / Off,
+  saved `switchShadowMode`; §1.1); temporary off-default not-saved switches `biasconst`,
+  `biasRadiusCap`, analytic bias, plane-fit normal (only if gated), split/fade freeze (only if
+  used), kernel threshold experiment (if used). Show developer options; temporary switches not
+  saved, off default; new diag bits keyed; remove temporary switches after acceptance per §3
+  (the radio and its three modes stay).
+- **Mode acceptance:** `kNew` (default) must pass all checks and player confirmation; switching
+  to `kStability` must reproduce today's stability (minus the removed LOD map) and `kOff` must
+  reproduce today's stability-off path (`[shadow-filter]` logs mode + baseline/new flags; no
+  new code path runs in Stability/Off). Verify radio click saves immediately, applies from the
+  next shadow pass with variant invalidation and state clear, and logs the change; no saved
+  key -> `kNew`; legacy `switchShadowStability=0/1` migrates to Off/New and is not
+  rewritten; `switchShadowMode` survives restart.
 - **Trace acceptance uses drawn values:** verify drawn splits/fades constant per step on normal
-  walks, no `[shadow-crop]` ladder churn, branch histogram at repro/chainsaw/far, coverage
-  live-vs-frozen not tautological, `[shadow-filter]`/`[shadow-bias]`/`[shadow-lod]` logs clean,
-  `[dk] clocks` stock.
+  walks in `kNew`, no `[shadow-crop]` ladder churn, branch histogram at repro/chainsaw/far,
+  coverage live-vs-frozen not tautological, `[shadow-filter]`/`[shadow-bias]` logs clean (no
+  `[shadow-lod]`), `[dk] clocks` stock.
 - **Host tests (mandatory extraction):**
   - Split/fade freeze header with truth-table tests (band/dwell/jump/mode/`n`/ptr mismatch,
-    ΔM/ΔF independence, anchor/base invariant, precedence freeze>blend>live).
+    ΔM/ΔF independence, anchor/base invariant, precedence freeze>blend>live, New-only gate and
+    mode-toggle epoch reset).
   - Analytic bias C++ mirror + finite-difference random-plane/ortho matrix tests (texture-space
-    rows, 1/texels, sign, floor-only degenerate, validity gating, crossfade alt-layer rows);
-    receiver rewrite application flag; update exact source-shape assertions/fixtures.
-  - `shadow_crop_test` regression; `area_sample_test` LOD removal + all call signatures.
-  - Offline compile actual shipped variant matrix (alloc/base/near widths × receiverBias/
-    uniform × diag-off; Shadow maps 0.5/1/2) 0 failed; `kTransVersion`; no stale LOD cache
-    record.
-- **Performance:** Stage 1 measure default + `demanding` scenes and scales 0.5/1/2 (LOD fill
-  removed vs full-res wide kernel on `smax > 4`); Stage 2 ALU-only but measure mask shader
-  register/code-size and frame time; Stage 3 CPU-only; Stage 4 threshold change stock-clock
-  gate. Report verdict lines as printed; never inside-interval gains/losses.
-- **Player/routes matrix:** Outset flat + low grazing walk/run/turn; **chainsaw-range middle
-  (`smax 4–8`)**; **far horizon/lookout grazing**; slopes/stairs + doorway boom pull-in (split
-  drift/fail-open); demo/event segments (Demo02/06/25 windows); GamePad map screen; TV and
-  GamePad both; 30/40/60 fps interpolation; `WWHD_INTERP_SHADOW_SPLIT` on/off; Shadow maps
-  0.5/1/2; `shadow_uniform()==0`; animated Link/palms/grass (no cache); near sharpness/contact/
-  acne; far seam/caster lists; rollback checks.
+    rows, 1/texels, sign, floor-only degenerate, validity gating, crossfade alt-layer rows,
+    mode gating); receiver rewrite application flag; update exact source-shape assertions/
+    fixtures. `kStability`/`kOff` source-shape tests unchanged.
+  - `shadow_crop_test` regression; `area_sample_test` LOD removal + all call signatures; mode
+    predicate/legacy-key migration test (default New, legacy 0/1 mapping).
+  - Offline compile actual shipped variant matrix (**three modes** × alloc/base/near widths ×
+    receiverBias/uniform × diag-off; Shadow maps 0.5/1/2) 0 failed; `kTransVersion`; no stale
+    LOD cache record; Stability and New variants distinct keys.
+- **Performance:** Stage 1 measure default (`kNew`) + `demanding` scenes and scales 0.5/1/2 (LOD
+  fill removed vs full-res wide kernel on `smax > 4`), and spot-check `kStability` (same except
+  LOD removal) / `kOff` unchanged; Stage 2 ALU-only but measure mask shader register/code-size
+  and frame time; Stage 3 CPU-only; Stage 4 threshold change stock-clock gate. Report verdict
+  lines as printed; never inside-interval gains/losses.
+- **Player/routes matrix:** **all three modes A/B via the radio** (New default must win/equal
+  current stability on the staircase repro; Stability/Off regression check); Outset flat + low
+  grazing walk/run/turn; **chainsaw-range middle (`smax 4–8`)**; **far horizon/lookout
+  grazing**; slopes/stairs + doorway boom pull-in (split drift/fail-open); demo/event segments
+  (Demo02/06/25 windows); GamePad map screen; TV and GamePad both; 30/40/60 fps interpolation
+  (and `WWHD_INTERP_SHADOW_SPLIT` on/off); Shadow maps 0.5/1/2; `shadow_uniform()==0`; P1
+  on/off; animated Link/palms/grass (no cache); near sharpness/contact/acne; far
+  seam/caster lists; rollback checks (select Stability/Off).
 - **Release/hygiene:** shader-template redistillation after mask source change
-  (`update_shader_template.sh`, `attach_shader_template.sh pin`); remove diag bits + `keyFor`
-  terms + UI/debug rows together; rollback of split freeze also clears/invalidates the
-  worker-cull launch snapshot (not just state clear).
+  (`update_shader_template.sh`, `attach_shader_template.sh pin`) **including both Stability and
+  New mask variants**; remove temporary diag bits + `keyFor` terms + UI/debug rows together
+  (keep the permanent mode key term and radio); rollback of split freeze also clears/
+  invalidates the worker-cull launch snapshot (not just state clear). Fresh-install check: no
+  `settings.ini` -> mode `new` internally, no key written at start, Dev tab hidden until `Show
+  developer options`.
 
 ---
 
-## 3. Shadow-stability Dev options/solutions redundant/removable + exact flattening
+## 3. Mode radio, retained stability alternative, cleanup and exact mode predicates
 
-Only after replacement stage accepted; during validation keep master switch and new stage
-switches; then flatten and delete dead off-path. Keep player **Shadow maps** and **Consistent
-shadow detail** and all perks; fresh-install defaults unchanged. **Saved-off installs behavior
-changes** when `switchShadowStability=0`/`switchShadowLod=0` become inert (keys never read);
-state that in release notes/docs (precedent for removed keys).
+Decision locked (2027-01-01): the new implementation is an **alternative** to the existing
+shadow stability setting, selected by the saved Dev-tab radio of §1.1 (**Current shadow
+stability** / **New: staircase motion fix** default / **Off**). All three modes stay permanently;
+**do not flatten `shadow_stability()` or delete the legacy stability path** after acceptance.
+During validation keep the radio and temporary stage switches; after acceptance remove only
+the LOD map (Stage 1, all modes) and temporary diagnostics (`§5`). Keep player **Shadow maps**,
+**Consistent shadow detail** and all perks. Fresh-install default changes only the shadow mode
+to **New** (as requested); saved modes migrate as below. **Saved-off/on installs keep their
+behavior:** `switchShadowStability=0` -> Off, `=1` -> Current stability, `switchShadowLod`
+inert; state the migration/LOD removal in release notes/docs (precedent for removed keys).
 
-| Item | Current gate/location | Redundant/removable | Removal action/predicate |
+| Item | Current gate/location | Disposition with the radio | Action/predicate |
 |---|---|---|---|
-| **Shadow LOD** (`switchShadowLod`, `shadowlod`, `WWHD_SHADOW_LOD`, LOD image/fill/shader/sampler slot4/binding/variant bit) | full list in Stage 1 (backend 1395-1587, 1612-1633, 211-216, 1642; draw 39,280,672-676,2727,2867-2868; shaders_dk 926,1397,1525-1538; dk_shaders.h 56,73-74; dk_surfaces.h 75; area_sample.h; settings/overlay/debug; docs) | Added as stability Idea 2; latent parity bug (`smax > 4`), image/fill/2 barriers, cross-surface reuse hazard, sampler/variant plumbing; simpler/closer to original | Remove completely per Stage 1; keep `kKeyShadowLod` constant inert never-read (`settings_switch.h` precedent `switchShadowP1`); delete reader/debug/overlay/env; bump `kTransVersion`; template redistill; measured A/B incl. chainsaw/far horizon |
-| `WWHD_SHADOW_STABLE=0` retail far-fit fallback | `interp_fx.cpp:3437-3466` (`stabilize_far_cascades` once_flag + env) | Plan needs mode-2 texel-quantized far; retail fit has no grid | Remove env branch/retail-fit fallback log but **keep the `call_once` + tuning-block pattern search + fail-open retail fit if block not found** (no per-pass scan); set `mOtherMode=0` inside existing `call_once` |
-| Static near-only 2x **gating** | `surfaces.cpp:827`; memo Key field/equality/init `:867,870-876,895` | Feature kept/default; only stability gating redundant | Make `nearScale = min(2, base*2)` unconditional (still player Shadow maps); remove stability field from surface memo Key/variant key (`surfaces.cpp:895`), bump key version if needed |
-| Receiver centre-depth/normal rewrite optional stability feature | `shaders_dk.cpp:1497-1502`; `area_sample.h:735-832` | Needed input for bias/normal; keep always | Always call rewrite for sun mask (thread its applied bool into `rewrite_shadow_area` per Stage 2); remove stability conditional/key term; keep fail-closed loud log |
-| Coarse/fixed box + stability-off single-compare path | `area_sample.h:964-1403`; `shaders_dk.cpp:1497-1530` | Keep fixed boxes + wide kernel + near kernel; remove stability-gated off path/`coarse_box` flag | `coarse_box` always true; remove `shadow_stability()` from mask key/arg; keep Box/Box5/wide; bump `kTransVersion` if source changes |
-| Fixed-world caster-bias reference vs near-relative fallback | `interp_fx.cpp:3950-4001`; `shadow_bias.h:3-6` comment | Fixed reference default under uniform; near-relative dead once stability removed | `fixedReference = true`; remove conditional/near-relative log mode; keep `!shadow_uniform()` reset; update `shadow_bias.h` comment |
-| Master Dev **Shadow stability improvements** switch and off-path variants | exact site list below | After surviving fixes default and dead paths gone, "off" only restores broken game path | After acceptance: remove API/atomic (`renderer.cpp:92-94`), Dev row (`overlay_switch.cpp:531-543`), `shadowstability` command (`debug_switch.cpp:455-459,654`), settings reader (`settings_switch.cpp:310`; keep key inert); update docs/overlay; bump keys where predicates change |
+| **Shadow LOD** (`switchShadowLod`, `shadowlod`, `WWHD_SHADOW_LOD`, LOD image/fill/shader/sampler slot4/binding/variant bit) | full list in Stage 1 (backend 1395-1587, 1612-1633, 211-216, 1642; draw 39,280,672-676,2727,2867-2868; shaders_dk 926,1397,1525-1538; dk_shaders.h 56,73-74; dk_surfaces.h 75; area_sample.h; settings/overlay/debug; docs) | Removed globally (owner constraint), not kept conditionally under Current stability; Off was already unaffected | Remove completely per Stage 1; keep `kKeyShadowLod` constant inert never-read (`settings_switch.h` precedent `switchShadowP1`); delete reader/debug/overlay/env; bump `kTransVersion`; template redistill; measured A/B incl. chainsaw/far horizon in both New and Current stability |
+| Legacy **Shadow stability improvements** checkbox/setting | `renderer.cpp:92-94` atomic, `overlay_switch.cpp:531-543`, `debug_switch.cpp:455-459,654`, `settings_switch.cpp:310`, `switch_renderer.h`/`backend.cpp:2314-2322` | Replaced by the three-way radio but the legacy on/off *behavior* is retained as modes 1 and 3 | Add `ShadowMode` + `shadow_mode()`/`set_shadow_mode()`/`shadow_motion_fix()` and `switchShadowMode` (`"stability"`/`"new"`/`"off"`, default `"new"`); replace checkbox with radio (§1.1); `switchShadowStability` read-only migration (0->Off, 1->New, absent+no mode key->New); replace debug command with `shadowmode [stability|new|off]`; update docs/overlay. `shadow_stability()` becomes `mode != kOff` |
+| `WWHD_SHADOW_STABLE=0` retail far-fit fallback | `interp_fx.cpp:3437-3466` (`stabilize_far_cascades` once_flag + env) | Unchanged dev-only env inside the shared stability baseline; not part of the radio | Keep as-is (call_once/pattern search/fail-open retail fit preserved); orthogonal to `shadow_mode()`; not removed |
+| Static near-only 2x (shared baseline) | `surfaces.cpp:827`; memo Key field/equality/init `:867,870-876,895` | Shared by Current stability and New; Off keeps game scale | Keep `nearScale = shadow_stability() ? min(2, base*2) : base`; keep `shadowStability` in memo Key/memo equality/`:895`; no flattening. Add a `shadow_motion_fix()` key term only if a stage changes near sizing (none planned) |
+| Receiver centre-depth/normal rewrite (shared baseline) | `shaders_dk.cpp:1497-1502`; `area_sample.h:735-832` | Shared by Current stability and New; still fail-closed; needed input for New bias/normal (Stage 2) | Keep `if (stability) rewrite...` with `stability = shadow_stability()`; thread its applied bool into `rewrite_shadow_area`; keep loud fail log; New-only analytic bias gated by `shadow_motion_fix()` + applied + valid (Stage 2) |
+| Coarse/fixed box + stability-off single-compare path (shared baseline) | `area_sample.h:964-1403`; `shaders_dk.cpp:1497-1530` | Current stability and New keep fixed boxes/wide/near kernel (`coarse_box=true`); Off keeps the single-compare game path | Keep `const bool coarseBox = stability;` (not `true` unconditionally); keep `shadow_stability()` in mask key/arg; New-only kernel changes keyed by `shadow_motion_fix()`; bump `kTransVersion` for any source change |
+| Fixed-world caster-bias reference vs near-relative fallback (shared baseline) | `interp_fx.cpp:3950-4001`; `shadow_bias.h:3-6` comment | Current stability and New use the fixed reference; Off keeps near-relative | Keep `fixedReference = shadow_stability()` (not `true`); keep `!shadow_uniform()` reset; update `shadow_bias.h:3-6` comment to modes |
 
-**Exact `shadow_stability()` flattening sites with resulting predicates (replace every
-"etc."):**
-- `interp_fx.cpp:3643`: `uniformStability = shadow_uniform() && shadow_stability()` →
-  `shadow_uniform()`; `:3644-3647` crop-state clear when `!uniformStability` → clear when
-  `!shadow_uniform()`.
-- `interp_fx.cpp:3650`: `farCoverage = farActor && shadow_stability()` → `farActor` (it is not
-  uniform-gated today; `:3863,3875-3877` already handle `!uniform` inside).
-- `interp_fx.cpp:3950`: `fixedReference = shadow_stability()` → `true`.
-- `surfaces.cpp:827`: `nearScale = stability ? min(2, base*2) : base` → `min(2, base*2)`;
-  memo `Key` field/equality/init `:867,870-876` and hash contribution `:895` drop stability.
-- `shaders_dk.cpp:1395-1398`: delete whole stability key block; keep uniform-key term; LOD key
-  term already removed in Stage 1. `:1497`: `stability` bool → rewrite always; `:1523`:
-  `coarse_box` → `true`.
-- `renderer.h:228`: `shadow_full_mask() = shadow_stability() && shadow_p1()` →
-  `shadow_p1()` (**P1 becomes gated only by its own switch**; state in kept list); `:234` LOD
-  helper removed.
-- `renderer.h:92-94` atomics removed; `switch_renderer.h` stability APIs removed; backend
-  wrappers (`backend.cpp:2314-2322`) and settings/debug/overlay APIs removed.
-- `shadow_bias.h:3-6` comment update (fixed reference is default under consistent detail, no
-  stability gate).
-- Saved `switchShadowStability`/`switchShadowLod` keys inert never-read; no reinterpretation.
+**Exact mode predicate map (replace every "etc."):**
+- `renderer.cpp:92-94`: replace `g_shadowStability` bool/`set_shadow_stability` with a
+  `ShadowMode` atomic initialised to `kNew`, `shadow_mode()`/`set_shadow_mode()`,
+  `shadow_stability() { return shadow_mode() != kOff; }`,
+  `shadow_motion_fix() { return shadow_mode() == kNew; }`. Declare in `renderer.h`/
+  `switch_renderer.h`; backend wrapper (`backend.cpp:2314-2322`) sets mode, invalidates
+  variants, clears crop/split state, logs `[shadow] mode ...`; `shadow_lod*` helpers removed in
+  Stage 1.
+- `interp_fx.cpp:3643`: `uniformStability = shadow_uniform() && shadow_stability()` stays
+  (Stability/New on, Off off); `:3644-3647` crop-state clear when `!uniformStability` stays.
+- `interp_fx.cpp:3650`: `farCoverage = farActor && shadow_stability()` stays.
+- `interp_fx.cpp:3950`: `fixedReference = shadow_stability()` stays.
+- `surfaces.cpp:827`: `nearScale = shadow_stability() ? min(2, base*2) : base` stays; memo
+  `Key` field/equality/init `:867,870-876,895` keep `shadowStability`.
+- `shaders_dk.cpp:1395-1398`: keep the `shadow_stability()` key term (Stability/New on, Off
+  off); remove the LOD key term in Stage 1; **add a `shadow_motion_fix()` key term** (or
+  encode the 3-way mode) so `kNew`'s rewritten mask source never aliases `kStability`.
+  `:1497`: `stability` bool stays `shadow_stability()`; `:1523`: `coarseBox` stays `stability`;
+  `:1525` LOD args removed (Stage 1); new bias/normal/radius/kernel parameters emitted only
+  when `render::shadow_motion_fix()`; `[shadow-filter]` log includes `mode new|stability|off`.
+- `renderer.h:228`: `shadow_full_mask() = shadow_stability() && shadow_p1()` stays (P1 active
+  in Stability and New, inert in Off); `:234` LOD helper removed (Stage 1).
+- `renderer.h:216-221` comment/API updated to the mode semantics; `shadow_bias.h:3-6` comment
+  updated (fixed reference in Stability/New, near-relative in Off).
+- Settings/UI/debug: `settings_switch.h:49-50` keeps `kKeyShadowStability` as read-only
+  migration and adds `kKeyShadowMode`; `settings_switch.cpp:310` reads `switchShadowMode` first,
+  else legacy mapping (log it); `overlay_switch.cpp:531-561` radio + P1 checkbox (LOD row
+  removed Stage 1); `debug_switch.cpp:455-459,654` `shadowmode` replaces `shadowstability`.
+- Shader variant: Stability = baseline key bit on, motionfix bit off; New = baseline on,
+  motionfix on; Off = both off. Never share a variant key between different generated sources.
 
-**Kept (not redundant):** middle/far side/depth ladder hold + far coverage branch (with frozen
-splits diameter need constant except FOV; existing ladder/headroom handles it; do not freeze at
-worst-case max need); host-texel origin snap (`dimFixed`/quantizeDown) + full-slice crop
-geometry; near mode-1 extent hold/grid snap/depth hold; **P1 final-resolution mask chain**
-(`switchShadowP1Mask`) — reduces screen-grid steps, gated by own switch only after
-`shadow_full_mask` change; 60 fps split/fade interpolation (`WWHD_INTERP_SHADOW_SPLIT`, hooks
-`027987BC`/`027FB678`, `SplitRec`) and exact-cull camera copy (`kFixShadowCam`,
-`WWHD_INTERP_CULL_ALL_CAMS`); `shadow_trace`/logs/Dev diagnostics (`shadowdiag
-normal|noblur` + temporary `biasconst`/radius during validation; clean up diag bits/keys
-together).
+**Kept (not redundant):** all current stability baseline features (near-only 2x, crop/holds/
+anchor, near grid snap/depth hold, receiver rewrite, fixed boxes/wide/kernel, far coverage,
+fixed caster-bias reference) in both Stability and New; new-mode-only Stage 2–4 fixes;
+middle/far side/depth ladder hold + far coverage branch (with frozen splits diameter need
+constant except FOV; existing ladder/headroom handles it; do not freeze at worst-case max need);
+host-texel origin snap (`dimFixed`/quantizeDown) + full-slice crop geometry; near mode-1 extent
+hold/grid snap/depth hold; **P1 final-resolution mask chain** (`switchShadowP1Mask`, gated
+under `shadow_full_mask()` = baseline && P1); 60 fps split/fade interpolation
+(`WWHD_INTERP_SHADOW_SPLIT`, hooks `027987BC`/`027FB678`, `SplitRec`) and exact-cull camera
+copy (`kFixShadowCam`, `WWHD_INTERP_CULL_ALL_CAMS`); the three-way mode radio itself;
+`shadow_trace`/logs.
+
+**Cleanup only (after acceptance):** Shadow LOD map/code/keys/UI per Stage 1; temporary
+testing switches and their `keyFor` terms/UI/debug rows together (`biasconst`,
+`biasRadiusCap`, probe histogram, any temporary freeze/kernel toggle, `shadowdiag` temporary
+bits if only for this work); never remove the mode radio, `shadow_stability()` baseline or
+`shadow_motion_fix()` paths.
 
 ---
 
@@ -424,52 +586,83 @@ together).
 - [x] **Diagnosis table** mechanism × repro activity; LOD parity/radius/clamp/wide-rotation
       marked non-repro; blur chain added with `noblur` decision; citations corrected; texel size
       to be measured from trace; sun trace from shadow camera incl. day/night stale case.
-- [x] **Stage 0 trace:** drawn-values note from hooks/pass2; anchor/depth threaded; near C rows;
+- [x] **Shadow mode radio (§1.1/§3):** three choices in requested order (Current shadow
+      stability / New default / Off); saved `switchShadowMode` values `"stability"`/`"new"`/
+      `"off"`, default New; legacy `switchShadowStability` 0->Off, 1->New read-only
+      migration; `shadow_mode()`/`set_shadow_mode()`/`shadow_motion_fix()` +
+      `shadow_stability()` = baseline (Stability+New); Dev radio replaces checkbox,
+      `shadowmode` debug command replaces `shadowstability`; live change invalidates variants,
+      clears crop/split state, logs; `shadow_stability()` baseline sites and P1/`shadow_uniform`
+      semantics unchanged (no flattening/deletion of stability path); Shader key has baseline +
+      motion-fix terms; both Stability/New mask variants in template.
+- [x] **Stage 0 trace:** mode radio implemented first with default New identical to today;
+      drawn-values note from hooks/pass2; anchor/depth threaded; near C rows;
       shadow pass number; probe-variant histogram spec (uniform derivatives, sparse pixels,
-      multiple views); diag bit plumbing + byte-identical-off constraint for no version bump.
+      multiple views); diag bit plumbing + byte-identical-off constraint for no version bump;
+      `[shadow-filter]`/trace include mode.
 - [x] **Stage 1 LOD:** complete deletion list incl. `g_lodLogged`, startup load/log,
       begin_frame call, sampler array `d[5]→d[4]` only (reserved 16/1024 unchanged),
       `g_lastShadowMap`, `sunShadowMask` decision, glob CMake note, settings key precedent,
       docs lines, scale/painted-frame cost table, chainsaw/far-horizon A/B + abort criterion,
-      perf default+demanding/scales, template redistillation, cross-surface LOD hazard noted.
-- [x] **Stage 2 bias:** `biasconst` separate from wide-branch radius cap; near legacy;
-      coarse-only analytic; normal/valid plumbing through Wide/WideD; layer row selection
-      `6+4*layer`; texture-space rows/`1/texels`; relative determinant; floor-only degenerate;
-      rewrite-applied+valid gating with legacy fallback; C++ mirror finite-difference test;
+      perf default+demanding/scales, template redistillation, cross-surface LOD hazard noted;
+      LOD removed for all modes (Stability loses it too; Off unaffected).
+- [x] **Stage 2 bias (New-mode only under `shadow_motion_fix()`):** `biasconst` separate from
+      wide-branch radius cap; near legacy; coarse-only analytic; normal/valid plumbing through
+      Wide/WideD; layer row selection `6+4*layer`; texture-space rows/`1/texels`; relative
+      determinant; floor-only degenerate; rewrite-applied+valid gating with legacy fallback;
+      C++ mirror finite-difference test; Stability/Off keep legacy Jacobian source;
       plane-fit fetch count/weights/fallback/kill criterion tied to `normaloff`.
-- [x] **Stage 3 split/fade (conditional):** extracted header/truth-table tests; per-surface
-      state; precedence freeze>blend>live; record-capture eligibility; pass-2 substitution in
+- [x] **Stage 3 split/fade (conditional, New-mode only under `shadow_motion_fix()`):** extracted
+      header/truth-table tests; per-surface state; precedence freeze>blend>live (in New only);
+      record-capture eligibility; pass-2 substitution in
       `02736C10`; fade tuple capture at `027FB678` (not derived); fail-open readable state +
-      concrete epochs; FOV/need recapture decision; non-tautological live-vs-frozen coverage;
-      independent ΔM/ΔF bands; cull function identity resolution + launch snapshot mechanism.
-- [x] **Stage 4:** threshold/blend trade-off with histogram gate (conditional earlier);
-      min/max hierarchy demoted out of scope research; blur/P1 unchanged.
-- [x] **Stage 5:** drawn trace acceptance; routes incl. chainsaw/far horizon/slopes/doorway
-      demos/GamePad map; perf scenes/scales; mandatory extraction + mirror tests; variant
-      matrix offline compile; template redistillation; diag cleanup; worker rollback.
-- [x] **§3 cleanup:** all `shadow_stability()` flattening sites enumerated with predicates;
-      `shadow_full_mask` P1-own-switch change; `WWHD_SHADOW_STABLE` call_once preserved;
-      saved-off behavior note; LOD removal table complete; kept list explicit.
-- [ ] **Open console measurements before code cuts:** Stage 0 trace proves which continuous
-      variable drives repro; branch histogram at repro/chainsaw/far decides Stage 4.1;
-      `biasconst`/`noblur`/`normaloff` results decide Stage 2.2/2.3; split/fade drift at
-      slopes/doorways decides Stage 3; `027C93A8` actual function/args resolved from build/gen
-      before Stage 3 cull work; `shadowlod 0` A/B at chainsaw/far decides Stage 1 abort/retune.
+      concrete epochs (including mode toggle); FOV/need recapture decision;
+      non-tautological live-vs-frozen coverage; independent ΔM/ΔF bands; cull function identity
+      resolution + launch snapshot mechanism; Stability/Off keep existing blend/live.
+- [x] **Stage 4 (New-mode only):** threshold/blend trade-off with histogram gate (conditional
+      earlier); min/max hierarchy demoted out of scope research; blur/P1 unchanged; Stability
+      keeps current post-LOD kernel, both variants in template.
+- [x] **Stage 5:** mode acceptance + migration/default checks; drawn trace acceptance in New;
+      routes incl. all three modes, chainsaw/far horizon/slopes/doorway
+      demos/GamePad map; perf scenes/scales (New default + Stability/Off spot checks);
+      mandatory extraction + mirror tests; variant matrix offline compile across three modes;
+      template redistillation incl. both variants; temporary-diag cleanup; worker rollback;
+      fresh-install no-key default New.
+- [x] **§3 mode retention/cleanup:** all `shadow_stability()` baseline sites kept with mode
+      semantics; P1 stays `shadow_stability() && shadow_p1()`; `WWHD_SHADOW_STABLE` call_once
+      preserved; legacy saved-off/on behavior preserved via migration; LOD removal table
+      complete; kept list explicit; no flattening/deletion of stability path.
+- [ ] **Open console measurements before code cuts:** radio A/B New vs Current stability at
+      repro; Stage 0 trace proves which continuous variable drives repro; branch histogram at
+      repro/chainsaw/far decides Stage 4.1; `biasconst`/`noblur`/`normaloff` results decide
+      Stage 2.2/2.3; split/fade drift at slopes/doorways decides Stage 3; `027C93A8` actual
+      function/args resolved from build/gen before Stage 3 cull work; `shadowlod 0` A/B at
+      chainsaw/far in both New and Stability decides Stage 1 abort/retune.
 
 ---
 
 ## 5. Summary
 
-Simplify and measure first: remove the min-depth Shadow LOD map completely (latent parity bug,
+The new staircase-motion implementation is a **default third alternative to the current shadow
+stability setting**: a saved Dev-tab radio selects **Current shadow stability** / **New:
+staircase motion fix (default)** / **Off** (`switchShadowMode`, legacy `switchShadowStability`
+migrated 0->Off, 1->New, absent->New). Both Stability and New run the shared
+`shadow_stability()` baseline; only New runs this plan's fixes behind `shadow_motion_fix()`.
+The existing stability path is never flattened or deleted; Off stays today's stability-off
+game path; P1, Consistent shadow detail, Shadow maps and the existing LOD removal are as
+specified. Implement and measure the radio first with New identical to today, then simplify
+and measure: remove the min-depth Shadow LOD map completely for all modes (latent parity bug,
 image/fill/2 barriers, sampler/variant plumbing; not the recorded-repro driver, and net perf
 must be measured because `smax > 4` pixels return to the full-res wide kernel), trace drawn
-values/branch activity, and test `biasconst`/`biasRadiusCap`/`noblur`/`normaloff` before
+values/branch activity, and test `biasconst`/`biasRadiusCap`/`noblur`/`normaloff` in New before
 building anything. Add only what the measurements indict: wide-branch radius cap and, only if
 indicated, a coarse-kernel view-space analytic centre bias from existing matrix rows + post-
 rewrite normal with strict legacy fallback and floor-only degenerate handling (near stays
-legacy); freeze splits/fades only if trace shows drift, implemented across pass 0/pass 2/env
-fades, per-surface, fail-open on demos/events/cuts, with cull alignment resolved from the real
-recompiled function; handle kernel/far-threshold last if repro still crawls; min/max hierarchy
-out of scope. No moments/VSM/float, full-res mask, wide/adaptive taps, temporal, P0 group,
-split default hold, pixel cache, screenshots, `decomp/` edits, or default changes; all changes
-gated by Dev switches, host tests, drawn-value traces, stock-clock perf and player confirmation.
+legacy), New-mode only. Freeze splits/fades only if trace shows drift, implemented across pass
+0/pass 2/env fades, per-surface, fail-open on demos/events/cuts, with cull alignment resolved
+from the real recompiled function, New-mode only. Handle kernel/far-threshold last if repro
+still crawls, New-mode only; min/max hierarchy out of scope. No moments/VSM/float, full-res
+mask, wide/adaptive taps, temporal, P0 group, split default hold, pixel cache, screenshots,
+`decomp/` edits, or other default changes; all new fixes gated by the mode radio and temporary
+Dev switches, host tests, drawn-value traces, stock-clock perf and player confirmation in all
+three modes.

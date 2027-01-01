@@ -1,9 +1,13 @@
 # Sun shadow system (Switch port): current reference
 
-Status: **Default-only** as of 2026-12-29 (`kTransVersion` 83; P0 removed as inconclusive/costly;
-P1 final-resolution mask chain and min-depth half-resolution middle/far LOD default on). The recent
-anisotropy-aware LOD and steep-angle blur workarounds were reverted; the camera-independent
-fundamental fix plan is in
+Status: **Shadow mode radio** as of 2027-01-01 (`kTransVersion` 84; min-depth LOD map removed in
+all modes; P0 removed 2026-12-29). The Dev tab's saved three-way **Shadow mode** radio selects
+**Current shadow stability** / **New: staircase motion fix** (default) / **Off**
+(`switchShadowMode`, debug `shadowmode`). Both Current stability and New run the shared stability
+baseline (`render::shadow_stability()`), and New additionally gates the staircase-motion fixes
+(`render::shadow_motion_fix()`; see
+[shadow-staircase-motion-fix-plan.md](shadow-staircase-motion-fix-plan.md)); Off is the game's
+stability-off path. The camera-independent fundamental fix plan is in
 [shadow-middle-far-stability-ideas.md](shadow-middle-far-stability-ideas.md) §9. The Picture tab
 has two shadow options:
 
@@ -14,30 +18,29 @@ has two shadow options:
   (and far under it), far world/extra caster lists, and it is required together with the Dev
   stability switch for the near/middle crop/depth holds.
 
-Dev tab (behind **Show developer options**) has **Shadow stability improvements**
-(`switchShadowStability`, default on; debug server `shadowstability [0|1]`) that gates the
-stability work as one A/B switch: static near-only 2x resolution, full-slice mode-2 crop geometry
-with side/depth holds and grid anchor, near mode-1 x/y extent hold/grid snap/depth hold,
-coarse/fixed lookup boxes, primary-mask receiver center-depth/normal fix, and footprint-eigen-axis
-bounded anisotropic kernel (fixed 5-tap cross below its threshold; middle/far strength x1.5 normal
-blur). It also has two saved default-on toggles gated under it:
+Dev tab (behind **Show developer options**) has the saved three-way **Shadow mode** radio:
+**Current shadow stability** / **New: staircase motion fix** (default) / **Off**; debug server
+`shadowmode [stability|new|off]`. Current stability and New share the stability baseline: static
+near-only 2x resolution, full-slice mode-2 crop geometry with side/depth holds and grid anchor,
+near mode-1 x/y extent hold/grid snap/depth hold, coarse/fixed lookup boxes, primary-mask
+receiver center-depth/normal fix, and footprint-eigen-axis bounded anisotropic kernel (fixed
+5-tap cross below its threshold; middle/far strength x1.5 normal blur). New also carries the
+staircase-motion fixes from its plan. Off restores the game's path before those fixes. The old
+`switchShadowStability` key is read-only migration (`0` -> Off, `1` -> New); the old min-depth
+LOD map and its `switchShadowLod`/`WWHD_SHADOW_LOD`/`shadowlod` controls were removed in all
+modes (2027-01-01). It also has one saved default-on toggle active in Current stability and New:
 
 - **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask`, debug `shadowp1 [0|1]`): renders
   the 160x90/320x180 downsample levels of the 640x360 sun-shadow mask chain at 2x, so lit materials
   sample a 640x360 mask instead of 320x180 (primary pass stays 640x360; full 2x primary failed the
   perf gate at ~-28-31% fps). Final-level scaling cost: Outset village 27.92 -> 27.80 fps (-0.4%).
-- **Shadow LOD: min-depth half-resolution middle/far** (`switchShadowLod`, debug `shadowlod [0|1]`):
-  builds a 2-layer Z16 min-depth image at `basePixels/2` (512x512 at Original) from the middle/far
-  D16 layers and samples it with the existing hardware compare sampler when the full-res footprint
-  exceeds 4 texels; the fixed 5-tap cross then covers the chainsaw range (full-res smax 4..8).
-  Min depth is conservative (thin casters preserved; shadows may be slightly thicker). A/B also via
-  `WWHD_SHADOW_LOD=0` in `[dev]`.
+  Inert when Shadow mode is Off.
 
 P0 (flat-angle stability: analytic receiver-plane footprint, fixed map-axis kernel, per-tap receiver
 bias) was removed on 2026-12-29: it had no conclusive visual effect and cost performance. The old
-`switchShadowP0`/`shadowp0` controls are gone. Turning **Consistent shadow detail** off also disables
-the stability crop/depth/near-grid changes for middle/near (static near-only 2x is gated by the Dev
-switch alone) and restores the game's hard near/middle handoff/live crop side.
+`switchShadowP0`/`shadowp0` controls are gone. Turning **Consistent shadow detail** off also
+disables the stability crop/depth/near-grid changes for middle/near (static near-only 2x is gated
+by Shadow mode alone) and restores the game's hard near/middle handoff/live crop side.
 
 All removed options (**Shadow details** Default/Continuous/Continuous+/Detailed,
 `switchShadowDistance`, `raw shadowdistance`; **Shadow filtering** `switchShadowFiltering`,
@@ -279,7 +282,7 @@ Generated helper `wwhdShadowWide`:
   support continuous; bounded tap budget;
 - both game dithered compares are replaced by helper (`wwhdShadowWideD` explicit derivatives
   for crossfade alternate); layer `p.z`, compare depth, weights 0.8/0.2 remain game's.
-- **Fixed kernels under Shadow stability improvements**:
+- **Fixed kernels under Current stability and New (shared baseline)**:
   - near/middle (`p.z < 1.5`) use fixed 5-tap cross `wwhdShadowBox5` (center + 4 neighbours at
     +-1 texel) for `smax <= 4`, blending to the eigen-axis kernel over `smax 4..5`;
   - far (`p.z >= 1.5`) uses fixed 2x2 box (`wwhdShadowBox`, four bilinear compares at +-0.5
@@ -287,16 +290,9 @@ Generated helper `wwhdShadowWide`:
     to the eigen-axis kernel over 2.17..3.17;
   - equal compare UVs (`mNoiseWidth=0`, both dithered compares same UV) reuse first filtered
     result (`all(equal(q2,q1)) ? s1 : ...`).
-- **Shadow LOD** (`switchShadowLod`, default on, gated under stability; `shadowlod [0|1]`,
-  `WWHD_SHADOW_LOD=0`): a renderer-owned 2-layer Z16 image at `basePixels/2` (512x512 at
-  Original) is filled from the game's D16 layers 1/2 with the minimum depth of each 2x2 block
-  (`shadow_lod_fsh.glsl` via `gl_FragDepth`). The mask binds it at synthetic binding 3 with a
-  reserved compare sampler (Lequal, linear, clamp). For middle/far `smax > 4` full-res texels,
-  the kernel samples the LOD map (layer `p.z - 1`, UV `p.xy / wwhdCoarseUvRatio`) with
-  `texels = basePixels/2`; the fixed 5-tap cross then covers full-res smax 4..8, and the
-  eigen-axis kernel covers above that at half-res scale. Source views are R16_UNORM 2D views of
-  the D16 layers; fill is 2 x 512x512 fragments, ~2.1M D16 fetches, 1 MiB output, two Fragments
-  barriers.
+- **Shadow LOD** was removed on 2027-01-01 in all modes (little effect below `smax > 4`, latent
+  parity bug, image/fill/barriers/sampler slot cost); middle/far use the full-res wide eigen-axis
+  kernel above the fixed-box thresholds.
 - **Near/middle crossfade** (`kShadowCrossfadeBand=0.10`, gated by **Consistent shadow
   detail**): around first split `min(uf[1..3].x)` ±10% smoothstep; computes both projections
   and derivatives unconditionally, samples alternate layer with same normalized-UV dither
@@ -332,15 +328,15 @@ Generated helper `wwhdShadowWide`:
   after.
 
 Human-readable log:
-`[shadow-filter] sun mask built-in footprint filter: near 2048 px (12 taps x 2 rows, 1.25x),
-middle/far 1024 px (8 taps x 2 rows, 1.00x), image 2048, 2 calls rewritten, crossfade 10%,
-far crossfade off, coarse box on, receiver bias on, footprint eigen axis, shadow LOD on,
-NNNN bytes` (variants: `coarse box off`, `far crossfade off`, `receiver bias off`, `shadow LOD off`).
+`[shadow-filter] sun mask built-in footprint filter: mode new, near 2048 px (12 taps x 2 rows,
+1.25x), middle/far 1024 px (8 taps x 2 rows, 1.50x), image 2048, 2 calls rewritten, crossfade 10%,
+far crossfade off, coarse box on, receiver bias on, footprint eigen axis, normal offset off off,
+diag 0x0, NNNN bytes` (variants: `coarse box off`, `far crossfade off`, `receiver bias off`).
 
 Host tests: `runtime/tools/area_sample_test.cpp` covers config boundaries, eigen/SVD plan,
 generated source shape/texture calls/normal-offset form/off config, crossfade/fail-closed,
 coarse box/box5, near/coarse per-layer config+UV ratio, receiver center-depth/normal rewrite,
-LOD kernel/sampler generation, receiver bias floor.
+receiver bias floor.
 Build: pinned zig C++20 (`zig c++ -std=c++20 -D_USE_MATH_DEFINES -UNDEBUG -Iruntime/src
 runtime/tools/area_sample_test.cpp`). `runtime/tools/shadow_crop_test.cpp` tests slice
 bounds/diameter/coverage/projection patch/grid anchor+snap/near fit holds (`ctest -R
@@ -350,13 +346,11 @@ Known limits of the lookup/filter (do not treat as fixed):
 
 - In shipped Default (near 2048/middle-far 1024), typical footprints at Outset failure view
   are `smax ~1.2-2.2` host texels/mask pixel. Coarse layers return fixed box for `smax<=2.17`,
-  near/middle box5 for `<=4`; the eigen-axis wide kernel is above those thresholds and the
-  half-res min-depth LOD map takes over at `smax>4` for middle/far. Remaining edge shimmer is
-  screen-space mask sampling, mask-chain blur, fixed-kernel transition, or moving-caster
-  coverage.
-- Fixed tap count caps support at `taps+1` major (9/13) and `minorTaps+1` minor (3); the LOD map
-  extends middle/far world support by 2x, extreme grazing/far beyond that remains under-covered
-  (further LOD levels/prefiltered visibility are documented fallback).
+  near/middle box5 for `<=4`; the eigen-axis wide kernel is above those thresholds. Remaining
+  edge shimmer is screen-space mask sampling, mask-chain blur, fixed-kernel transition, or
+  moving-caster coverage.
+- Fixed tap count caps support at `taps+1` major (9/13) and `minorTaps+1` minor (3); extreme
+  grazing/far beyond that remains under-covered (prefiltered visibility is documented research).
 - P0 was removed on 2026-12-29 (no conclusive visual effect, cost performance); the old P0
   settings/debug/UI controls are gone.
 - `mNoiseWidth=0` measured console 2026-12-23, dither zero; `mUse16Unorm`/D24 vs D16 remains
@@ -386,13 +380,11 @@ Known limits of the lookup/filter (do not treat as fixed):
 |---|---|
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
 | Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates near/middle crossfade, bias scaling, receiver bias, far world/extra lists; required with stability for crop/depth/near changes; toggle logs `[shadow] consistent shadow detail on/off`, invalidates shader variants |
-| Dev > **Shadow stability improvements** (`switchShadowStability` 1/0, default 1) | single shared Dev A/B switch saved; gates static near-only 2x, full-slice crop/holds/anchor, near mode-1 extent hold/grid snap/depth hold, fixed lookup boxes, and receiver center-depth/normal; toggle logs `[shadow] stability improvements on/off`, invalidates variants, clears crop state, rescales map (`[shadow-map]` log) |
-| Dev > **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask` 1/0, default 1) | saved, gated under stability; scales 160x90/320x180 mask-chain levels to 2x |
-| Dev > **Shadow LOD: min-depth half-resolution middle/far** (`switchShadowLod` 1/0, default 1) | saved, gated under stability; builds/samples the half-res Z16 min-depth LOD map for middle/far; toggle logs `[shadow] LOD min-depth middle/far on/off` and invalidates variants |
+| Dev > **Shadow mode** radio (`switchShadowMode` stability/new/off, default new; legacy `switchShadowStability` migrated 0->off, 1->new) | saved; selects Current shadow stability / New staircase motion fix / Off (game path); shared baseline in Stability and New: static near-only 2x, full-slice crop/holds/anchor, near mode-1 extent hold/grid snap/depth hold, fixed lookup boxes, receiver center-depth/normal; toggle logs `[shadow] mode ...`, invalidates variants |
+| Dev > **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask` 1/0, default 1) | saved, active in Current stability and New (inert Off); scales 160x90/320x180 mask-chain levels to 2x |
 | debug `shadowp1 [0\|1]` | live A/B for P1 (not saved) |
-| debug `shadowlod [0\|1]` | live A/B for the min-depth LOD map (not saved) |
 | debug `shadowscale [0.5\|1\|2]` | live test, not saved |
-| debug `shadowstability [0\|1]` | same as Dev A/B, live not saved |
+| debug `shadowmode [stability\|new\|off]` | same as Dev radio, live not saved |
 | debug `shadowuniform [0\|1]` | same as Picture A/B, live not saved |
 | debug `shadowtrace [on\|off\|mark TEXT]` | diagnostic trace off by default; writes `[shadow-trace]` rows |
 | env `WWHD_SHADOW_SCALE=0.5\|1\|2` | startup map scale override |

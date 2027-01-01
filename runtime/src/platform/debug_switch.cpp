@@ -452,10 +452,19 @@ debugsrv::Reply shadowscale(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_scale(float(atof(a[0].c_str())));
     return debugsrv::ok("shadowscale " + std::to_string(gfxsw::shadow_scale()));
 }
-// "shadowstability [0|1]": the Dev tab's shadow stability improvements A/B switch (on by default)
-debugsrv::Reply shadowstability(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_stability(a[0] != "0");
-    return debugsrv::ok(std::string("shadowstability ") + (gfxsw::shadow_stability() ? "on" : "off"));
+// "shadowmode [stability|new|off]": the Dev tab's shadow mode radio (new by default)
+debugsrv::Reply shadowmode(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        using render::ShadowMode;
+        const std::string& m = a[0];
+        if (m == "stability") gfxsw::set_shadow_mode(ShadowMode::kStability);
+        else if (m == "new") gfxsw::set_shadow_mode(ShadowMode::kNew);
+        else if (m == "off") gfxsw::set_shadow_mode(ShadowMode::kOff);
+        else return debugsrv::err("shadowmode [stability|new|off]");
+    }
+    return debugsrv::ok(std::string("shadowmode ") + gfxsw::shadow_mode_key(gfxsw::shadow_mode()) +
+                        " (baseline " + (render::shadow_stability() ? "on" : "off") + ", new fix " +
+                        (render::shadow_motion_fix() ? "on" : "off") + ")");
 }
 // "shadowuniform [0|1]": the Picture tab's Consistent shadow detail A/B switch (on by default)
 debugsrv::Reply shadowuniform(const debugsrv::Args& a) {
@@ -467,13 +476,20 @@ debugsrv::Reply shadowp1(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_p1(a[0] != "0");
     return debugsrv::ok(std::string("shadowp1 ") + (gfxsw::shadow_p1() ? "on" : "off"));
 }
-// "shadowlod [0|1]": min-depth half-resolution middle/far LOD A/B (on by default)
-debugsrv::Reply shadowlod(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_lod(a[0] != "0");
-    return debugsrv::ok("shadowlod requested " + std::string(gfxsw::shadow_lod() ? "on" : "off") + " effective " +
-                        (gfxsw::shadow_stability() && gfxsw::shadow_lod() && gfxsw::shadow_lod_available() ? "on" : "off") +
-                        ", stability " + (gfxsw::shadow_stability() ? "on" : "off") + ", available " +
-                        (gfxsw::shadow_lod_available() ? "yes" : "no"));
+// "shadowprobe list | capture [frames] [interval]": numeric shadow diagnostics (not saved)
+debugsrv::Reply shadowprobe(const debugsrv::Args& a) {
+    if (a.size() >= 1 && a[0] == "list") {
+        gfxsw::shadow_probe_list();
+        return debugsrv::ok("shadowprobe list requested (see [shadow-probe] log lines)");
+    }
+    if (a.size() >= 1 && a[0] == "capture") {
+        const int frames = a.size() > 1 ? atoi(a[1].c_str()) : 8;
+        const int interval = a.size() > 2 ? atoi(a[2].c_str()) : 4;
+        gfxsw::shadow_probe_capture(frames, interval);
+        return debugsrv::ok("shadowprobe capture requested: " + std::to_string(frames) + " frames, interval " +
+                            std::to_string(interval) + " -> shadowprobe.bin");
+    }
+    return debugsrv::err("shadowprobe list | capture [frames] [interval]");
 }
 // "shadowdiag [normal|noblur] [0|1]": shadow-wave diagnostic switches (off, not saved)
 debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
@@ -651,14 +667,15 @@ void start() {
     debugsrv::add_command("shaderwait", "shaderwait [0-3]       draws of a compiling shader: 0 skip, 1 items, 2 +events, 3 always",
                           shaderwait);
     debugsrv::add_command("shadowscale", "shadowscale [0.5|1|2]   (test) the shadow maps' scale", shadowscale);
-    debugsrv::add_command("shadowstability", "shadowstability [0|1]  (A/B) shadow stability improvements (on by default)",
-                          shadowstability);
+    debugsrv::add_command("shadowmode", "shadowmode [stability|new|off]  shadow mode radio (new by default)",
+                          shadowmode);
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
     debugsrv::add_command("shadowp1", "shadowp1 [0|1]  (A/B) P1 full-resolution shadow mask", shadowp1);
-    debugsrv::add_command("shadowlod", "shadowlod [0|1] (A/B) min-depth half-resolution middle/far LOD", shadowlod);
     debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
                           shadowdiag);
+    debugsrv::add_command("shadowprobe", "shadowprobe list | capture [frames] [interval]  (diagnostic) surface list / raw shadowprobe.bin",
+                          shadowprobe);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
     debugsrv::add_command("aniso", "aniso [1|2|4|8|16]    anisotropic filtering level (not saved)", aniso);
     debugsrv::add_command("noao", "noao [0|1]             (test) skip the ambient-occlusion pass", noao);

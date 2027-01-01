@@ -1,0 +1,91 @@
+# Shadow staircase motion fix — agent worklog
+
+Goal (user): freeze the shadow-edge staircasing in world space so it renders in the same place
+on the shadow edge regardless of player/camera movement. New implementation is the default
+Shadow mode; Current shadow stability / New / Off in Dev tab radio.
+
+Rules: no `decomp/` or submodule edits; no screenshots; no infinite testing loops; avoid
+crashing deploys (console restart needs manual intervention). Work in New mode only
+(`render::shadow_motion_fix()`), keep Stability/Off paths unchanged.
+
+## Done and deployed (2027-01-01)
+- Stage 0 radio: `ShadowMode {kStability,kNew,kOff}`, default New; `shadow_stability()` =
+  shared baseline (mode != Off); `shadow_motion_fix()` = mode == New. Saved
+  `switchShadowMode`; legacy `switchShadowStability` 0->Off, 1->New. Dev radio + `shadowmode`
+  debug command. `[shadow] mode ...` startup log and `[shadow-filter] ... mode ...`.
+- Stage 1 LOD map completely removed (all modes), `kTransVersion` 84, LOD shader/header/sampler
+  slot/UI/debug/env/tests/docs removed. Off unchanged; Stability loses LOD too.
+- Verified: host `area_sample: ok`; NRO built/deployed; console log `[shadow] mode new
+  (migrated from legacy switchShadowStability...)`; `[shadow-filter] ... mode new ... 36923
+  bytes`; no LOD; 30 fps; stock clocks; no crash. Old NRO backup `build/switch-dk/wwhd.before-mode-lod.nro`.
+
+## Stage A+B implemented and deployed (2027-01-01)
+- `area_sample.h`: `rewrite_shadow_area(..., bool fixed_world=false)`; fixed coarse kernel emits
+  `wwhdShadowKernelCoarse` with fixed 5-tap `wwhdShadowBox5` in map-texel space for middle/far
+  (no smax/smin footprint branch, no eigen-axis wide rotation, no blend thresholds). Receiver
+  bias radius fixed 2.0 (gradient still from screen derivatives).
+- `shaders_dk.cpp`: passes `render::shadow_motion_fix()` as `fixed_world`; `[shadow-filter]`
+  logs `kernel world-fixed|footprint`.
+- `shadow_crop.h` + `interp_fx.cpp`: New mode anchor fixed once at world origin `(0,0)`
+  (`shadow_crop_anchor_world`), never follows near-plane centre/side change; New mode frozen
+  side/depth (`shadow_crop_apply_frozen` / `_depth_frozen`) grows only when slice no longer
+  fits, never shrinks.
+- `interp_fx.cpp`: New-mode split/fade freeze per surface/env with recapture bands (splits
+  middle/far > +10%+10 or < -20%-10; fades >20%); pass-2 frozen split substitution in
+  `hook_02736C10`; `[shadow-freeze]` logs on recapture. Stability/Off keep blend/live paths.
+- Host tests: `area_sample: ok` (fixed kernel shape test), `shadow_crop: ok` (world anchor +
+  frozen side/depth tests).
+- Stage A deployed: boot log `[shadow] mode new ... baseline on, new fix on`, embedded shaders
+  ok, stock clocks, no crash. Stage B/B2 built/deployed; title-screen log showed
+  `[shadow-freeze] ... splits ...` and fades on scene entry, no crash. Shadowtrace enabled for
+  user visual test.
+
+## User visual test 1 (Stage B2)
+- User: "nothing is improved. Staircasing still moves the same."
+- Trace analysis (`build/shadowtrace_after_stageb.txt`, build/analyze_trace.py):
+  - During walk: splits unique `30.0,1000.0,3425.0,14000.0`, fades unique
+    `1400.0/0.0050,2455.0/0.0010` (frozen); crop side `8192` middle / `35733.758` far
+    constant; depth same; `C` fullC moves continuously (window), side/usedDepth constant.
+  - Link walked ~685 units in x/z over 2191 steps; window translation cp changes whole texels.
+  - Log ring showed `[shadow-freeze]` recaptures at 10% band earlier during play (e.g.
+    splits 485->539->627...); widened to 35% +50 / -35% -50 (fades 50%).
+  - **Key bug found:** log showed only `[shadow-filter] ... mode off, kernel footprint` (from
+    user toggling mode Off/New); the New `kernel world-fixed` variant was never logged. Root
+    cause: Stage A changed the mask source rewrite without changing `keyFor`/`kTransVersion`
+    after Stage 0, so the saved translation record (old glslHash + old DKSH in shadercache)
+    was reused and the old footprint kernel was active. Fix: bump `kTransVersion` 84->85.
+- Also widened split/fade recapture bands to avoid seam/scale churn during normal walking.
+
+## Stage C (near pass + cache invalidation, building now)
+- User also reported the **near pass** has moving staircasing.
+- Near cascade uses game mode 1 (`GetProjectionWithView` -> CameraOverride::applyWithReference
+  with camera view as reference), so its light-view up vector and shadow-map grid rotate with
+  the camera. In New mode `hook_027987BC` now patches surface view 0 `mMode` to 2 before
+  `updateShadowSurface`; near then uses fixed sun-axis light view (world-fixed) through the
+  existing mode-2 full-slice crop/hold/world-anchor path. `hook_027C8270` uses `nearPixels`
+  (2048) as map width/snap for the near context (`nearCtx` tracked from surface views like
+  far ctx).
+- Fixed kernel now also applies to near: single center compare (sharp, no screen footprint
+  branch) with fixed bias radius 1.0; coarse middle/far fixed box5 radius 2.0.
+- Recapture bands widened: split middle/far 35% +50 / 65% -50; fades 50%.
+- kTransVersion 85 for the Stage A source rewrite (translation cache record reuse had hidden
+  the new kernel in the previous test; log only showed mode off kernel footprint).
+- Host tests updated for near fixed kernel; rebuild/deploy next, confirm log line
+  `[shadow-filter] ... mode new, kernel world-fixed`, then ask user visual retest.
+
+## Reset (user instruction 2027-01-01)
+- User rejected Stage D (5x5 blur too much, staircase still moves) and forbade alternative
+  fixes; wants the exact root cause of the staircasing moving along the shadow edge, proven by
+  instrumentation, not guessed.
+- Cleaned New mode back to the shared stability baseline (radio stays, Stage 0/1 stay; Stages
+  A-D experiments removed from runtime/tests; kTransVersion 87). Host tests pass.
+- Spawned Muse Ember 1.1 Free subagent (session ses_d2cf40cdaffeu60BMSagOg3dJu) for an
+  independent code-only root-cause/instrumentation report.
+- Next: build numeric instrumentation (no screenshots) that retrieves the staircase movement
+  from actual shadow rendering and identifies the responsible variable, then implement the
+  exact fix in New mode.
+
+## Evidence boundaries
+- One build + one deploy + one bounded log check per stage; no repeated polling/screenshot loops.
+- Player visual confirmation may be requested at stage boundaries (user allowed).
+- Current console: 192.168.100.18:6543, forwarder reload works, last seen stage sea_T.

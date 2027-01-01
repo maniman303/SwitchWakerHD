@@ -213,25 +213,21 @@ float shadow_layer_scale(int layer);  // effective scale (relative to the guest 
 // handoff with the live crop side. Any thread; shader variants are invalidated on change.
 bool shadow_uniform();
 void set_shadow_uniform(bool on);
-// Shadow stability improvements (Dev tab A/B option, on by default): the full-slice mode-2 crop
-// geometry with side/depth-span holds and grid anchor, the near mode-1 grid snap/depth hold,
-// and the coarse-layer minimum filter box. Off restores the previous live crop/filter for an A/B
-// test. Any thread; shader variants are invalidated on change.
-bool shadow_stability();
-void set_shadow_stability(bool on);
-// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, gated under stability):
-// renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow mask chain at
-// 2x, so the mask level materials sample is 640x360 instead of 320x180 (primary pass stays
-// 640x360; full 2x primary measured ~-30% fps and is not done).
+// Shadow mode (Dev tab radio, saved, default New): the shared stability baseline runs in
+// Current stability and New (shadow_stability() = mode != Off); this plan's fixes run only in
+// New (shadow_motion_fix() = mode == New); Off is the game's stability-off path.
+enum class ShadowMode : int { kStability, kNew, kOff };
+ShadowMode shadow_mode();
+void set_shadow_mode(ShadowMode mode);
+inline bool shadow_stability() { return shadow_mode() != ShadowMode::kOff; }
+inline bool shadow_motion_fix() { return shadow_mode() == ShadowMode::kNew; }
+// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, active in Current stability
+// and New, inert in Off): renders the 160x90/320x180 downsample levels of the game's 640x360
+// sun-shadow mask chain at 2x, so the mask level materials sample is 640x360 instead of 320x180
+// (primary pass stays 640x360; full 2x primary measured ~-30% fps and is not done).
 bool shadow_p1();
 void set_shadow_p1(bool on);
 inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }
-// Conservative min-depth half-resolution LOD map for middle/far (WWHD_SHADOW_LOD=0 disables for A/B).
-bool shadow_lod();
-void set_shadow_lod(bool on);
-bool shadow_lod_available();
-void set_shadow_lod_available(bool available);
-inline bool shadow_lod_effective() { return shadow_stability() && shadow_lod() && shadow_lod_available(); }
 // Diagnostic switches for the shadow-wave investigation (Dev tab, off by default, not saved):
 // normaloff: zero the receiver normal-offset lookup shift in the mask;
 // noblur: bypass the mask's 3-tap Gaussian blur.

@@ -4,6 +4,8 @@
 #pragma once
 #include <string>
 
+#include "renderer.h"
+
 namespace gfxsw {
 
 // picture adjustments applied when presenting (neutral = 1; the Switch tab, saved in settings.ini)
@@ -24,16 +26,18 @@ void set_shadow_scale(float scale);
 // consistent shadow detail (Picture tab, saved): tight held middle/actor crop + near/middle mask crossfade
 bool shadow_uniform();
 void set_shadow_uniform(bool on);
-// shadow stability improvements (Dev tab A/B test, saved, on by default): static near-only 2x
-// resolution (near 2048 at Original; off restores all layers at the player scale), full-slice
-// crop + side/depth holds, near grid snap/depth hold, coarse-layer minimum filter box
-bool shadow_stability();
-void set_shadow_stability(bool on);
-bool shadow_p1();  // final-resolution mask chain (default on)
+// shadow mode (Dev tab radio, saved, default New): Current stability / New staircase motion
+// fix / Off. shadow_stability() is the shared baseline (Stability and New), shadow_motion_fix()
+// is true only in New.
+using render::ShadowMode;
+ShadowMode shadow_mode();
+const char* shadow_mode_key(ShadowMode mode);  // "stability" / "new" / "off"
+void set_shadow_mode(ShadowMode mode);
+bool shadow_p1();  // final-resolution mask chain (default on, active in Stability and New)
 void set_shadow_p1(bool on);
-bool shadow_lod();  // min-depth half-resolution middle/far LOD (default on)
-void set_shadow_lod(bool on);
-bool shadow_lod_available();
+// numeric shadow diagnostics (queued for the render thread; results in the log / shadowprobe.bin)
+void shadow_probe_list();
+void shadow_probe_capture(int frames, int interval);
 int shadow_diag_mask();
 bool shadow_diag(int bit);
 void set_shadow_diag(int bit, bool on);
