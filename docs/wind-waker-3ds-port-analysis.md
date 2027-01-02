@@ -12,19 +12,20 @@ to hot loops. We run recompiled HD code, so each idea needs a function or instru
 does not transfer. What does transfer is a handful of exact CPU shortcuts (collision first), a few renderer ideas
 and some test methods.
 
-Ranked by what our own profiles say is worth the work. Costs are main-thread time from our profiles. They are the
-**size of the target, not the expected gain**.
+Ordered by judgement from reading both codebases, **not by measurement**. Our older profiles predate later rewrites
+and reverts and are not used here (owner, 2027-01-02); new ones are to be made when implementation starts, and they
+may change this order.
 
-| # | Idea | Target cost here | Same result? | Effort | Verdict |
-|---|---|---|---|---|---|
-| 1 | Collision: whole-query shortcuts (§2) | 3.0-3.3 ms at Grandma house (`grandma-30fps-plan.md:60`) | exact | medium to large | **do the census first** |
-| 2 | Room-floor ground cache (§2.4) | part of 1 | exact if invalidated right | small to medium | best first prototype, if the census shows repeats |
-| 3 | Plant mass-check early reject (§3) | ~0.43 ms with divide info (`grandma-30fps-plan.md:157`) | expected exact, untested on 3DS | small | good small item |
-| 4 | Skip off-screen JPA particles in the draw hook (§5) | JPA ~10% of main at WarpD, Xboss0 | same picture if the bound is conservative | small | **count off-screen share first** |
-| 5 | Cached static shadow casters (§7.1) | shadows ~66% of draws (`culling-research.md:63-66`) | changes shadows | large | only with an owner decision |
-| 6 | Low-resolution layer for stacked weather sprites (§7.2) | not measured here | **no** | medium | only if a scene is shown to be fill-bound by it |
-| 7 | `cM_rad2s` without `fmod` (§4) | not visible in profiles | exact | very small | cheap, low value |
-| 8 | Sea, animation, sound (§4, §6, §8) | sea ~1-1.8 ms, animation ~1.8 ms | mixed | large | mostly does not transfer |
+| # | Idea | Same result? | Effort | Verdict |
+|---|---|---|---|---|
+| 1 | Collision: whole-query shortcuts (§2) | exact | medium to large | **do the census first** |
+| 2 | Room-floor ground cache (§2.4) | exact if invalidated right | small to medium | best first prototype, if the census shows repeats |
+| 3 | Plant mass-check early reject (§3) | expected exact, untested on 3DS | small | good small item |
+| 4 | Skip off-screen JPA particles in the draw hook (§5) | same picture if the bound is conservative | small | **count off-screen share first** |
+| 5 | Cached static shadow casters (§7.1) | changes shadows | large | only with an owner decision |
+| 6 | Low-resolution layer for stacked weather sprites (§7.2) | **no** | medium | only if a scene is shown to be fill-bound by it |
+| 7 | `cM_rad2s` without `fmod` (§4) | exact | very small | cheap, probably low value |
+| 8 | Sea, animation, sound (§4, §6, §8) | mixed | large | mostly does not transfer |
 
 No idea here has a measured gain for HD. The 3DS port publishes almost no per-item gains either: its one
 before/after table lumps the collision cache, shader and command-builder work together (3DS:
@@ -32,16 +33,17 @@ before/after table lumps the collision cache, shader and command-builder work to
 
 ## 1. Ground rules before porting anything
 
-1. **Do not copy code.** `shadow-3ds-hd-analysis.md` records that the 3DS repository lists no licence for
-   `Source/render` and `Source/port`. Reimplement the design.
-2. **Rewritten game functions may be a legal problem.** A native star function was ruled out because it would put
-   the decompiled (Nintendo's) code into the published runtime (`cpu-threading-plan.md:355-356`). A native collision
-   walk or sea fill is the same kind of thing. Caches and early-outs *around* the original are much less exposed.
-   **The owner should decide this before §2.2-2.3 or §4 are started.**
+1. **What may be copied depends on the folder.** The 3DS `Source/game` (the decompiled game with its edits,
+   including the collision shortcuts of §2) is CC0 1.0 (`THIRD_PARTY.md`, `Source/game/LICENSE`) and may be adapted.
+   `Source/port` and `Source/render` (e.g. `sea_table.hpp`, `wall_bounds.hpp`, `bg_probe.cpp`) have no licence
+   listed: reimplement those.
+2. **Native rewrites of decompiled functions are allowed** (owner, 2027-01-02): the 3DS port publishes such code, so
+   this port may too. This replaces, for the ideas here, the earlier ruling against a native star function
+   (`cpu-threading-plan.md:355-356`).
 3. **Logic results must stay bit-exact.** Actor visibility and collision feed the RNG and the game state
    (`culling-research.md`). Verify with `_orig` comparison and lockstep.
-4. **A native hook on a recursive leaf can lose.** The per-group `GroundCrossGrpRp` hook took 3.21% against 2.50%
-   for the recompiled original and was reverted (`grandma-30fps-plan.md:41`). It must not be retried. Hook the
+4. **A native hook on a recursive leaf can lose.** The per-group `GroundCrossGrpRp` hook was slower than the
+   recompiled original and was reverted (`grandma-30fps-plan.md:41`). It must not be retried. Hook the
    **top of the query** or a single call site instead.
 5. **HD is not the GameCube game.** Check each function's HD shape in `decomp/` first. The decomp is read-only.
 
@@ -49,8 +51,7 @@ before/after table lumps the collision cache, shader and command-builder work to
 
 The HD code has the same structure the 3DS port optimised: `cBgS::LineCross` (`02008860`) and `cBgS::GroundCross`
 (`02008974`) walk all 256 `m_chk_element` slots for every query (`decomp/wwhd_src/SSystem/SComponent/c_bg_s.cpp`),
-and so do several `dBgS` queries (`d/d_bg_s.cpp:749-864`). All the main descent functions are near the top of
-`tools/recomp/hot_functions.txt`, which is ordered by call count (`0200B380`, `024F3498`, `025170D8`, `024F326C`).
+and so do several `dBgS` queries (`d/d_bg_s.cpp:749-864`). What this costs today is unknown.
 
 ### 2.1 Census first
 
@@ -86,8 +87,8 @@ around the ARM11's slow float compares, which the A57 does not have.
 
 Replace a **whole entry** (`cBgS::GroundCross`, `LineCross`, `dBgS::WallCorrect` `024EF5CC`) with a native walk down
 to the leaves, calling the guest only for the leaf checks. That avoids the per-node register spills that sank the
-old hook. The virtual filters (`ChkPolyThrough`, `ChkGrpThrough`) must be honoured. This is the large version and
-rule 2 applies to it.
+old hook. The virtual filters (`ChkPolyThrough`, `ChkGrpThrough`) must be honoured. This is the large version; the
+3DS `Source/game` collision files are its model (rule 1).
 
 ### 2.4 Room-floor ground cache (the small version)
 
@@ -123,14 +124,13 @@ branches beyond the area list; all of them must be shown to miss. No 3DS test co
 
 **`cM_rad2s` (`02019510`).** HD computes `cM_fmod(angle, period)` on every call. For `|angle| < period` the result
 is the angle itself, so a hook can skip `fmod` there and fall back to the original otherwise (NaN included). The
-3DS port checked its variant over 119 million angles (`Tools/checks/angles.cpp`). It is a leaf near the
-top of the call-count list (`hot_functions.txt` line 75); its time here is not visible in the profiles.
+3DS port checked its variant over 119 million angles (`Tools/checks/angles.cpp`). It is a leaf; how much
+time it takes is unknown.
 
 **Sea heights.** The 3DS port computes wave heights lazily in 8x8 tiles because the camera reads about a third of
 them (`port/sea_table.hpp`, bit-exact over 36 million heights). **This does not transfer:** HD `fillVtxBuf`
 (`0246C5E8`) reads all 65x65 heights into the vertex buffer on every draw, and `execute` (`0246C088`) always
-computes them (it has no early return when the sea is culled). The only route is a NEON rewrite of both loops,
-where rule 2 applies. Profile size: `execute` 0.7-1.0%, plus `wave_move` about 1%.
+computes them (it has no early return when the sea is culled). The only route is a NEON rewrite of both loops.
 
 Also in the 3DS port and of little use here: a 64-entry cache of wave triangle planes for buoyancy queries, and a
 new sea mesh with five LOD rings (changes the picture).
@@ -144,11 +144,11 @@ Simulation still runs, so game state is unaffected. The 3DS check `Tools/checks/
 
 Here: a sphere-against-frustum test in `hooks_jpa.cpp` before emitting a billboard. Conditions: a conservative
 radius (rotation, scale, stretch), every camera that draws that list, and interpolated frames. Count how many
-particles are off screen in WarpD and Xboss0 first; the GPU already clips them, so only CPU and command cost is
+particles are off screen in particle-heavy scenes first; the GPU already clips them, so only CPU and command cost is
 saved.
 
-Their shared-vertex "sheets" for stripes and wakes are tied to their renderer. `JPADrawExecStripeCross` shows in our
-profiles (0.88%), but no transfer path is clear.
+Their shared-vertex "sheets" for stripes and wakes are tied to their renderer. No transfer path is clear for our
+`JPADrawExecStripeCross`.
 
 ## 6. Animation and models
 
@@ -166,7 +166,7 @@ evidence that culled actors are skinned and that it costs real time.
 
 Placement, constants and an adaptation plan are already in
 [shadow-3ds-hd-analysis.md](shadow-3ds-hd-analysis.md), written for stability. The **performance** angle is the
-draw count: shadows are about 66% of our draws. The 3DS rules (`painter.cpp:1018-1142`):
+draw count: shadow casters are a large share of our draws (measure how large first). The 3DS rules (`painter.cpp:1018-1142`):
 
 - keep the static layer while the sun has turned less than 0.3° and the centre moved less than 0.2 of the reach;
 - snap the centre to whole texels;
@@ -231,7 +231,7 @@ Relevant only as reference: our interpolation is experimental and off.
 
 - Pacing (3DS: `port/src/frame.cpp`): a late step is caught up by the following ones, debt over 4 refreshes is
   dropped, and one refresh of lead is built when play starts so one slow step does not repeat a picture (at the cost
-  of that much latency). Our boss bursts sit at a p95 near 33.3 ms; whether our presentation queue already gives
+  of that much latency). Whether our presentation queue already gives
   that cushion was not examined.
 - Interpolation rules that may be worth comparing with `interp.cpp`: no blend when the camera turns more than about
   35° or moves more than 800 units, or a model moves more than 500 units; culling must miss both the halfway and the
@@ -239,11 +239,10 @@ Relevant only as reference: our interpolation is experimental and off.
 
 ## 11. Suggested order
 
-1. Owner decision on rule 2 (native rewrites of decompiled functions).
-2. Collision census (§2.1). It is needed either way.
-3. Ground cache with audit (§2.4) if repeats are high; mass-check early reject (§3).
-4. Off-screen particle count, then the JPA skip (§5).
-5. Whole-query collision rewrite (§2.3) only if 1-3 leave enough on the table.
+1. New profiles of the current build, and the collision census (§2.1).
+2. Ground cache with audit (§2.4) if repeats are high; mass-check early reject (§3).
+3. Off-screen particle count, then the JPA skip (§5).
+4. Whole-query collision rewrite (§2.3) if the census shows enough left on the table.
 
 ## 12. Not checked
 
@@ -252,4 +251,4 @@ Relevant only as reference: our interpolation is experimental and off.
   file was read.
 - HD functions were read in `decomp/` for collision, mass checks, `cM_rad2s` and the sea; particle, audio and
   animation counterparts were only located or inferred.
-- Our newest full profiles are from 2026-12-20 or earlier; re-profile before starting any item.
+- No current profile of this port exists for these items. Older ones predate rewrites and reverts: do not reuse them.
