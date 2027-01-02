@@ -235,6 +235,7 @@ enum ShadowDiagBits : int {
     kShadowDiagNoFootprint = 1 << 2,
     kShadowDiagNoReceiverBias = 1 << 3,  // biasconst: drop the screen-Jacobian receiver depth bias
     kShadowDiagNoCrossfade = 1 << 5,     // nocrossfade: disable near/middle crossfade (hard game switch)
+    kShadowDiagOldSilhouettes = 1 << 7,  // oldsilhouette: New mode's mid-air lookup at depth edges, as before
     kShadowDiagOldFilter = 1 << 6,       // oldfilter: New mode without its whole-pixel footprint filter
 };
 int shadow_diag_mask();

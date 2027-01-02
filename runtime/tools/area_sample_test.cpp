@@ -586,6 +586,15 @@ void test_shadow_filter_rewrite() {
     assert(stepped.find("wwhdShadowWideD(textureUnitPS1, vec4(intBitsToFloat(R3i.x)") != std::string::npos);
     assert(stepped.find("dFdx(", stepped.find("void main(")) == std::string::npos);
     assert(stepped.find("dFdy(", stepped.find("void main(")) == std::string::npos);
+    assert(stepped.find("wwhdSurfaceLit") == std::string::npos);  // no silhouette notes: no second surface
+    // With the receiver's silhouette notes, a pixel on two surfaces looks both up, with the same crossfade band.
+    std::string edged = crossMask;
+    edged.insert(edged.find("ivec4 R0i"), "vec3 wwhdStepU = vec3(0.0), wwhdStepV = vec3(0.0); float wwhdNearPart = -1.0;\n");
+    assert(rewrite_shadow_area(edged, 1.0f / 1024.0f, low, kShadowCrossfadeBand, true, low, 1.0f, true, 0.0f, false, true) == 2);
+    assert(edged.find("float wwhdSurfaceLit(") < edged.find("void main("));
+    assert(edged.find("if (wwhdNearPart >= 0.0)") < edged.find("R3i.x = floatBitsToInt(wwhdMix);"));
+    assert(edged.find("max(2.0, 0.1 * s1)") != std::string::npos);
+    assert(edged.find("WWHD_CROSSFADE") == std::string::npos);
     // Middle/far crossfade (stability option on, Consistent shadow detail off): only layers 1/2,
     // the median threshold, the second cascade projection, and the middle-side lit fallback.
     std::string farCross = crossMask;
@@ -671,6 +680,9 @@ void test_shadow_receiver() {
     assert(src.find("PV1iz = floatBitsToInt(wwhdCenterDepth);") != std::string::npos);
     assert(src.find("floatBitsToInt(max(intBitsToFloat(PV0iz), intBitsToFloat(PS0i)))") == std::string::npos);
     assert(src.find("R127i.x = floatBitsToInt(wwhdN.x);") < src.find(lightLine));
+    std::string edges = mask(true, true, true), plain = edges;
+    assert(rewrite_shadow_receiver(edges, true, true) && edges.find("wwhdNearPart = mix(") != std::string::npos);
+    assert(rewrite_shadow_receiver(plain, true) && plain.find("wwhdNearPart") == std::string::npos);
     std::string missingGather = mask(false, true, true), before = missingGather;
     assert(!rewrite_shadow_receiver(missingGather) && missingGather == before);
     std::string missingMax = mask(true, false, true);

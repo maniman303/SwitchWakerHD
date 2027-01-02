@@ -53,13 +53,13 @@ changes by more than 0.25 between frames, at the same world point, Link's surrou
 | 600..1000 units | 6.3% | 1.2% |
 | 1000..1500 units | 2.0% | 1.0% |
 | 1500..2455 units | 2.9% | 1.5% |
-| Steep surfaces | 1.4% | 2.1% |
+| Seen head-on (cos > 0.42; not a terrain slope) | 1.4% | 2.1% |
 
-Edge width 7.8 -> 8.2 px (steep 10.9 -> 11.1). 30 fps at stock clocks apart from dips around
+Edge width 7.8 -> 8.2 px (head-on 10.9 -> 11.1). 30 fps at stock clocks apart from dips around
 load and capture. Player verdict: "good enough".
 
 Limits of this evidence: one place, two frames per filter, camera positions a few units apart;
-the 200..600 bin had too few pixels to mean anything (36); steep surfaces did not improve; the
+the 200..600 bin had too few pixels to mean anything (36); head-on surfaces did not improve; the
 extra GPU time was not measured (no `perf_test.py` run, it does not run on this Windows PC).
 
 ### Cost and trade-off
@@ -154,5 +154,6 @@ the same. Ask before going further in that direction.
 
 - Make derivatives work, or find why they are 0 (would also re-enable the receiver normal
   rebuild and the receiver-plane bias; check for look changes).
-- Steep surfaces: the view-dependent normal offset `20*(1-|N.L|)^9`.
+- Cliff and wall outlines ([shadow-open-issues.md](shadow-open-issues.md)): about half the jumps are left. The
+  normal offset `20*(1-|N.L|)^9`, the earlier suspect, was not the main cause.
 - The material contrast curve.

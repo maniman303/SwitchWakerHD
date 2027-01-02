@@ -1390,6 +1390,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             if (render::shadow_stability()) mask ^= 0xA24BAED4963EE407ull;
             if (render::shadow_motion_fix()) mask ^= 0x4F1BBCDCBFA540E9ull;
             if (render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter)) mask ^= 0x1C69B3F74AC4AE35ull;
+            if (render::shadow_motion_fix() && !(diagBits & (render::kShadowDiagOldFilter | render::kShadowDiagOldSilhouettes)))
+                mask ^= 0x3C79AC492BA7B653ull;
             if (diagBits & (render::kShadowDiagNormalOffsetOff | render::kShadowDiagNoFootprint |
                             render::kShadowDiagNoReceiverBias | render::kShadowDiagNoCrossfade))
                 mask ^= 0x6C8E9CF570932BD5ull * uint64_t(diagBits & ~render::kShadowDiagOldFilter);
@@ -1492,7 +1494,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const int diagBits = render::shadow_diag_mask();
             if (stability) {
                 if (!gfx::area_sample::rewrite_shadow_receiver(
-                        glsl, render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter)))
+                        glsl, render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter),
+                        !(diagBits & render::kShadowDiagOldSilhouettes)))
                     LOG("[shadow-filter] receiver center-depth rewrite not applied: mask shape not matched");
             }
             bool normalOffsetOff = false;
@@ -1528,13 +1531,14 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             LOG("[shadow-filter] sun mask built-in footprint filter: mode %s, near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
                 "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, "
-                "normal offset off %s, no footprint %s, whole-pixel filter %s, diag 0x%X, %zu bytes",
+                "normal offset off %s, no footprint %s, whole-pixel filter %s, silhouettes %s, diag 0x%X, %zu bytes",
                 render::shadow_motion_fix() ? "new" : render::shadow_stability() ? "stability" : "off",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps,
                 double(baseFilter.strength), allocPixels, filtered, crossfade > 0.0f ? "10%" : "off",
                 farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off", receiverBias ? "on" : "off",
-                normalOffsetOff ? "on" : "off", noFootprint ? "on" : "off", pixelFootprint ? "on" : "off", diagBits,
+                normalOffsetOff ? "on" : "off", noFootprint ? "on" : "off", pixelFootprint ? "on" : "off",
+                glsl.find("float wwhdSurfaceLit(") != std::string::npos ? "both surfaces" : "interpolated", diagBits,
                 glsl.size());
         } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&
                    (render::shadow_diag_mask() & render::kShadowDiagNoMaskBlur)) {

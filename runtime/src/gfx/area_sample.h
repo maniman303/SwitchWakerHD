@@ -732,7 +732,11 @@ inline bool shadow_keyable(const std::string& glsl) {
 // surface normal from that center and the +u/+v one-texel samples with their exact rays. Keeps
 // the game's normal-offset/softness/cascade math. Fails closed: source left unchanged when the
 // mask shape differs.
-inline bool rewrite_shadow_receiver(std::string& src, bool pixel_step = false) {
+//
+// silhouettes (with pixel_step): a mask pixel covers 2x2 depth texels; where they lie on two surfaces the
+// interpolated depth is a point in mid-air between them, whose lookup changes with every camera step. Such a
+// pixel notes its nearest and farthest texel for rewrite_shadow_area, which looks both surfaces up.
+inline bool rewrite_shadow_receiver(std::string& src, bool pixel_step = false, bool silhouettes = false) {
     const size_t entry = src.find("void main(");
     const size_t decl = src.find("ivec4 R4i = ivec4(0);");
     const size_t gather = src.find("textureGather(textureUnitPS0,");
@@ -819,11 +823,27 @@ inline bool rewrite_shadow_receiver(std::string& src, bool pixel_step = false) {
     wwhdStepU = wwhdRu * wwhdZ0 * (wwhdKu > 0.0 ? clamp(wwhdKu, 0.5, 2.0) : 2.0) - wwhdQ0;
     wwhdStepV = wwhdRv * wwhdZ0 * (wwhdKv > 0.0 ? clamp(wwhdKv, 0.5, 2.0) : 2.0) - wwhdQ0;
 )GLSL";
+    if (pixel_step && silhouettes) capture += R"GLSL(
+    float wwhdNearD = min(min(wd00, wd10), min(wd01, wd11)), wwhdFarD = max(max(wd00, wd10), max(wd01, wd11));
+    if (1.0 - wwhdNearD * wwhdC0y > 1.05 * (1.0 - wwhdFarD * wwhdC0y)) {  // over 5% apart in depth
+        float wwhdMidD = 0.5 * (wwhdNearD + wwhdFarD);
+        wwhdNearPart = mix(mix(float(wd00 < wwhdMidD), float(wd10 < wwhdMidD), wwhdF.x),
+                           mix(float(wd01 < wwhdMidD), float(wd11 < wwhdMidD), wwhdF.x), wwhdF.y);
+        wwhdNearT = wwhdBase + (wd00 == wwhdNearD ? ivec2(0, 0) : wd10 == wwhdNearD ? ivec2(1, 0) : wd01 == wwhdNearD ? ivec2(0, 1) : ivec2(1, 1));
+        wwhdFarT = wwhdBase + (wd00 == wwhdFarD ? ivec2(0, 0) : wd10 == wwhdFarD ? ivec2(1, 0) : wd01 == wwhdFarD ? ivec2(0, 1) : ivec2(1, 1));
+        wwhdRayU = wwhdTu;
+        wwhdRayV = wwhdTv;
+        wwhdRay0 = wwhdR0 - wwhdP.x * wwhdTu - wwhdP.y * wwhdTv;
+    }
+)GLSL";
     capture += "}\n";
     work.insert(semi + 1, capture);
     const std::string declLine = "ivec4 R4i = ivec4(0);";
     std::string decls = "\nfloat wwhdCenterDepth = 0.0; vec3 wwhdReceiverN = vec3(0.0); float wwhdReceiverValid = 0.0;";
     if (pixel_step) decls += "\nvec3 wwhdStepU = vec3(0.0), wwhdStepV = vec3(0.0);";
+    if (pixel_step && silhouettes)
+        decls += "\nfloat wwhdNearPart = -1.0; ivec2 wwhdNearT = ivec2(0), wwhdFarT = ivec2(0);"
+                 " vec2 wwhdRay0 = vec2(0.0), wwhdRayU = vec2(0.0), wwhdRayV = vec2(0.0);";
     work.insert(decl + declLine.size(), decls);
     src.swap(work);
     return true;
@@ -1044,6 +1064,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     const bool crossfade = nearCrossfade || farCrossfade;
     // the whole-pixel filter needs the near/middle projections of the crossfade and rewrite_shadow_receiver's steps
     if (!nearCrossfade || farCrossfade || src.find("vec3 wwhdStepU") == std::string::npos) pixel_footprint = false;
+    const bool silhouettes = pixel_footprint && src.find("float wwhdNearPart") != std::string::npos;
     struct Stmt {
         size_t start = 0, end = 0;
         std::string args, q;
@@ -1221,6 +1242,13 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             alt += "    wwhdMix = mix(wwhdMix, wwhdAltFMix, wwhdBlendF);\n";
             alt += "}\n";
         }
+        if (silhouettes)
+            alt += "if (wwhdNearPart >= 0.0) {\n"
+                   "    wwhdMix = 0.0;\n"
+                   "    for (int s = 0; s < 2; ++s)\n"
+                   "        wwhdMix += (s == 0 ? wwhdNearPart : 1.0 - wwhdNearPart) *\n"
+                   "            wwhdSurfaceLit(textureUnitPS" + unit + ", s == 0 ? wwhdNearT : wwhdFarT, wwhdRay0, wwhdRayU, wwhdRayV);\n"
+                   "}\n";
         alt += "R3i.x = floatBitsToInt(wwhdMix);\n";
         alt += "R0i.x = floatBitsToInt(wwhdMix);\n";
         src.replace(st[0].start, st[1].end - st[0].start, alt);
@@ -1410,7 +1438,59 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "float wwhdShadowWideD(sampler2DArrayShadow t, vec4 p, vec2 dUvX, vec2 dUvY, float dwdx, float dwdy) {\n"
         "    return wwhdShadowKernel(t, wwhdShadowLayerUv(p), dUvX, dUvY, dwdx, dwdy);\n"
         "}\n");
-    src.insert(entry, body);
+    std::string helpers = body;
+    if (silhouettes) helpers += R"GLSL(
+// One real surface of a mask pixel that straddles a silhouette: the receiver at this depth texel (its normal from
+// the neighbours on the same surface), then the same normal offset, cascade choice, crossfade and filter as above.
+vec3 wwhdSurfacePoint(ivec2 texel, vec2 ray0, vec2 rayU, vec2 rayV) {
+    texel = clamp(texel, ivec2(0), textureSize(textureUnitPS0, 0) - 1);
+    float z = -intBitsToFloat(uf_remappedPS[0].x) / (1.0 - texelFetch(textureUnitPS0, texel, 0).x * intBitsToFloat(uf_remappedPS[0].y));
+    return vec3((ray0 + float(texel.x) * rayU + float(texel.y) * rayV) * z, z);
+}
+vec3 wwhdSurfaceStep(vec3 p, vec3 n, vec2 ray) {
+    vec3 r = vec3(p.xy / p.z + 2.0 * ray, 1.0);
+    float d = dot(n, r), k = abs(d) > 1e-20 ? dot(n, p) / (d * p.z) : 2.0;
+    return r * p.z * (k > 0.0 ? clamp(k, 0.5, 2.0) : 2.0) - p;
+}
+float wwhdSurfaceLayer(sampler2DArrayShadow t, int l, vec3 v, vec3 su, vec3 sv, out bool inside) {
+    int m = 6 + 4 * l;
+    vec4 q = wwhdShadowProject(vec4(v, 1.0), uf_remappedPS[m], uf_remappedPS[m + 1], uf_remappedPS[m + 2], uf_remappedPS[m + 3]);
+    vec2 u = wwhdShadowProject(vec4(v + su, 1.0), uf_remappedPS[m], uf_remappedPS[m + 1], uf_remappedPS[m + 2], uf_remappedPS[m + 3]).xy;
+    vec2 w = wwhdShadowProject(vec4(v + sv, 1.0), uf_remappedPS[m], uf_remappedPS[m + 1], uf_remappedPS[m + 2], uf_remappedPS[m + 3]).xy;
+    inside = all(greaterThanEqual(q.xyz, vec3(0.0))) && all(lessThanEqual(q.xyz, vec3(1.0)));
+    return wwhdShadowWideD(t, vec4(q.xy, float(l), clamp(q.z, 0.0, 1.0)), u - q.xy, w - q.xy, 0.0, 0.0);
+}
+float wwhdSurfaceLit(sampler2DArrayShadow t, ivec2 texel, vec2 ray0, vec2 rayU, vec2 rayV) {
+    vec3 split = vec3(intBitsToFloat(uf_remappedPS[1].x), intBitsToFloat(uf_remappedPS[2].x), intBitsToFloat(uf_remappedPS[3].x));
+    float s1 = min(split.x, min(split.y, split.z)), s3 = max(split.x, max(split.y, split.z)), s2 = split.x + split.y + split.z - s1 - s3;
+    vec3 p = wwhdSurfacePoint(texel, ray0, rayU, rayV);
+    float depth = -p.z;
+    if (depth > s3) return 1.0;
+    vec3 r = wwhdSurfacePoint(texel + ivec2(1, 0), ray0, rayU, rayV) - p, l = p - wwhdSurfacePoint(texel - ivec2(1, 0), ray0, rayU, rayV);
+    vec3 d = wwhdSurfacePoint(texel + ivec2(0, 1), ray0, rayU, rayV) - p, u = p - wwhdSurfacePoint(texel - ivec2(0, 1), ray0, rayU, rayV);
+    vec3 n = cross(abs(r.z) < abs(l.z) ? r : l, abs(d.z) < abs(u.z) ? d : u);
+    n *= (dot(n, p) > 0.0 ? -1.0 : 1.0) / max(length(n), 1e-20);
+    vec3 sun = vec3(intBitsToFloat(uf_remappedPS[4].x), intBitsToFloat(uf_remappedPS[4].y), intBitsToFloat(uf_remappedPS[4].z));
+    float grazing = clamp(1.0 - abs(dot(n, sun)), 0.0, 1.0);
+    vec3 v = p + 20.0 * (grazing > 0.0 ? pow(grazing, intBitsToFloat(uf_remappedPS[5].x)) : 0.0) * n;
+    vec3 su = wwhdSurfaceStep(p, n, rayU), sv = wwhdSurfaceStep(p, n, rayV);
+    int first = depth > s2 ? 2 : depth > s1 ? 1 : 0;
+    float band = max(2.0, WWHD_CROSSFADE * s1), other = clamp((depth - (s1 - band)) / (2.0 * band), 0.0, 1.0);
+    other = other * other * (3.0 - 2.0 * other);
+    if (first > 0) other = first == 1 ? 1.0 - other : 0.0;
+    float lit = 0.0;
+    for (int i = 0; i < 2; ++i) {  // (loops, not calls side by side: every call is another copy of the whole filter)
+        if (i == 1 && !(other > 0.0)) break;
+        bool inside;
+        float layer = wwhdSurfaceLayer(t, i == 0 ? first : 1 - first, v, su, sv, inside);
+        lit = i == 0 ? layer : inside ? mix(lit, layer, other) : lit;
+    }
+    return lit;
+}
+)GLSL";
+    if (const size_t band = helpers.find("WWHD_CROSSFADE"); band != std::string::npos)
+        helpers.replace(band, std::strlen("WWHD_CROSSFADE"), crossLit);
+    src.insert(entry, helpers);
     return int(hits.size());
 }
 

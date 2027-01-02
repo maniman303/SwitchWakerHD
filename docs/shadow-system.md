@@ -1,10 +1,11 @@
 # Sun shadows (Switch port): how they work now
 
-Current as of 2027-01-02, commit `8aa959476`, `kTransVersion` 88. This is the only page that
+Current as of 2027-01-02, commit `8aa959476` plus the silhouette lookup, `kTransVersion` 88. This is the only page that
 describes the current system. Related:
 
 - [shadow-history.md](shadow-history.md): every experiment, why it failed, and how the edge
   flicker was finally fixed.
+- [shadow-open-issues.md](shadow-open-issues.md): start here for the remaining flicker.
 - [shadow-flicker-debugging.md](shadow-flicker-debugging.md): connecting, capturing, measuring.
 - [shadow-3ds-hd-analysis.md](shadow-3ds-hd-analysis.md): research on the 3DS port's different
   approach. Not implemented.
@@ -17,6 +18,7 @@ describes the current system. Related:
 | Picture > **Consistent shadow detail** (`switchShadowUniform`) | **on** / off | near/middle crossfade, caster bias scaling, far world casters; **required** for the crop holds and for the New mode filter |
 | Dev > **Shadow mode** (`switchShadowMode`) | Current stability / **New** / Off | see below |
 | Dev > **Diag: old shadow edge filter** (not saved) | **off** / on | New mode without the whole-pixel filter |
+| Dev > **Diag: old silhouette shadows** (not saved) | **off** / on | New mode without the two-surface lookup at outlines |
 | Dev > **Diag: no receiver normal offset**, **Diag: no mask Gaussian blur** (not saved) | **off** / on | ablations |
 | Dev > **Disable wind** (not saved) | **off** / on | freezes wind sway |
 
@@ -31,7 +33,7 @@ Shadow modes:
 The old `switchShadowStability` key is only read for migration (`0` -> Off, `1` -> New).
 
 Debug server: `shadowmode [stability|new|off]`, `shadowuniform [0|1]`, `shadowscale [0.5|1|2]`,
-`shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter] [0|1]`,
+`shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter|oldsilhouette] [0|1]`,
 `shadowtrace [on|off|mark TEXT|dump|clear]`, `shadowprobe list|capture`, `wind [0|1]`.
 Environment: `WWHD_SHADOW_SCALE`, `WWHD_SHADOW_STABLE=0` (retail far fit),
 `WWHD_INTERP_SHADOW_SPLIT=0`, `WWHD_INTERP_CULL_ALL_CAMS=0`, `WWHD_MOD_ACTOR_SHADOW_PROOF=1`.
@@ -152,7 +154,12 @@ The kernel then covers the whole pixel: tap spacing up to 2 texels (`smax/(taps-
 row always, footprint limit 24 texels, and the fixed box blends out over `smax` 2..4 (Current
 stability: 4..5). Depth steps are left at 0 on purpose, so bias and lit surfaces look as before.
 
-It needs the near/middle crossfade. With Consistent shadow detail off or `nocrossfade`, New
+**Silhouettes (New mode).** Where the 2x2 depth texels of a mask pixel are over 5% apart in depth, the
+interpolated depth is a point between two surfaces. Such a pixel (1 to 2% of the mask) looks up its
+nearest and farthest texel separately (`wwhdSurfaceLit`: own normal from the neighbours on the same
+surface, same offset, cascades and kernel) and mixes them by how much of the pixel each covers.
+
+Both need the near/middle crossfade. With Consistent shadow detail off or `nocrossfade`, New
 silently falls back to the old filter.
 
 Log line: `[shadow-filter] sun mask built-in footprint filter: mode new, ..., whole-pixel
@@ -166,8 +173,8 @@ Windows: `zig c++ -std=c++20 -UNDEBUG -D_USE_MATH_DEFINES -Iruntime/src <test>.c
 
 - Low-angle edge flicker is much reduced, not gone. The mask is half resolution and the
   materials then multiply its contrast.
-- Walls and steep surfaces did not improve. The game's normal offset shifts lookups there and
-  changes with the view; removing it darkens walls.
+- Outlines of cliffs and walls flicker less, not zero: the mask is blurred and read at half
+  resolution across them ([shadow-open-issues.md](shadow-open-issues.md)).
 - The middle/far handoff is hard, and far actor shadows and cliff shadows can change there.
 - At 60 fps the interpolated splits are not passed to the cull job.
 - Close to the ground the near shadow is still blocky (the original game does this too).

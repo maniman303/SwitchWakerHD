@@ -83,8 +83,8 @@ All are live, not saved; default fresh-install state is off unless noted:
 
 - `raw shadowmode [stability|new|off]` — shadow mode radio; `new` is default (baseline +
   staircase motion fix). `raw shadowmode` reports the flags.
-- `raw shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter] [0|1]` —
-  diagnostic mask switches, all off by default. Reset all six to `0` before an A/B run (the
+- `raw shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter|oldsilhouette] [0|1]` —
+  diagnostic mask switches, all off by default. Reset all seven to `0` before an A/B run (the
   capture scripts reset only the first five). `nocrossfade` also turns off the whole-pixel filter.
   A first switch compiles a shader: shadows can vanish for a couple of seconds.
 - `raw wind [0|1]` — temporary Dev-tab option "Disable wind (freeze sway)" (off by default,
@@ -255,6 +255,7 @@ Fixtures (small, tracked) are in `tools/switch/shadow_probe/`:
 |---|---|
 | `outset_flicker_clean.wwstate` | bench state loaded by `bench load outset_flicker_clean` (copy to `bench/` on the console) |
 | `outset_flicker2.{wwstate,input,camera,info}` | authoritative replay recording (`replays/`), 1761 reads / 58.76 s |
+| `slope_flicker.{wwstate,input,camera,info}` | steep-slope recording (`replays/`), 1060 reads / 35 s; it moves at reads 30-210 and 300-450 |
 | `walkpose.{wwstate,input,camera,info}` | idle pose replay used for matched wind-on/wind-off captures (`replays/`) |
 | `capture_camonly_turn.py` | deterministic camera-turn shadowprobe capture (8 s settle, diagnostic A/B) |
 | `capture_replay_walk.py` | `outset_flicker2` read-735 capture + trace |

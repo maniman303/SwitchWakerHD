@@ -497,19 +497,21 @@ debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
         if (name == "biasconst" || name == "nobias" || name == "bias") return 1 << 3;
         if (name == "nocrossfade" || name == "nofade") return 1 << 5;
         if (name == "oldfilter") return 1 << 6;
+        if (name == "oldsilhouette") return 1 << 7;
         return 0;
     };
     if (!a.empty()) {
         const int bit = bit_of(a[0]);
-        if (!bit) return debugsrv::err("shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter] [0|1]");
+        if (!bit) return debugsrv::err("shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter|oldsilhouette] [0|1]");
         if (a.size() > 1) gfxsw::set_shadow_diag(bit, a[1] != "0");
         else gfxsw::set_shadow_diag(bit, !gfxsw::shadow_diag(bit));
     }
-    char t[160];
-    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s nofootprint %s biasconst %s nocrossfade %s oldfilter %s",
+    char t[192];
+    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s nofootprint %s biasconst %s nocrossfade %s oldfilter %s oldsilhouette %s",
              gfxsw::shadow_diag(1 << 0) ? "on" : "off", gfxsw::shadow_diag(1 << 1) ? "on" : "off",
              gfxsw::shadow_diag(1 << 2) ? "on" : "off", gfxsw::shadow_diag(1 << 3) ? "on" : "off",
-             gfxsw::shadow_diag(1 << 5) ? "on" : "off", gfxsw::shadow_diag(1 << 6) ? "on" : "off");
+             gfxsw::shadow_diag(1 << 5) ? "on" : "off", gfxsw::shadow_diag(1 << 6) ? "on" : "off",
+             gfxsw::shadow_diag(1 << 7) ? "on" : "off");
     return debugsrv::ok(t);
 }
 // "wind [0|1]": temporary diagnostic, freeze wind sway (grass, tree, flower, bush, J3D actors, weather sprites; not saved)

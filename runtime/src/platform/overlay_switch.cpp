@@ -571,6 +571,11 @@ void tab_developer() {
             gfxsw::set_shadow_diag(1 << 6, v);
         help("A/B, off by default: New shadow mode without its whole-pixel filter, the one that\n"
              "steadies shadow edges seen at a shallow angle. Not saved; shader recompiles once.");
+        if (check("Diag: old silhouette shadows", gfxsw::shadow_diag(1 << 7), &v))
+            gfxsw::set_shadow_diag(1 << 7, v);
+        help("A/B, off by default: New shadow mode without its separate lookup of the near and far\n"
+             "surface where one ends in front of the other (cliff and wall outlines). Not saved;\n"
+             "shader recompiles once.");
         if (check("Diag: no receiver normal offset", gfxsw::shadow_diag(1 << 0), &v))
             gfxsw::set_shadow_diag(1 << 0, v);
         help("Diagnostic only, off by default: removes the mask's 20*(1-|N.L|)^9 receiver normal\n"

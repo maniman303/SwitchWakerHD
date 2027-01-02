@@ -1,0 +1,26 @@
+# Wind Waker HD replay recording (portable state + controller input)
+name = slope_flicker
+state = sdmc:/switch/wwhd/replays/slope_flicker.wwstate
+input = sdmc:/switch/wwhd/replays/slope_flicker.input
+created = 2027-01-02 15:50:57
+stage = sea
+room = 44
+layer = -1
+link_pos = -193709.859 500 316628.406
+link_angle_y = 28010
+link_proc = 6
+on_ship = 0
+file_slot = 1
+time_of_day = 150
+date = 0
+runtime = dev (unknown)
+title_id = 0005000010143600
+camera_eye = -193461.031250 725.226196 316158.031250
+camera_center = -193713.031250 596.761719 316634.875000
+camera_up = 0.000000 1.000000 0.000000
+camera_fov = 59.937702
+camera_near = 3.000000
+camera_far = 400000.000000
+input_reads = 1060
+recording_seconds = 35.387
+end_step = 28084
