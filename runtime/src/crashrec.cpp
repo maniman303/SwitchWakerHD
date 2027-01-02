@@ -13,6 +13,7 @@
 // Test aid: WWHD_TEST_CRASH_AT=<TV frame> crashes on purpose.
 #include "crashrec.h"
 #include "crash_context.h"
+#include "input_replay.h"
 
 #include <atomic>
 #include <chrono>
@@ -202,6 +203,8 @@ void on_auto_saved(int n) {
 }
 
 input::PadState read(int pad) {
+    input::PadState replay_p;
+    if (input_replay::consume_read(pad, replay_p)) return replay_p;
     if (g_replay) {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_play && ss::last_load_frame() != 0) {
@@ -227,6 +230,7 @@ input::PadState read(int pad) {
         return input::read();
     }
     input::PadState p = input::read();
+    input_replay::record_read(pad, p);
     if (g_rec && enabled()) {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_rec) {

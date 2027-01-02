@@ -102,7 +102,7 @@ const char* const kTransPath = cache_path("shadercache_dk_translations.bin");
 constexpr char kTransMagic[4] = {'W', 'D', 'T', '1'};
 // bump when the shader keys (gather_state, texture_state_hash, translate's keyFor), the decompiler's output or the
 // record layout change: a file of another version is started again
-constexpr uint32_t kTransVersion = 87;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
+constexpr uint32_t kTransVersion = 88;  // (this fork, #37) 2: exact keys (variant_core), the exports mask in each record
                                         // 3: the upscaled-target fix (gfx/area_sample.h) in a program's source
                                         // 9: ambient occlusion's contact range (area_sample.h AoContact)
                                         // 4-8, 10-12: earlier sun shadow mask lookup experiments (gfx/area_sample.h)
@@ -1514,19 +1514,20 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const float farCrossfade = 0.0f;
             const bool coarseBox = stability;
             const bool receiverBias = render::shadow_uniform();
+            const bool noFootprint = (diagBits & render::kShadowDiagNoFootprint) != 0;
             const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
                                                                        crossfade, coarseBox, baseFilter, coarseRatio,
-                                                                       receiverBias, farCrossfade);
+                                                                       receiverBias, farCrossfade, noFootprint);
             LOG("[shadow-filter] sun mask built-in footprint filter: mode %s, near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
                 "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, "
-                "normal offset off %s, diag 0x%X, %zu bytes",
+                "normal offset off %s, no footprint %s, diag 0x%X, %zu bytes",
                 render::shadow_motion_fix() ? "new" : render::shadow_stability() ? "stability" : "off",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps,
                 double(baseFilter.strength), allocPixels, filtered, crossfade > 0.0f ? "10%" : "off",
                 farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off", receiverBias ? "on" : "off",
-                normalOffsetOff ? "on" : "off", diagBits, glsl.size());
+                normalOffsetOff ? "on" : "off", noFootprint ? "on" : "off", diagBits, glsl.size());
         } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&
                    (render::shadow_diag_mask() & render::kShadowDiagNoMaskBlur)) {
             if (gfx::area_sample::rewrite_shadow_blur_off(glsl))

@@ -29,4 +29,18 @@ void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, fl
                       float usedDepth, float clippedCx, float clippedCy, float side);
 // hook_02736C10 (drawShadowPass) returned for `layer`
 void note_pass(uint32_t layer);
+// Exact shadow-pass state for the numeric probe (shadow_probe_dk.cpp).
+struct ProbeState {
+    bool valid = false;
+    uint32_t layer = 0;
+    uint64_t step = 0, pass = 0;
+    float near = 0, far = 0, fov = 0, aspect = 0;
+    float eye[3] = {}, center[3] = {}, up[3] = {};
+    float matrices[3][16] = {};
+    float splits[4] = {}, fades[4] = {};
+    int mapPixels = 0, basePixels = 0, nearPixels = 0;
+};
+void snapshot(uint32_t layer);
+// Recent shadow-pass states, newest first (for matching readback frames whose CPU clock is ahead).
+int recent_states(ProbeState* out, int max);
 }  // namespace shadow_trace

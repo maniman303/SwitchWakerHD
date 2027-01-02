@@ -85,6 +85,41 @@ crashing deploys (console restart needs manual intervention). Work in New mode o
   from actual shadow rendering and identifies the responsible variable, then implement the
   exact fix in New mode.
 
+## Raw-primary mask bypass: rejected (2027-01-01)
+The earlier claim that the game's screen-space mask softening chain was the proven root cause was
+wrong. The bypass (skip the mask Gaussian/shrink/enlarge draws and feed the raw primary mask to
+materials in New mode) was deployed and player-tested: it removed blur, exposed more visible
+staircasing, and did **not** stop the staircase motion. It was removed from the code; the Deko
+mask chain is the game's chain again in every mode. The probe/state-ring/diagnostic infrastructure
+is kept for the investigation.
+
+## Actual root cause and fix (2027-01-02)
+- Cascade 0 (near) uses the game's mode-1 projection (`GetProjectionWithView` ->
+  `CameraOverride::applyWithReference` with the camera view as reference), so its light-view axes
+  rotate with the camera orientation. Middle/far use the fixed sun-axis view (mode 2) and their
+  matrices/content are world-stable under the stability baseline.
+- Probe state-ring evidence at Outset (`build/rot_base.bin`, camera orbit, same camera view):
+  near matrix rows rotate 23.72 deg between frames while middle/far rows stay fixed; a fixed
+  world point's near-map texel coordinate moves by fractional texels (96.958, 18.470 px) because
+  the near map is re-rasterised on a rotating grid. In `build/wf_walk.bin` / `build/out_walk.bin`
+  Link walking changes the camera view direction by 1.27-2.35 deg per 8 steps and rotates the near
+  grid too. This is the game's own near pass (why Cemu shows it as well). Fixed-world raw mask
+  changes were largest in cascade 0 (`build/wf_walk.bin` L0 mean 7.84/255, max 255; `out_walk`
+  L0 mean 8.54/255). The mask-chain bypass did not touch this map projection, so it could not
+  stop the movement.
+- New fix (`render::shadow_motion_fix()` only; Stability/Off unchanged):
+  `hook_027987BC` sets cascade 0's matrix mode to 2 before `updateShadowSurface`, making
+  `updateShadowView` use the fixed sun-axis light view (`GetProjectionWithAxis`). `hook_027C8270`
+  tracks the near context and passes mode 1 to `configureProjection`, keeping the near tight
+  rectangular fit instead of the coarser mode-2 full-slice square; the existing near extent hold,
+  whole-texel translation snap and depth hold/snap then operate in fixed light space.
+- Verification capture `build/nearfix_rot.bin` (same Outset orbit): near matrix row angles 0.0,
+  world texel size unchanged (0.3539 x 0.5005), fixed world point near-map delta exact integer
+  (29, -114) texels; near map content matches after that integer shift and D16 depth step
+  (10,262/10,721 occupied samples within 3 LSB; remainder at caster edges/animated foliage).
+  Stock clocks CPU 1020 / GPU 384 / memory 1331 MHz, no crash, New mode restored. Visual
+  confirmation by the player pending.
+
 ## Evidence boundaries
 - One build + one deploy + one bounded log check per stage; no repeated polling/screenshot loops.
 - Player visual confirmation may be requested at stage boundaries (user allowed).

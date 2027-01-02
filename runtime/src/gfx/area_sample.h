@@ -964,7 +964,8 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,
                                const ShadowFilterConfig& coarse_config = {}, float coarse_uv_ratio = 1.0f,
-                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f) {
+                               bool receiver_bias = true, float far_crossfade_fraction = 0.0f,
+                               bool no_footprint = false) {
     if (config.taps < 2 || config.minorTaps < 2 || !(config.strength > 0.0f)) return 0;
     if (!(crossfade_fraction >= 0.0f) || !std::isfinite(crossfade_fraction) || crossfade_fraction > 0.5f) return 0;
     if (!(far_crossfade_fraction >= 0.0f) || !std::isfinite(far_crossfade_fraction) || far_crossfade_fraction > 0.5f)
@@ -1206,6 +1207,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
     }
     n += std::snprintf(body + n, sizeof body - size_t(n),
         "const bool wwhdCoarseBox = %s;\n"
+        "const bool wwhdNoFootprint = %s;\n"
         "const float wwhdCoarseUvRatio = %s;\n"
         "const bool wwhdReceiverBias = %s;\n"
         "float wwhdShadowTap(sampler2DArrayShadow t, vec4 p, vec2 grad, vec2 o, float ts) {\n"
@@ -1242,7 +1244,8 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
         "    float gv = (dx.x * dwdy - dy.x * dwdx) / det;\n"
         "    return min((abs(gu) + abs(gv)) * radius + floorBias, 0.005);\n"
         "}\n",
-        coarse_box ? "true" : "false", ratioLit, receiver_bias ? "true" : "false");
+        coarse_box ? "true" : "false", no_footprint ? "true" : "false", ratioLit,
+        receiver_bias ? "true" : "false");
     auto append_kernel = [&](const char* name, int ktaps, int kminorTaps, const char* kstrength,
                              const char* ktexels, const char* kcoarse, const char* kts) {
         char legacy[4096];
@@ -1325,6 +1328,7 @@ inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilter
             "        p.w -= wwhdShadowReceiverBias(dx, dy, dwdx, dwdy, biasRadius);\n"
             "    }\n"
             "    float boxLimit = 2.0 + 1.0 / strength;\n"
+            "    if (wwhdNoFootprint) return wwhdShadowTap(t, p, grad, vec2(0.0), ts);\n"
             "    if (box5 && smax <= 4.0) return wwhdShadowBox5(t, p, grad, ts);\n"
             "    if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, grad, ts);\n"
             "    if (!(smax > 2.0)) return wwhdShadowTap(t, p, grad, vec2(0.0), ts);\n"

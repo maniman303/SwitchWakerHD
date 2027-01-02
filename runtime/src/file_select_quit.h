@@ -149,4 +149,6 @@ void set_tv_region(float x, float y, float width, float height, bool visible); /
 void frame(float width, float height);
 void backend_destroyed();
 bool image_texture(uint64_t id); // native layout images encoded as sRGB
+int focused_slot();              // -3 no selector yet, -1 Quit, 0..2 Quest Log 1..3
+bool request_slot(int slot);     // 0..2: ask the game's selector to move there (next observe)
 } // namespace file_select_quit

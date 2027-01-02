@@ -29,6 +29,10 @@ namespace {
 
 std::atomic<bool> g_active{false};
 std::atomic<uint64_t> g_seq{0};
+std::mutex g_stateMu;
+constexpr int kStateRing = 8;
+ProbeState g_stateRing[kStateRing];
+int g_stateCount = 0, g_stateNext = 0;
 
 // Trace rows stay in memory (a bounded ring of lines) and are pulled with
 // "shadowtrace dump": no per-row log writes, SD-card flushes or debug-server
@@ -289,6 +293,60 @@ void note_crop_bounds(uint32_t ctx, float fullCx, float fullCy, float fullEx, fl
         (unsigned long long)seq, (unsigned long long)ms, (unsigned long long)step, (unsigned long long)pass, ctx,
         double(fullCx), double(fullCy), double(fullEx), double(fullEy), double(fullDepth), double(usedDepth),
         double(clippedCx), double(clippedCy), double(dx), double(dy), double(side), double(cover));
+}
+
+void snapshot(uint32_t layer) {
+    ProbeState s;
+    s.layer = layer;
+    if (!mem_ok(layer, 0x1BE4)) {
+        std::lock_guard<std::mutex> lk(g_stateMu);
+        g_stateRing[g_stateNext] = s;
+        g_stateNext = (g_stateNext + 1) % kStateRing;
+        if (g_stateCount < kStateRing) g_stateCount++;
+        return;
+    }
+    s.step = interp::logic_steps();
+    s.pass = interp::pass_count();
+    const uint32_t cam = interp::last_camera();
+    if (mem_ok(cam, 0x100)) {
+        s.near = rf(cam + 0xCC);
+        s.far = rf(cam + 0xD0);
+        s.fov = rf(cam + 0xD4);
+        s.aspect = rf(cam + 0xD8);
+        for (int i = 0; i < 3; i++) {
+            s.eye[i] = rf(cam + 0xDC + 4 * i);
+            s.center[i] = rf(cam + 0xE8 + 4 * i);
+            s.up[i] = rf(cam + 0xF4 + 4 * i);
+        }
+    }
+    const uint32_t envp = ld32(layer + 0x159C);
+    if (mem_ok(envp, 0x230)) {
+        for (int i = 0; i < 3; i++)
+            for (int k = 0; k < 16; k++) s.matrices[i][k] = rf(envp + 0x74 + i * 64 + 4 * k);
+        for (int i = 0; i < 4; i++) s.fades[i] = rf(envp + 0x1D4 + 4 * i);
+    }
+    const uint32_t surf = layer + 0x610;
+    const uint32_t dist = mem_ok(surf + 0x264) ? ld32(surf + 0x264) : 0;
+    if (mem_ok(dist, 20))
+        for (int i = 0; i < 4; i++) s.splits[i] = rf(dist + 4 * i);
+    s.mapPixels = render::shadow_map_pixels();
+    s.basePixels = render::shadow_base_map_pixels();
+    s.nearPixels = render::shadow_near_map_pixels();
+    s.valid = true;
+    std::lock_guard<std::mutex> lk(g_stateMu);
+    g_stateRing[g_stateNext] = s;
+    g_stateNext = (g_stateNext + 1) % kStateRing;
+    if (g_stateCount < kStateRing) g_stateCount++;
+}
+
+int recent_states(ProbeState* out, int max) {
+    std::lock_guard<std::mutex> lk(g_stateMu);
+    const int n = std::min(max, g_stateCount);
+    for (int i = 0; i < n; i++) {
+        const int at = (g_stateNext - 1 - i + kStateRing * 2) % kStateRing;
+        out[i] = g_stateRing[at];
+    }
+    return n;
 }
 
 void note_pass(uint32_t layer) {

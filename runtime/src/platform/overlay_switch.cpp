@@ -563,15 +563,6 @@ void tab_developer() {
              "Off restores the game's own path before those fixes. Consistent shadow detail (Picture tab)\n"
              "still controls its crossfade and caster-bias scaling independently. Applies from the next\n"
              "shadow pass; saved.");
-        bool on;
-        if (check("Shadow P1: final-resolution mask chain", gfxsw::shadow_p1(), &on)) {
-            gfxsw::set_shadow_p1(on);
-            hostui::post([on] { hostui::set(kKeyShadowP1Mask, on ? "1" : "0"); });
-        }
-        help("P1: renders the 160x90/320x180 downsample levels of the game's 640x360 sun-shadow\n"
-             "mask chain at 2x, so lit materials sample a 640x360 mask instead of 320x180.\n"
-             "The primary 640x360 mask pass is unchanged (full 2x primary measured ~-30% fps).\n"
-             "Active in Current stability and New; inert when Shadow mode is Off; saved.");
     }
     heading("Shadow wave diagnostics (not saved)");
     {

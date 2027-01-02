@@ -3566,6 +3566,8 @@ std::unordered_map<uint32_t, render::ShadowCropState> g_crop_state;  // ShadowCo
 // configureProjection for them.
 std::mutex g_far_ctx_lock;
 std::unordered_set<uint32_t> g_far_shadow_ctx;
+std::unordered_set<uint32_t> g_near_shadow_ctx;
+std::mutex g_near_ctx_lock;
 
 void note_far_shadow_context(uint32_t ctx) {
     if (!ctx) return;
@@ -3577,11 +3579,22 @@ bool is_far_shadow_context(uint32_t ctx) {
     std::lock_guard<std::mutex> lock(g_far_ctx_lock);
     return g_far_shadow_ctx.count(ctx) != 0;
 }
+void note_near_shadow_context(uint32_t ctx) {
+    if (!ctx) return;
+    std::lock_guard<std::mutex> lock(g_near_ctx_lock);
+    if (g_near_shadow_ctx.size() > 32) g_near_shadow_ctx.clear();
+    g_near_shadow_ctx.insert(ctx);
+}
+bool is_near_shadow_context(uint32_t ctx) {
+    std::lock_guard<std::mutex> lock(g_near_ctx_lock);
+    return g_near_shadow_ctx.count(ctx) != 0;
+}
 void note_shadow_surface_contexts(uint32_t surface) {
     if (surface < 0x10000000u || surface >= 0x50000000u - 0x2C4u) return;
     const uint32_t capacity = ld32(surface + 0x2BC);
     const uint32_t views = ld32(surface + 0x2C0);
     if (capacity < 3 || views < 0x10000000u || views >= 0x50000000u - 0x5B4u * 3u) return;
+    note_near_shadow_context(views);
     note_far_shadow_context(views + 2u * 0x5B4u);
 }
 
@@ -3624,7 +3637,15 @@ void patch_crop_projection(uint32_t ctx, const CropSlice& s, float side, float c
 }
 }  // namespace
 extern "C" void hook_027C8270(Cpu* c) {
-    const uint32_t ctx = c->r[3], mode = c->r[5];
+    const uint32_t ctx = c->r[3];
+    uint32_t mode = c->r[5];
+    const bool nearFixedAxis = render::shadow_motion_fix() && is_near_shadow_context(ctx);
+    if (nearFixedAxis && mode == 2) {
+        // New mode: the near cascade uses the fixed sun-axis light view (mode 2 view) but keeps
+        // its tight mode-1 fit/crop rather than the coarser full-slice square.
+        c->r[5] = 1;
+        mode = 1;
+    }
     const uint32_t dims = c->r[6];  // ProjectionDimensions_l* (collectProjectedBounds' stack copy)
     uint32_t dimW = 0, dimH = 0;
     if (dims >= 0x10000000 && dims < 0x50000000 - 8) {
@@ -4047,6 +4068,7 @@ extern "C" void hook_02736C10(Cpu* c) {
     }
     g_in_shadow_pass = saved_in;
     if (extraSet) st8(extraFlag, extraSaved);
+    if (pass == 0) shadow_trace::snapshot(layer);
     for (const auto& [a, v] : g_split_put_back) st32(a, v);
     g_split_put_back.clear();
     if (pass == 0) shadow_trace::note_pass(layer);
@@ -4054,7 +4076,18 @@ extern "C" void hook_02736C10(Cpu* c) {
 
 extern "C" void f_027987BC_orig(Cpu*);
 extern "C" void hook_027987BC(Cpu* c) {
-    note_shadow_surface_contexts(c->r[3]);  // far cascade context for hook_027C8270
+    const uint32_t surface = c->r[3];
+    note_shadow_surface_contexts(surface);  // near/far cascade contexts for hook_027C8270
+    if (render::shadow_motion_fix() && surface >= 0x10000000u && surface < 0x50000000u - 0x2C4u) {
+        const uint32_t capacity = ld32(surface + 0x2BC);
+        const uint32_t views = ld32(surface + 0x2C0);
+        if (capacity >= 1 && views >= 0x10000000u && views < 0x50000000u - 0x80u) {
+            // New mode: near cascade light-view axes are camera-relative in the game (mode 1,
+            // GetProjectionWithView/applyWithReference). Use the fixed sun-axis view so the near
+            // shadow map's texel grid no longer rotates/rescales in world space as the camera moves.
+            st32(views + 0x7C, 2);
+        }
+    }
     // The game's Default three-cascade layout is unchanged; on blended passes the split distances are
     // interpolated between the previous logic step and this one. The culling path and passes with
     // interpolation off take the untouched game path.

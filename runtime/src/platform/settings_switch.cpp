@@ -323,7 +323,6 @@ void apply_at_start() {
                 legacy ? "migrated from legacy switchShadowStability" : "settings",
                 render::shadow_stability() ? "on" : "off", render::shadow_motion_fix() ? "on" : "off");
         }
-        if (hostui::get(kKeyShadowP1Mask, v) && !v.empty()) gfxsw::set_shadow_p1(v != "0");
         if (hostui::get(kKeyAmbientOcclusion, v) && !v.empty()) gfxsw::set_skip_ao(v == "0");
         if (hostui::get(kKeyFxaa, v) && !v.empty()) gfxsw::set_fxaa(v == "1");
         if (hostui::get(kKeyFsr, v) && !v.empty()) gfxsw::set_fsr(v == "1");

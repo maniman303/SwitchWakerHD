@@ -2128,15 +2128,6 @@ void set_shadow_mode(render::ShadowMode mode) {
 }
 void shadow_probe_list() { gfxdk::shadow_probe_request_list(); }
 void shadow_probe_capture(int frames, int interval) { gfxdk::shadow_probe_request_capture(frames, interval); }
-bool shadow_p1() { return render::shadow_p1(); }
-void set_shadow_p1(bool on) {
-    const bool was = render::shadow_full_mask();
-    render::set_shadow_p1(on);
-    if (render::shadow_full_mask() != was) {
-        gfxdk::invalidate_shader_variants();
-        LOG("[shadow] P1 full-resolution shadow mask %s (from the next frames)", on ? "on" : "off");
-    }
-}
 int shadow_diag_mask() { return render::shadow_diag_mask(); }
 bool shadow_diag(int bit) { return render::shadow_diag(bit); }
 void set_shadow_diag(int bit, bool on) {
@@ -2144,10 +2135,11 @@ void set_shadow_diag(int bit, bool on) {
     render::set_shadow_diag(bit, on);
     if (render::shadow_diag_mask() != mask) {
         gfxdk::invalidate_shader_variants();
-        LOG("[shadow-diag] bits 0x%X -> 0x%X (normaloff %s, noblur %s)",
+        LOG("[shadow-diag] bits 0x%X -> 0x%X (normaloff %s, noblur %s, nofootprint %s)",
             unsigned(mask), unsigned(render::shadow_diag_mask()),
             render::shadow_diag(render::kShadowDiagNormalOffsetOff) ? "on" : "off",
-            render::shadow_diag(render::kShadowDiagNoMaskBlur) ? "on" : "off");
+            render::shadow_diag(render::kShadowDiagNoMaskBlur) ? "on" : "off",
+            render::shadow_diag(render::kShadowDiagNoFootprint) ? "on" : "off");
     }
 }
 bool aniso() { return gfxdk::aniso_enabled(); }

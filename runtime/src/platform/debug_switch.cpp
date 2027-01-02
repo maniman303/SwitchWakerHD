@@ -29,6 +29,8 @@ namespace gx2 { extern uint32_t g_render_thread_handle; }  // (gx2_core.cpp: rtc
 #include "../mods/mods.h"
 #include "../mods/warps.h"
 #include "../savestate.h"
+#include "../input_replay.h"
+#include "../file_select_quit.h"
 #include "../hle/olv_park.h"
 #include "../runtime.h"
 #include "../overlay/hostui.h"
@@ -471,11 +473,6 @@ debugsrv::Reply shadowuniform(const debugsrv::Args& a) {
     if (!a.empty()) gfxsw::set_shadow_uniform(a[0] != "0");
     return debugsrv::ok(std::string("shadowuniform ") + (gfxsw::shadow_uniform() ? "on" : "off"));
 }
-// "shadowp1 [0|1]": P1 full-resolution shadow mask A/B (on by default)
-debugsrv::Reply shadowp1(const debugsrv::Args& a) {
-    if (!a.empty()) gfxsw::set_shadow_p1(a[0] != "0");
-    return debugsrv::ok(std::string("shadowp1 ") + (gfxsw::shadow_p1() ? "on" : "off"));
-}
 // "shadowprobe list | capture [frames] [interval]": numeric shadow diagnostics (not saved)
 debugsrv::Reply shadowprobe(const debugsrv::Args& a) {
     if (a.size() >= 1 && a[0] == "list") {
@@ -496,17 +493,19 @@ debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
     auto bit_of = [](const std::string& name) -> int {
         if (name == "normal" || name == "normaloff") return 1 << 0;
         if (name == "noblur") return 1 << 1;
+        if (name == "nofootprint" || name == "nofilter") return 1 << 2;
         return 0;
     };
     if (!a.empty()) {
         const int bit = bit_of(a[0]);
-        if (!bit) return debugsrv::err("shadowdiag [normal|noblur] [0|1]");
+        if (!bit) return debugsrv::err("shadowdiag [normal|noblur|nofootprint] [0|1]");
         if (a.size() > 1) gfxsw::set_shadow_diag(bit, a[1] != "0");
         else gfxsw::set_shadow_diag(bit, !gfxsw::shadow_diag(bit));
     }
-    char t[120];
-    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s",
-             gfxsw::shadow_diag(1 << 0) ? "on" : "off", gfxsw::shadow_diag(1 << 1) ? "on" : "off");
+    char t[160];
+    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s nofootprint %s",
+             gfxsw::shadow_diag(1 << 0) ? "on" : "off", gfxsw::shadow_diag(1 << 1) ? "on" : "off",
+             gfxsw::shadow_diag(1 << 2) ? "on" : "off");
     return debugsrv::ok(t);
 }
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
@@ -634,6 +633,94 @@ debugsrv::Reply poke(const debugsrv::Args& a) {
     return debugsrv::ok(b);
 }
 
+// "filesel [0|1|2]": inspect or move the file-select Quest Log selector (0..2 = Quest Log 1..3).
+debugsrv::Reply filesel(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        const int slot = atoi(a[0].c_str());
+        if (slot < 0 || slot > 2 || !file_select_quit::request_slot(slot))
+            return debugsrv::err("filesel [0|1|2]");
+        LOG("[debug] file select: requested Quest Log %d", slot + 1);
+    }
+    const int focus = file_select_quit::focused_slot();
+    char b[128];
+    snprintf(b, sizeof b, "filesel focus=%d (%s) %s", focus,
+             focus >= 0 && focus <= 2 ? ("Quest Log " + std::to_string(focus + 1)).c_str()
+             : focus == -1 ? "Quit" : "unknown",
+             file_select_quit::quit_selected() ? "[Quit selected]" : "");
+    return debugsrv::ok(b);
+}
+
+// "replay record NAME | stop | play NAME | wait [s] | status | cancel": input recording and replay on
+// top of a portable state (input_replay.h); the debug-server client gets the files with "get replays/NAME.*".
+debugsrv::Reply replay(const debugsrv::Args& a) {
+    const std::string what = a.empty() ? "status" : a[0];
+    if (what == "status") return debugsrv::ok(input_replay::status_text());
+    if (what == "record") {
+        if (a.size() < 2 || !input_replay::valid_name(a[1]))
+            return debugsrv::err("replay record NAME (letters, digits, _ -)");
+        if (input_replay::recording()) return debugsrv::err("already recording; replay stop first");
+        if (input_replay::replay_busy()) return debugsrv::err("a replay is running");
+        const std::string name = a[1];
+        const std::string path = input_replay::state_path(name);
+        struct Wait {
+            std::mutex m;
+            bool done = false, ok = false;
+            std::string why;
+        };
+        auto w = std::make_shared<Wait>();
+        ss::request_save_portable_path(path, [w, name, path](bool ok, const std::string& why) {
+            std::string err = why;
+            bool started = false;
+            if (ok) started = input_replay::start_recording(name, path, err);
+            std::lock_guard<std::mutex> lk(w->m);
+            w->done = true;
+            w->ok = ok && started;
+            w->why = err;
+        });
+        for (int i = 0; i < 300; i++) {
+            {
+                std::lock_guard<std::mutex> lk(w->m);
+                if (w->done) {
+                    if (!w->ok) return debugsrv::err("not recorded: " + (w->why.empty() ? "state save failed" : w->why));
+                    return debugsrv::ok(input_replay::status_text() + "\nstate " + path +
+                                        " (play now; call 'replay stop' when done)");
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return debugsrv::err("recording start timed out waiting for the portable state save (is a Quest Log being played?)");
+    }
+    if (what == "stop") {
+        if (input_replay::recording()) return debugsrv::ok(input_replay::stop_recording());
+        if (input_replay::replay_busy()) {
+            input_replay::cancel_replay();
+            return debugsrv::ok(input_replay::status_text());
+        }
+        return debugsrv::ok(input_replay::status_text());
+    }
+    if (what == "play") {
+        if (a.size() < 2 || !input_replay::valid_name(a[1]))
+            return debugsrv::err("replay play NAME (letters, digits, _ -)");
+        if (input_replay::recording()) return debugsrv::err("a recording is running; replay stop first");
+        std::string why;
+        if (!input_replay::arm_replay(a[1], why)) return debugsrv::err("not armed: " + why);
+        return debugsrv::ok(input_replay::status_text() + " (use 'replay status' or 'replay wait')");
+    }
+    if (what == "cancel") {
+        input_replay::cancel_replay();
+        return debugsrv::ok(input_replay::status_text());
+    }
+    if (what == "wait") {
+        int secs = a.size() >= 2 ? atoi(a[1].c_str()) : 120;
+        if (secs < 1) secs = 1;
+        if (secs > 600) secs = 600;
+        const bool done = input_replay::wait_replay(secs * 1000);
+        const std::string st = input_replay::status_text();
+        return done ? debugsrv::ok(st) : debugsrv::err("replay not finished: " + st);
+    }
+    return debugsrv::err("replay record NAME | stop | play NAME | wait [seconds] | status | cancel");
+}
+
 debugsrv::Reply quit(const debugsrv::Args&) {
     debugsrv::Reply r = debugsrv::ok("quitting");
     r.after = [] {
@@ -671,7 +758,6 @@ void start() {
                           shadowmode);
     debugsrv::add_command("shadowuniform", "shadowuniform [0|1]    (A/B) Consistent shadow detail (on by default)",
                           shadowuniform);
-    debugsrv::add_command("shadowp1", "shadowp1 [0|1]  (A/B) P1 full-resolution shadow mask", shadowp1);
     debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
                           shadowdiag);
     debugsrv::add_command("shadowprobe", "shadowprobe list | capture [frames] [interval]  (diagnostic) surface list / raw shadowprobe.bin",
@@ -710,6 +796,8 @@ void start() {
     debugsrv::add_command("stall", "stall <ms> [core] [n] [gap]  spin above the game threads (audio guard tests)", stall);
     debugsrv::add_command("evict", "evict [now | idle <n>] texture eviction: now, or after n unused frames", evict);
     debugsrv::add_command("bgshaders", "bgshaders [start]      background shaders: start / status", bgshaders);
+    debugsrv::add_command("filesel", "filesel [0|1|2]       inspect or select a Quest Log on the file select screen", filesel);
+    debugsrv::add_command("replay", "replay record NAME|stop|play NAME|wait [s]|status|cancel   input + state recording/replay", replay);
     bench::register_commands();  // (this fork) "bench": docs/perf-test.md
 #ifdef WWHD_PGO_GEN
     pgo::register_commands();  // (this fork) a training build (cmake WWHD_PGO=GEN, docs/pgo.md): "pgo"

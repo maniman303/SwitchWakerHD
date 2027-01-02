@@ -33,8 +33,6 @@ using render::ShadowMode;
 ShadowMode shadow_mode();
 const char* shadow_mode_key(ShadowMode mode);  // "stability" / "new" / "off"
 void set_shadow_mode(ShadowMode mode);
-bool shadow_p1();  // final-resolution mask chain (default on, active in Stability and New)
-void set_shadow_p1(bool on);
 // numeric shadow diagnostics (queued for the render thread; results in the log / shadowprobe.bin)
 void shadow_probe_list();
 void shadow_probe_capture(int frames, int interval);

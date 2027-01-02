@@ -1,14 +1,23 @@
 # Middle/far staircase motion fix: phased technical plan (senior-graphics reviewed)
 
-Status: **in progress, revised 2027-01-01 (2026-12-30 proposal).** Implemented and deployed
-2027-01-01: Stage 0 shadow-mode radio (`shadow_mode()`/`shadow_motion_fix()`, `switchShadowMode`,
+Status: **near-cascade camera-relative grid is the proven mover; New fix implemented and
+deployed 2027-01-02.** The game's near cascade (cascade 0) uses mode 1 (`GetProjectionWithView`
+-> `applyWithReference` with the camera view as reference), so its light-view axes rotate with
+camera orientation and the near shadow map is re-rasterised on a continuously rotating grid;
+Link walking changes camera view direction even with no camera input. Probe captures show near
+matrix row rotation 23.72 deg under an Outset orbit with fractional world-point texel shifts
+(96.958, 18.470 texels), while middle/far rows stay fixed. New mode now forces cascade 0 to the
+fixed sun-axis light view but keeps its tight mode-1 fit via `hook_027987BC`/`hook_027C8270`;
+the near extent/grid/depth holds then lock the world texel grid. Evidence and capture results:
+[shadow-staircase-worklog.md](shadow-staircase-worklog.md). The earlier mask-chain bypass was
+player-rejected (removed blur, more visible staircasing, movement persisted) and has been
+removed; the raw-mask bypass was not the root cause. Earlier Stage 0 shadow-mode radio
+(`shadow_mode()`/`shadow_motion_fix()`, `switchShadowMode`,
 legacy `switchShadowStability` 0->Off/1->New migration, Dev radio, `shadowmode` debug command) and
-Stage 1 LOD removal (all modes; `kTransVersion` 84). Console evidence: log `[shadow] mode new
-(migrated from legacy switchShadowStability...)`, `[shadow-filter] ... mode new ... 36923 bytes`
-with no LOD sampler, embedded shaders without shadow LOD, no `[shadow-lod]`/`shadow LOD fill`,
-30 fps, stock clocks (CPU 1020/GPU 384/mem 1331), no crash. Remaining: Stage 0 trace/diagnostics
-and Stages 2-4 fixes (New-mode only). All prior
-review notes have been merged into this document and the standalone review files removed.
+Stage 1 LOD removal (all modes; `kTransVersion` 84) remain. Console evidence: `[shadow] mode new`,
+`[shadow-filter] ... mode new ...` with no LOD sampler, 30 fps, stock clocks (CPU 1020/GPU
+384/mem 1331), no crash. All prior review notes have been merged into this document and the
+standalone review files removed.
 Supporting analysis (combined Part I main + Part II independent):
 [docs/shadow-middle-far-player-variable.md](shadow-middle-far-player-variable.md).
 
@@ -116,7 +125,7 @@ enum/API in `renderer.h/.cpp`, exported through `switch_renderer.h`/`backend.cpp
   | Path/feature | `kStability` | `kNew` (default) | `kOff` |
   |---|---|---|---|
   | Existing stability improvements (`shadow_stability()`) | on | on | off (today's stability=0) |
-  | P1 mask chain (`shadow_p1()` sub-toggle) | on if enabled | on if enabled | inert (`shadow_full_mask()` stays `shadow_stability() && shadow_p1()`) |
+  | P1 mask chain | on | on | inert (`shadow_full_mask() = shadow_stability()`) |
   | Consistent shadow detail (`shadow_uniform()`) | independent as today | independent as today | independent as today |
   | Shadow LOD map | **removed** (Stage 1, all modes) | **removed** | n/a (was never effective) |
   | New fixes (`shadow_motion_fix()`: Stages 2–4) | off | on | off |
@@ -550,8 +559,9 @@ inert; state the migration/LOD removal in release notes/docs (precedent for remo
   `:1497`: `stability` bool stays `shadow_stability()`; `:1523`: `coarseBox` stays `stability`;
   `:1525` LOD args removed (Stage 1); new bias/normal/radius/kernel parameters emitted only
   when `render::shadow_motion_fix()`; `[shadow-filter]` log includes `mode new|stability|off`.
-- `renderer.h:228`: `shadow_full_mask() = shadow_stability() && shadow_p1()` stays (P1 active
-  in Stability and New, inert in Off); `:234` LOD helper removed (Stage 1).
+- `renderer.h:228`: `shadow_full_mask() = shadow_stability()` (P1 is always on in Stability
+  and New, inert in Off; the P1 toggle, saved key read and debug command are removed);
+  `:234` LOD helper removed (Stage 1).
 - `renderer.h:216-221` comment/API updated to the mode semantics; `shadow_bias.h:3-6` comment
   updated (fixed reference in Stability/New, near-relative in Off).
 - Settings/UI/debug: `settings_switch.h:49-50` keeps `kKeyShadowStability` as read-only
@@ -567,8 +577,8 @@ fixed caster-bias reference) in both Stability and New; new-mode-only Stage 2–
 middle/far side/depth ladder hold + far coverage branch (with frozen splits diameter need
 constant except FOV; existing ladder/headroom handles it; do not freeze at worst-case max need);
 host-texel origin snap (`dimFixed`/quantizeDown) + full-slice crop geometry; near mode-1 extent
-hold/grid snap/depth hold; **P1 final-resolution mask chain** (`switchShadowP1Mask`, gated
-under `shadow_full_mask()` = baseline && P1); 60 fps split/fade interpolation
+hold/grid snap/depth hold; **P1 final-resolution mask chain** (always on with the stability
+baseline; `shadow_full_mask() = shadow_stability()`; no toggle); 60 fps split/fade interpolation
 (`WWHD_INTERP_SHADOW_SPLIT`, hooks `027987BC`/`027FB678`, `SplitRec`) and exact-cull camera
 copy (`kFixShadowCam`, `WWHD_INTERP_CULL_ALL_CAMS`); the three-way mode radio itself;
 `shadow_trace`/logs.
@@ -629,7 +639,7 @@ bits if only for this work); never remove the mode radio, `shadow_stability()` b
       template redistillation incl. both variants; temporary-diag cleanup; worker rollback;
       fresh-install no-key default New.
 - [x] **§3 mode retention/cleanup:** all `shadow_stability()` baseline sites kept with mode
-      semantics; P1 stays `shadow_stability() && shadow_p1()`; `WWHD_SHADOW_STABLE` call_once
+      semantics; P1 always on with `shadow_stability()`; `WWHD_SHADOW_STABLE` call_once
       preserved; legacy saved-off/on behavior preserved via migration; LOD removal table
       complete; kept list explicit; no flattening/deletion of stability path.
 - [ ] **Open console measurements before code cuts:** radio A/B New vs Current stability at

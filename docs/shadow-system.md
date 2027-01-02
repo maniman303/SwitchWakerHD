@@ -1,13 +1,17 @@
 # Sun shadow system (Switch port): current reference
 
-Status: **Shadow mode radio** as of 2027-01-01 (`kTransVersion` 84; min-depth LOD map removed in
+Status: **Shadow mode radio** as of 2027-01-01 (`kTransVersion` 88; min-depth LOD map removed in
 all modes; P0 removed 2026-12-29). The Dev tab's saved three-way **Shadow mode** radio selects
 **Current shadow stability** / **New: staircase motion fix** (default) / **Off**
 (`switchShadowMode`, debug `shadowmode`). Both Current stability and New run the shared stability
-baseline (`render::shadow_stability()`), and New additionally gates the staircase-motion fixes
-(`render::shadow_motion_fix()`; see
-[shadow-staircase-motion-fix-plan.md](shadow-staircase-motion-fix-plan.md)); Off is the game's
-stability-off path. The camera-independent fundamental fix plan is in
+baseline (`render::shadow_stability()`), and New additionally gates the staircase-motion fix
+(`render::shadow_motion_fix()`): the near cascade (cascade 0) uses the fixed sun-axis light view
+instead of the game's camera-relative mode-1 view, while keeping its tight fitted projection;
+its held extent/translation/depth snap then locks the near map's world texel grid (see
+[shadow-staircase-motion-fix-plan.md](shadow-staircase-motion-fix-plan.md)). The Deko mask chain
+(Gaussian and downsample/enlarge levels) is the game's chain in every mode; the earlier raw-primary
+mask bypass was rejected and removed. Off is the game's stability-off path. The camera-independent
+fundamental fix plan is in
 [shadow-middle-far-stability-ideas.md](shadow-middle-far-stability-ideas.md) §9. The Picture tab
 has two shadow options:
 
@@ -24,17 +28,22 @@ Dev tab (behind **Show developer options**) has the saved three-way **Shadow mod
 near-only 2x resolution, full-slice mode-2 crop geometry with side/depth holds and grid anchor,
 near mode-1 x/y extent hold/grid snap/depth hold, coarse/fixed lookup boxes, primary-mask
 receiver center-depth/normal fix, and footprint-eigen-axis bounded anisotropic kernel (fixed
-5-tap cross below its threshold; middle/far strength x1.5 normal blur). New also carries the
-staircase-motion fixes from its plan. Off restores the game's path before those fixes. The old
+5-tap cross below its threshold; middle/far strength x1.5 normal blur). New additionally freezes
+the near cascade's light-view axes to the fixed sun-axis view (`hook_027987BC` sets cascade 0's
+matrix mode to 2 before `updateShadowSurface`; `hook_027C8270` maps the near context back to the
+mode-1 tight fit so the held extent/grid/depth snap act in fixed light space). Off restores the
+game's path before those fixes. The old
 `switchShadowStability` key is read-only migration (`0` -> Off, `1` -> New); the old min-depth
 LOD map and its `switchShadowLod`/`WWHD_SHADOW_LOD`/`shadowlod` controls were removed in all
 modes (2027-01-01). It also has one saved default-on toggle active in Current stability and New:
 
-- **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask`, debug `shadowp1 [0|1]`): renders
-  the 160x90/320x180 downsample levels of the 640x360 sun-shadow mask chain at 2x, so lit materials
-  sample a 640x360 mask instead of 320x180 (primary pass stays 640x360; full 2x primary failed the
-  perf gate at ~-28-31% fps). Final-level scaling cost: Outset village 27.92 -> 27.80 fps (-0.4%).
-  Inert when Shadow mode is Off.
+- **Shadow P1: final-resolution mask chain** is always on as part of the stability baseline
+  (Current stability and New; inert when Shadow mode is Off): renders the 160x90/320x180 downsample
+  levels of the 640x360 sun-shadow mask chain at 2x, so lit materials sample a 640x360 mask instead
+  of 320x180 (primary pass stays 640x360; full 2x primary failed the perf gate at ~-28-31% fps).
+  Final-level scaling cost: Outset village 27.92 -> 27.80 fps (-0.4%). The old
+  `switchShadowP1Mask` key is inert and never read; the Dev checkbox and `shadowp1` debug command
+  were removed.
 
 P0 (flat-angle stability: analytic receiver-plane footprint, fixed map-axis kernel, per-tap receiver
 bias) was removed on 2026-12-29: it had no conclusive visual effect and cost performance. The old
@@ -355,9 +364,9 @@ Known limits of the lookup/filter (do not treat as fixed):
   settings/debug/UI controls are gone.
 - `mNoiseWidth=0` measured console 2026-12-23, dither zero; `mUse16Unorm`/D24 vs D16 remains
   open measurement question ([shadow-sampling-breakdown.md](shadow-sampling-breakdown.md) 8.6).
-- Near mode-1 light-view axes still rotate with camera view (`GetProjectionWithView`), so
-  camera turns still re-rasterise near map orientation even with held extents/origin; open
-  direction in flat-surface ideas.
+- Near mode-1 light-view axes still rotate with camera view in **Current stability** and **Off**
+  (`GetProjectionWithView`), so camera turns re-rasterise near map orientation there. **New**
+  mode freezes those axes to the sun-axis light view and keeps the near map grid world-fixed.
 - Flat/steep-angle (`surface ~90° to camera`) shimmer: the view-dependent filter, receiver
   reconstruction jitter, and 640x360 mask-grid resampling still make shadow shape depend on camera
   movement; the fundamental fix plan (camera-independent world-space filtering, stable receiver,
@@ -381,8 +390,7 @@ Known limits of the lookup/filter (do not treat as fixed):
 | Picture > **Shadow maps** (`switchShadowScale` 0.5/1/2) | live player option, saved |
 | Picture > **Consistent shadow detail** (`switchShadowUniform` 1/0, default 1) | live player option, saved; gates near/middle crossfade, bias scaling, receiver bias, far world/extra lists; required with stability for crop/depth/near changes; toggle logs `[shadow] consistent shadow detail on/off`, invalidates shader variants |
 | Dev > **Shadow mode** radio (`switchShadowMode` stability/new/off, default new; legacy `switchShadowStability` migrated 0->off, 1->new) | saved; selects Current shadow stability / New staircase motion fix / Off (game path); shared baseline in Stability and New: static near-only 2x, full-slice crop/holds/anchor, near mode-1 extent hold/grid snap/depth hold, fixed lookup boxes, receiver center-depth/normal; toggle logs `[shadow] mode ...`, invalidates variants |
-| Dev > **Shadow P1: final-resolution mask chain** (`switchShadowP1Mask` 1/0, default 1) | saved, active in Current stability and New (inert Off); scales 160x90/320x180 mask-chain levels to 2x |
-| debug `shadowp1 [0\|1]` | live A/B for P1 (not saved) |
+| Shadow P1: final-resolution mask chain | always on in Current stability and New (inert Off); scales 160x90/320x180 mask-chain levels to 2x; old `switchShadowP1Mask` key inert, no Dev option/debug command |
 | debug `shadowscale [0.5\|1\|2]` | live test, not saved |
 | debug `shadowmode [stability\|new\|off]` | same as Dev radio, live not saved |
 | debug `shadowuniform [0\|1]` | same as Picture A/B, live not saved |

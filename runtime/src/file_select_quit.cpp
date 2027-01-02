@@ -487,6 +487,12 @@ bool visible() {
 }
 bool confirming() { return modal.load(); }
 bool quit_selected() { return quit_focus.load(); }
+int focused_slot() { return focus_slot.load(); }
+bool request_slot(int slot) {
+    if (slot < 0 || slot > 2) return false;
+    focus_request.store(slot);
+    return true;
+}
 void filter(input::PadState &pad) {
     std::lock_guard lock(input_mutex);
     const bool eligible = context_valid(), shown = visible();

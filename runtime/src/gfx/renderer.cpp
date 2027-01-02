@@ -92,11 +92,6 @@ void set_shadow_uniform(bool on) { g_shadowUniform.store(on, std::memory_order_r
 std::atomic<ShadowMode> g_shadowMode{ShadowMode::kNew};
 ShadowMode shadow_mode() { return g_shadowMode.load(std::memory_order_relaxed); }
 void set_shadow_mode(ShadowMode mode) { g_shadowMode.store(mode, std::memory_order_relaxed); }
-// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, active in Stability and New):
-// raises the 320x180/160x90 mask-chain levels to 2x so materials sample a 640x360 mask.
-std::atomic<bool> g_shadowP1{true};
-bool shadow_p1() { return g_shadowP1.load(std::memory_order_relaxed); }
-void set_shadow_p1(bool on) { g_shadowP1.store(on, std::memory_order_relaxed); }
 std::atomic<int> g_shadowDiag{0};
 int shadow_diag_mask() { return g_shadowDiag.load(std::memory_order_relaxed); }
 bool shadow_diag(int bit) { return (shadow_diag_mask() & bit) != 0; }

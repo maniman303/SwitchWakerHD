@@ -221,19 +221,18 @@ ShadowMode shadow_mode();
 void set_shadow_mode(ShadowMode mode);
 inline bool shadow_stability() { return shadow_mode() != ShadowMode::kOff; }
 inline bool shadow_motion_fix() { return shadow_mode() == ShadowMode::kNew; }
-// P1 final-resolution shadow mask chain (Dev tab A/B, on by default, active in Current stability
-// and New, inert in Off): renders the 160x90/320x180 downsample levels of the game's 640x360
+// P1 final-resolution shadow mask chain is part of the stability baseline (Current stability and
+// New; inert in Off): renders the 160x90/320x180 downsample levels of the game's 640x360
 // sun-shadow mask chain at 2x, so the mask level materials sample is 640x360 instead of 320x180
 // (primary pass stays 640x360; full 2x primary measured ~-30% fps and is not done).
-bool shadow_p1();
-void set_shadow_p1(bool on);
-inline bool shadow_full_mask() { return shadow_stability() && shadow_p1(); }
+inline bool shadow_full_mask() { return shadow_stability(); }
 // Diagnostic switches for the shadow-wave investigation (Dev tab, off by default, not saved):
 // normaloff: zero the receiver normal-offset lookup shift in the mask;
 // noblur: bypass the mask's 3-tap Gaussian blur.
 enum ShadowDiagBits : int {
     kShadowDiagNormalOffsetOff = 1 << 0,
     kShadowDiagNoMaskBlur = 1 << 1,
+    kShadowDiagNoFootprint = 1 << 2,
 };
 int shadow_diag_mask();
 bool shadow_diag(int bit);

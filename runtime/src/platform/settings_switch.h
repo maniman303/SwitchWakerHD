@@ -52,8 +52,8 @@ constexpr const char* kKeyShadowMode = "switchShadowMode";
 // Old Dev tab stability checkbox (read-only migration when switchShadowMode is absent: "0" -> off,
 // "1" -> new); never written again.
 constexpr const char* kKeyShadowStability = "switchShadowStability";
-// Dev tab P1 final-resolution shadow mask chain (on by default, active in stability/new): "0" off.
-// (switchShadowP1 is an old inert key from the reverted P1 group; never read)
+// P1 final-resolution shadow mask chain is always on as part of the stability baseline; old
+// switchShadowP1Mask / switchShadowP1 keys are inert and never read.
 constexpr const char* kKeyShadowP1Mask = "switchShadowP1Mask";
 // Old min-depth half-resolution middle/far LOD key: removed (all modes), never read.
 constexpr const char* kKeyShadowLod = "switchShadowLod";

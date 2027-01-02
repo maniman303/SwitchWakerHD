@@ -19,6 +19,7 @@
 #include "dk_draw.h"
 #include "dk_surfaces.h"
 #include "runtime.h"
+#include "../../shadow_trace.h"
 
 namespace interp {
 uint64_t logic_steps();
@@ -110,19 +111,27 @@ void capture_frame() {
     const double t = interp::pass_t();
     std::vector<Picked> picks;
     uint32_t total = 0;
-    // Mask-chain surfaces (RGBA8 format 0x1A, written this session), then the 1280x720 scene depth.
-    for (int passKind = 0; passKind < 2; passKind++) {
+    // Mask-chain surfaces (RGBA8 format 0x1A, screen-sized), the 1280x720 scene depth, then the
+    // sun shadow map array (all layers). The smaller 4x4 and 1920x1080 debug targets are skipped.
+    for (int passKind = 0; passKind < 3; passKind++) {
         for (Surface* s : S.list) {
-            if (!s || !s->img.valid || s->writeSeq == 0 || s->evicted || s->img.layers > 1) continue;
-            const bool mask = !s->isDepth && s->format == 0x1A;
-            const bool depth = s->isDepth && s->width == 1280 && s->height == 720;
-            if (passKind == 0 ? !mask : !depth) continue;
+            if (!s || !s->img.valid || s->writeSeq == 0 || s->evicted) continue;
+            const bool shadow = is_shadow_target(s);
+            const bool mask = passKind == 0 && !s->isDepth && s->format == 0x1A && s->img.layers == 1 &&
+                              s->width >= 160 && s->width <= 640 && s->height >= 90 && s->height <= 360;
+            const bool depth = passKind == 1 && !shadow && s->isDepth && s->width == 1280 && s->height == 720 &&
+                               s->img.layers == 1;
+            const bool shadowMap = passKind == 2 && shadow && s->img.layers > 0 && s->img.layers <= 3;
+            if (!mask && !depth && !shadowMap) continue;
             const int bpp = bpp_for(s->img.format);
             if (!bpp) continue;
             const uint32_t bytes = uint32_t(s->img.pw) * uint32_t(s->img.ph) * uint32_t(bpp);
-            if (bytes == 0 || total + uint32_t((bytes + 255) & ~255u) > ReadBlock::kSize) continue;
-            picks.push_back({s, 0, total, bytes});
-            total += uint32_t((bytes + 255) & ~255u);
+            const uint32_t layers = shadowMap ? s->img.layers : 1;
+            if (bytes == 0 || total + layers * uint32_t((bytes + 255) & ~255u) > ReadBlock::kSize) continue;
+            for (uint32_t layer = 0; layer < layers; layer++) {
+                picks.push_back({s, layer, total, bytes});
+                total += uint32_t((bytes + 255) & ~255u);
+            }
         }
     }
     if (picks.empty()) {
@@ -160,11 +169,33 @@ void capture_frame() {
     dkMemBlockFlushCpuCache(rb.mem, 0, total);
     const uint8_t* cpu = static_cast<const uint8_t*>(dkMemBlockGetCpuAddr(rb.mem));
     fprintf(g_cap.file, "FRAME %" PRIu64 " %" PRIu64 " %" PRIu64 " %.4f\n", frame, step, pass, t);
+    shadow_trace::ProbeState states[8];
+    const int nstates = shadow_trace::recent_states(states, 8);
+    for (int si = 0; si < nstates; si++) {
+        const shadow_trace::ProbeState& st = states[si];
+        fprintf(g_cap.file, "STATE %d valid=%d layer=%08X step=%" PRIu64 " pass=%" PRIu64
+                " mapPx=%d basePx=%d nearPx=%d\n",
+                si, st.valid ? 1 : 0, st.layer, (uint64_t)st.step, (uint64_t)st.pass, st.mapPixels, st.basePixels,
+                st.nearPixels);
+        fprintf(g_cap.file, "CAM %d near=%a far=%a fov=%a aspect=%a eye=%a,%a,%a center=%a,%a,%a up=%a,%a,%a\n",
+                si, double(st.near), double(st.far), double(st.fov), double(st.aspect), double(st.eye[0]),
+                double(st.eye[1]), double(st.eye[2]), double(st.center[0]), double(st.center[1]),
+                double(st.center[2]), double(st.up[0]), double(st.up[1]), double(st.up[2]));
+        fprintf(g_cap.file, "SPLITS %d %a,%a,%a,%a\n", si, double(st.splits[0]), double(st.splits[1]),
+                double(st.splits[2]), double(st.splits[3]));
+        fprintf(g_cap.file, "FADES %d %a,%a,%a,%a\n", si, double(st.fades[0]), double(st.fades[1]),
+                double(st.fades[2]), double(st.fades[3]));
+        for (int i = 0; i < 3; i++) {
+            fprintf(g_cap.file, "SMAT %d %d", si, i);
+            for (int k = 0; k < 16; k++) fprintf(g_cap.file, "%s%a", k ? "," : " ", double(st.matrices[i][k]));
+            fprintf(g_cap.file, "\n");
+        }
+    }
     for (const Picked& p : picks) {
         Surface* s = p.s;
         const char* kind = s->isDepth ? "depth" : "mask";
-        fprintf(g_cap.file, "SURF %s %08X %u %u %u %u 0x%X %d %u\n", kind, s->addr, s->width, s->height,
-                uint32_t(s->img.pw), uint32_t(s->img.ph), s->format, int(s->img.format), p.bytes);
+        fprintf(g_cap.file, "SURF %s %08X %u %u %u %u 0x%X %d %u %u\n", kind, s->addr, s->width, s->height,
+                uint32_t(s->img.pw), uint32_t(s->img.ph), s->format, int(s->img.format), p.bytes, p.layer);
         fwrite(cpu + p.offset, 1, p.bytes, g_cap.file);
         g_cap.bytes += p.bytes;
     }
