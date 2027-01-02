@@ -18,7 +18,7 @@ describes the current system. Related:
 | Dev > **Shadow mode** (`switchShadowMode`) | Current stability / **New** / Off | see below |
 | Dev > **Diag: old shadow edge filter** (not saved) | **off** / on | New mode without the whole-pixel filter |
 | Dev > **Diag: no receiver normal offset**, **Diag: no mask Gaussian blur** (not saved) | **off** / on | ablations |
-| Dev > **Disable wind** (not saved) | **off** / on | freezes wind sway; restart the game to get wind fully back |
+| Dev > **Disable wind** (not saved) | **off** / on | freezes wind sway |
 
 Shadow modes:
 

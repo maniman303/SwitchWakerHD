@@ -510,14 +510,24 @@ void sway_calc(Cpu* c, int k, void (*orig)(Cpu*)) {
     uint32_t pk = c->r[3];
     temp_put_back(pk + sk.base, sk.stride * sk.slots);  // (the calc reads its slots: exact values only)
     orig(c);
+    // "Disable wind" zeroes these game constants; nothing else writes them back, so keep the originals
+    static const uint32_t kWindLevel[3] = {GD(0x1005014C), GD(0x10050150), GD(0x10050154)};  // low, medium, high
+    static uint32_t wind_level[3];
+    static bool wind_level_saved = false;
+    if (!render::wind_disabled() && wind_level_saved) {
+        for (int i = 0; i < 3; i++) st32(kWindLevel[i], wind_level[i]);
+        wind_level_saved = false;
+    }
     if (render::wind_disabled()) {  // temporary diagnostic "Disable wind": shared slots 0..7 are the wind sway angles
         // Also zero the weather's wind speed (and its low/medium/high levels): J3D actors such as
         // the palm trees (d_a_obj_lpalm) read dKyw_get_wind_pow directly and sway their joints.
         static const uint32_t kEnvWindPower = GD(0x10476480);  // g_env_light + 0xA18 mWind.mWindPower
         st32(kEnvWindPower, 0);
-        st32(GD(0x1005014C), 0);  // weatherWindLevelLow
-        st32(GD(0x10050150), 0);  // weatherWindLevelMedium
-        st32(GD(0x10050154), 0);  // weatherWindLevelHigh
+        if (!wind_level_saved) {
+            for (int i = 0; i < 3; i++) wind_level[i] = ld32(kWindLevel[i]);
+            wind_level_saved = true;
+        }
+        for (int i = 0; i < 3; i++) st32(kWindLevel[i], 0);
         static uint32_t last_pk[3] = {};
         if (last_pk[k] != pk) {
             last_pk[k] = pk;

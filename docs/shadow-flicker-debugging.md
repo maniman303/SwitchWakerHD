@@ -88,7 +88,7 @@ All are live, not saved; default fresh-install state is off unless noted:
   capture scripts reset only the first five). `nocrossfade` also turns off the whole-pixel filter.
   A first switch compiles a shader: shadows can vanish for a couple of seconds.
 - `raw wind [0|1]` — temporary Dev-tab option "Disable wind (freeze sway)" (off by default,
-  not saved; `0` does not restore the wind level constants, restart the game for that). `1` zeroes the weather wind speed/levels, freezes grass/tree/flower sway slots,
+  not saved). `1` zeroes the weather wind speed/levels, freezes grass/tree/flower sway slots,
   bush matrices and weather/sky sprites, so J3D palm actors (`daObjLpalm_c`) and the other
   wind-driven foliage stop.
 - `raw shadowscale [0.5|1|2]` — shadow map resolution test (not saved); restore `1` after.

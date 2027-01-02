@@ -4041,6 +4041,14 @@ void quit_row(bool& open) {
     hostui::post([] { hostui::quit(); });
 }
 
+// Drops the controller / keyboard focus in the current window, so nothing from another tab or the last
+// opening stays selected.
+void clear_focus() {
+    ImGui::ClearActiveID();
+    ImGui::FocusWindow(ImGui::GetCurrentWindow());
+    ImGui::SetNavID(0, ImGuiNavLayer_Main, 0, ImRect());
+}
+
 void settings_window() {
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 ds = io.DisplaySize;
@@ -4088,14 +4096,17 @@ void settings_window() {
     ImGuiWindowFlags fl = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;  // docking: the editor's panels only
     bool open = true;
-    if (U.just_opened) {
+    const bool opened = U.just_opened;
+    if (opened) {
         ImGui::SetNextWindowFocus();  // keyboard / controller navigation starts in the menu
         U.just_opened = false;
     }
     if (ImGui::Begin(menu_i18n::tr("Wind Waker HD  -  Settings###settings"), &open, fl)) {  // (this fork) translated
         const std::vector<ext::ShownTab>& tabs = ext::tabs();  // built-in and added (extensions.h)
+        const bool no_popup = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        if (opened && no_popup) clear_focus();
         // L / R on a controller switch tabs
-        if (U.cap_action < 0 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        if (U.cap_action < 0 && no_popup) {
             // in Mods (or an added tab with sub-tabs), L / R move between its areas first
             auto areas = [](int builtin, int direction) {
                 if (builtin == kControls) {
@@ -4107,8 +4118,10 @@ void settings_window() {
                 return builtin == kMods && modsui::shoulder(direction);
             };
             for (int direction : {-1, +1})
-                if (navigation_pressed(direction < 0 ? input_map::kPadLB : input_map::kPadRB))
+                if (navigation_pressed(direction < 0 ? input_map::kPadLB : input_map::kPadRB)) {
+                    clear_focus();
                     if (const int t = ext::shoulder(U.tab, direction, areas); t >= 0) U.select_tab = t;
+                }
         }
         if(!setup_run.rebuilding)code_mod_dialog();
         restart_notice_frame(true);
