@@ -12,14 +12,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "dk.h"
+#include "Cafe/HW/Latte/ISA/LatteReg.h"
+#include "Cafe/HW/Latte/ISA/RegDefines.h"
 #include "dk_draw.h"
+#include "dk_shaders.h"
 #include "dk_surfaces.h"
 #include "runtime.h"
 #include "../../shadow_trace.h"
+#include "gx2/gx2_cmd.h"
 
 namespace interp {
 uint64_t logic_steps();
@@ -196,7 +201,12 @@ void capture_frame() {
         const char* kind = s->isDepth ? "depth" : "mask";
         fprintf(g_cap.file, "SURF %s %08X %u %u %u %u 0x%X %d %u %u\n", kind, s->addr, s->width, s->height,
                 uint32_t(s->img.pw), uint32_t(s->img.ph), s->format, int(s->img.format), p.bytes, p.layer);
-        fwrite(cpu + p.offset, 1, p.bytes, g_cap.file);
+        // 1 MiB at a time with a pause: six frames written at once (192 MB) came right before a system crash
+        for (uint32_t at = 0; at < p.bytes; at += 1u << 20) {
+            fwrite(cpu + p.offset + at, 1, std::min(p.bytes - at, 1u << 20), g_cap.file);
+            fflush(g_cap.file);
+            svcSleepThread(10'000'000);
+        }
         g_cap.bytes += p.bytes;
     }
     fprintf(g_cap.file, "ENDFRAME\n");
@@ -215,7 +225,49 @@ void shadow_probe_request_capture(int frames, int interval) {
     g_captureFrames.store(std::max(1, frames), std::memory_order_relaxed);
 }
 
+bool g_shadowProbeList = false;
+
+// Each distinct material reading the sun mask: its sampler words and the constants its contrast curve uses, in
+// the order of the GLSL's uf_remappedPS (pack_uniforms' sources).
+void shadow_probe_material(const Shader& ps, const uint32_t* regs) {
+    if (!ps.dec) return;
+    int unit = -1;
+    for (int u = 0; u < 16 && unit < 0; u++)
+        if (regs[Latte::REGADDR::SQ_TEX_RESOURCE_WORD0_N_PS + u * 7 + 2] << 8 == 0xF415B800u) unit = u;
+    if (unit < 0) return;
+    std::vector<float> c;
+    auto take = [&](uint32_t at, const void* src) {
+        if (c.size() < (at / 16 + 1) * 4) c.resize((at / 16 + 1) * 4);
+        memcpy(&c[at / 16 * 4], src, 16);
+    };
+    for (const auto& e : ps.dec->list_remappedUniformEntries_register)
+        take(e.mappedIndexOffset, regs + mmSQ_ALU_CONSTANT0_0 + e.indexOffset / 4);
+    for (const auto& g : ps.dec->list_remappedUniformEntries_bufferGroups) {
+        const uint32_t* block = regs + mmSQ_PS_UNIFORM_BLOCK_START + g.kcacheBankIdOffset / 4;
+        if (!block[0]) continue;
+        const uint32_t size = std::min<uint32_t>(block[1] + 1, 0x10000);
+        const uint8_t* submitted = gx2::submitted_uniform_block(block[0], size);
+        for (const auto& e : g.entries)
+            take(e.mappedIndexOffset, submitted && uint32_t(e.indexOffset) + 16 <= size
+                                          ? static_cast<const void*>(submitted + e.indexOffset)
+                                          : ppc_ptr(block[0] + e.indexOffset));
+    }
+    std::string t;
+    for (size_t i = 0; i < c.size() && i < 64; i++) {
+        char v[32];
+        snprintf(v, sizeof v, "%s%.6g", i % 4 ? "," : " ", double(c[i]));
+        t += v;
+    }
+    static std::set<std::string> seen;
+    static uint64_t frame = ~0ull;
+    if (frame != R.frame) seen.clear(), frame = R.frame;
+    char head[96];
+    snprintf(head, sizeof head, "ps %016" PRIX64 " unit %d", ps.glslHash, unit);
+    if (seen.size() < 200 && seen.insert(head + t).second) LOG("[shadow-material] %s:%s", head, t.c_str());
+}
+
 void shadow_probe_tick() {
+    g_shadowProbeList = false;
     if (g_listRequests.exchange(0, std::memory_order_relaxed) == 0) return;
     int n = 0;
     LOG("[shadow-probe] frame %" PRIu64 " surface list (format 0x1A / shadow map / depth >= 640x360):", R.frame);
@@ -234,6 +286,7 @@ void shadow_probe_tick() {
             double(s->scale));
     }
     LOG("[shadow-probe] end of list: %d surfaces", n);
+    g_shadowProbeList = true;
 }
 
 void shadow_probe_frame_end() {

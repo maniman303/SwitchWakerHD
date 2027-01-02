@@ -467,7 +467,7 @@ void test_shadow_filter_rewrite() {
     assert(src.find("const bool coarse = false;") != std::string::npos);
     assert(src.find("const bool coarse = wwhdCoarseBox;") != std::string::npos);
     assert(src.find("float boxLimit = 2.0 + 1.0 / strength;") != std::string::npos);
-    assert(src.find("if (box5 && smax <= 4.0) return wwhdShadowBox5(t, p, grad, ts);") != std::string::npos);
+    assert(src.find("if (box5 && smax <= fixedEnd) return wwhdShadowBox5(t, p, grad, ts);") != std::string::npos);
     assert(src.find("const bool box5 = wwhdCoarseBox && p.z < 1.5;") != std::string::npos);
     assert(src.find("if (coarse && smax <= boxLimit - 0.5) return wwhdShadowBox(t, p, grad, ts);") != std::string::npos);
     assert(src.find("wide = mix(wwhdShadowBox(t, p, grad, ts), wide, w);") != std::string::npos);
@@ -477,6 +477,11 @@ void test_shadow_filter_rewrite() {
     assert(src.find("int gridN = (taps >= 12) ? 4 : 3;") == std::string::npos);
     assert(src.find("bool alongU = eu >= ev;") == std::string::npos);
     assert(src.find("axis = normalize(v);") != std::string::npos);
+    // New mode's whole-pixel filter is off unless asked for.
+    assert(src.find("const bool wwhdPixelFootprint = false;") != std::string::npos);
+    std::string wholePixel = mask;
+    assert(rewrite_shadow_area(wholePixel, 1.0f / 1024.0f, low, 0.0f, true, low, 1.0f, true, 0.0f, false, true) == 2);
+    assert(wholePixel.find("const bool wwhdPixelFootprint = false;") != std::string::npos);
     // The Dev tab's shadow stability option can bake the coarse box off (A/B).
     std::string noBox = mask;
     assert(rewrite_shadow_area(noBox, 1.0f / 1024.0f, low, 0.0f, false) == 2);
@@ -573,6 +578,14 @@ void test_shadow_filter_rewrite() {
     assert(cross.find("R3i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("R0i.x = floatBitsToInt(wwhdMix);") != std::string::npos);
     assert(cross.find("texture(textureUnitPS1") == std::string::npos);
+    // New mode's whole-pixel filter: every lookup takes the receiver's own steps, none a screen derivative.
+    std::string stepped = crossMask;
+    stepped.insert(stepped.find("ivec4 R0i"), "vec3 wwhdStepU = vec3(0.0), wwhdStepV = vec3(0.0);\n");
+    assert(rewrite_shadow_area(stepped, 1.0f / 1024.0f, low, kShadowCrossfadeBand, true, low, 1.0f, true, 0.0f, false, true) == 2);
+    assert(stepped.find("const bool wwhdPixelFootprint = true;") != std::string::npos);
+    assert(stepped.find("wwhdShadowWideD(textureUnitPS1, vec4(intBitsToFloat(R3i.x)") != std::string::npos);
+    assert(stepped.find("dFdx(", stepped.find("void main(")) == std::string::npos);
+    assert(stepped.find("dFdy(", stepped.find("void main(")) == std::string::npos);
     // Middle/far crossfade (stability option on, Consistent shadow detail off): only layers 1/2,
     // the median threshold, the second cascade projection, and the middle-side lit fallback.
     std::string farCross = crossMask;

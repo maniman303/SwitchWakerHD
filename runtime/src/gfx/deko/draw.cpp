@@ -41,6 +41,7 @@
 #include "gfx/renderer.h"
 #include "gfx/switch_renderer.h"
 #include "gfx/shadow_bias.h"
+#include "shadow_probe_dk.h"
 #include "gx2/gx2_cmd.h"
 #include "mods/mods.h"
 #include "runtime.h"
@@ -1896,7 +1897,7 @@ bool direct_continue(const uint32_t* r, SameStateDraw& s, uint32_t block, uint32
 // draw, already drawn, planned and replayed by plan_replay/replay_pieces).
 bool same_state_continue(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexType, uint32_t indexAddr,
                          uint32_t baseVertex, uint32_t instances) {
-    if (g_traceFrame || g_captureDraws || g_capture) return false;  // (the trace wants every draw's own path)
+    if (g_traceFrame || g_captureDraws || g_capture || g_shadowProbeList) return false;  // (the trace wants every draw's own path)
     SameStateDraw& s = g_sameDraw;
     if (!s.valid || !s.vs) return false;  // (the last full draw cannot start a sequence: not the grass, or not covered)
     RunsTimer timer{&g_detectNs, &g_detectCalls};
@@ -3355,6 +3356,7 @@ void draw_impl(const uint32_t* r, uint32_t prim, uint32_t count, uint32_t indexT
     if (timed && fprof::enabled() && depth && is_shadow_target(depth))
         fprof::add(fprof::kShadowDraw, (now_ns() - drawStart) * kDrawTimeSample);
     if (g_capture) capture_note_draw(drawIndex, colors, slices, depth, depthSlice);
+    if (g_shadowProbeList) shadow_probe_material(*ps, r);
     if (gamepadDraw && timed) R.perf.gamepadDrawNs += (now_ns() - drawStart) * kDrawTimeSample;
     if (g_traceFrame) {
         trace_draw(nullptr);

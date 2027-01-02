@@ -510,6 +510,25 @@ void sway_calc(Cpu* c, int k, void (*orig)(Cpu*)) {
     uint32_t pk = c->r[3];
     temp_put_back(pk + sk.base, sk.stride * sk.slots);  // (the calc reads its slots: exact values only)
     orig(c);
+    if (render::wind_disabled()) {  // temporary diagnostic "Disable wind": shared slots 0..7 are the wind sway angles
+        // Also zero the weather's wind speed (and its low/medium/high levels): J3D actors such as
+        // the palm trees (d_a_obj_lpalm) read dKyw_get_wind_pow directly and sway their joints.
+        static const uint32_t kEnvWindPower = GD(0x10476480);  // g_env_light + 0xA18 mWind.mWindPower
+        st32(kEnvWindPower, 0);
+        st32(GD(0x1005014C), 0);  // weatherWindLevelLow
+        st32(GD(0x10050150), 0);  // weatherWindLevelMedium
+        st32(GD(0x10050154), 0);  // weatherWindLevelHigh
+        static uint32_t last_pk[3] = {};
+        if (last_pk[k] != pk) {
+            last_pk[k] = pk;
+            LOG("[wind] kind %d pk %08X slot0 angles before %d/%d, zeroing shared %d fields", k, pk,
+                (int)(int16_t)ld16(pk + sk.base + sk.s16[0]), (int)(int16_t)ld16(pk + sk.base + sk.s16[1]), sk.shared_fields);
+        }
+        for (int i = 0; i < interp::slots::kShared && i < sk.slots; i++) {
+            const uint32_t slot = pk + sk.base + sk.stride * i;
+            for (int f = 0; f < sk.shared_fields; f++) st16(slot + sk.s16[f], 0);
+        }
+    }
     if (!on(16) || !halfway()) return;
     SwayRec& r = g_sway[k];
     const bool valid = r.pkt == pk && r.step + 1 == interp::hold_pass_count();
@@ -598,6 +617,18 @@ struct KankyoTrace { int moving = 0, words = 0; double frac = 0; };
 void kankyo_move(Cpu* c, int k, void (*orig)(Cpu*)) {
     const KankyoKind& kk = kKankyo[k];
     uint32_t pk = ld32(kEnvLight + kk.env_off);
+    if (render::wind_disabled()) {  // diagnostic: keep weather and sky sprites (including drifting clouds) still
+        if (pk >= 0x10000000 && pk < 0x50000000) {
+            const uint32_t bytes = kk.stride * kk.count;
+            std::vector<uint32_t> before((const uint32_t*)ppc_ptr(pk + kk.base),
+                                         (const uint32_t*)ppc_ptr(pk + kk.base) + bytes / 4);
+            orig(c);
+            if (ld32(kEnvLight + kk.env_off) == pk) memcpy(ppc_ptr(pk + kk.base), before.data(), bytes);
+        } else {
+            orig(c);
+        }
+        return;
+    }
     if (!on(32) || !interp::logic_pass() || pk < 0x10000000 || pk >= 0x50000000) {
         orig(c);
         return;
@@ -837,7 +868,32 @@ extern "C" void hook_025D0994(Cpu* c) {
     if (hold_back()) return;
     uint32_t pk = c->r[3];
     temp_put_back(pk + kWoodAnm, kWoodAnmStride * kWoodAnms);  // (as sway_calc)
+    static std::vector<uint32_t> wind_wood;
+    static uint32_t wind_wood_pkt = 0;
+    const bool wind_off = render::wind_disabled();
+    if (wind_off) {
+        static uint32_t wl_pk = 0;
+        if (wl_pk != pk) {
+            wl_pk = pk;
+            LOG("[wind] wood pk %08X anm0 matrix0 %.4f %.4f", pk, u32_as_f32(ld32(pk + kWoodAnm)), u32_as_f32(ld32(pk + kWoodAnm + 4)));
+        }
+    }
+    if (!wind_off) {
+        wind_wood.clear();
+        wind_wood_pkt = 0;
+    } else if (wind_wood_pkt != pk || wind_wood.size() != size_t(kWoodAnms * kWoodWords)) {
+        wind_wood.resize(size_t(kWoodAnms * kWoodWords));
+        for (int i = 0; i < kWoodAnms; i++)
+            for (int q = 0; q < kWoodWords; q++)
+                wind_wood[i * kWoodWords + q] = ld32(pk + kWoodAnm + kWoodAnmStride * i + 4 * q);
+        wind_wood_pkt = pk;
+    }
     f_025D0994_orig(c);
+    if (wind_off && wind_wood_pkt == pk) {  // keep the shared bush sway matrices frozen at the pose when wind was turned off
+        for (int i = 0; i < kWoodAnms; i++)
+            for (int q = 0; q < kWoodWords; q++)
+                st32(pk + kWoodAnm + kWoodAnmStride * i + 4 * q, wind_wood[i * kWoodWords + q]);
+    }
     if (!on(16) || !halfway()) return;
     bool valid = g_wood.pkt == pk && g_wood.step + 1 == interp::hold_pass_count() && g_wood.w.size() == kWoodAnms * kWoodWords;
     std::vector<uint32_t> cur(kWoodAnms * kWoodWords);

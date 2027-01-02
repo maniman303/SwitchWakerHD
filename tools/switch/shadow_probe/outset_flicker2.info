@@ -1,0 +1,26 @@
+# Wind Waker HD replay recording (portable state + controller input)
+name = outset_flicker2
+state = sdmc:/switch/wwhd/replays/outset_flicker2.wwstate
+input = sdmc:/switch/wwhd/replays/outset_flicker2.input
+created = 2027-01-02 01:20:39
+stage = sea
+room = 44
+layer = -1
+link_pos = -200039.172 153.350021 316108.219
+link_angle_y = -10342
+link_proc = 4
+on_ship = 0
+file_slot = 1
+time_of_day = 150
+date = 0
+runtime = dev (unknown)
+title_id = 0005000010143600
+camera_eye = -199871.796875 245.495056 315998.750000
+camera_center = -200039.171875 245.495056 316108.218750
+camera_up = 0.000000 1.000000 0.000000
+camera_fov = 60.000000
+camera_near = 3.000000
+camera_far = 400000.000000
+input_reads = 1761
+recording_seconds = 58.763
+end_step = 13175

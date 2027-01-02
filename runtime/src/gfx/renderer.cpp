@@ -100,6 +100,12 @@ void set_shadow_diag(int bit, bool on) {
     v = on ? (v | bit) : (v & ~bit);
     g_shadowDiag.store(v, std::memory_order_relaxed);
 }
+std::atomic<bool> g_windDisabled{false};
+bool wind_disabled() { return g_windDisabled.load(std::memory_order_relaxed); }
+void set_wind_disabled(bool on) {
+    const bool was = g_windDisabled.exchange(on, std::memory_order_relaxed);
+    if (was != on) LOG("[wind] %s", on ? "disabled" : "on");
+}
 std::atomic<bool> g_cloud_shadows{[] {
     const char* e = std::getenv("WWHD_CLOUD_SHADOWS");
     return e && *e && std::strcmp(e, "0") != 0;

@@ -567,6 +567,10 @@ void tab_developer() {
     heading("Shadow wave diagnostics (not saved)");
     {
         bool v;
+        if (check("Diag: old shadow edge filter", gfxsw::shadow_diag(1 << 6), &v))
+            gfxsw::set_shadow_diag(1 << 6, v);
+        help("A/B, off by default: New shadow mode without its whole-pixel filter, the one that\n"
+             "steadies shadow edges seen at a shallow angle. Not saved; shader recompiles once.");
         if (check("Diag: no receiver normal offset", gfxsw::shadow_diag(1 << 0), &v))
             gfxsw::set_shadow_diag(1 << 0, v);
         help("Diagnostic only, off by default: removes the mask's 20*(1-|N.L|)^9 receiver normal\n"
@@ -575,6 +579,15 @@ void tab_developer() {
             gfxsw::set_shadow_diag(1 << 1, v);
         help("Diagnostic only, off by default: the sun mask's 3-tap Gaussian outputs its center\n"
              "tap only. Not saved; shader recompiles once.");
+    }
+    heading("Wind (diagnostic, not saved)");
+    {
+        bool v;
+        if (check("Disable wind (freeze sway)", render::wind_disabled(), &v)) render::set_wind_disabled(v);
+        help("Diagnostic only, off by default: zeroes the weather wind speed and freezes the sway of\n"
+             "grass, trees, flowers, bushes, wind-driven J3D actors (palm trees) and weather/sky sprites\n"
+             "so shadow-map content from moving casters can be told apart from camera/mask sampling.\n"
+             "Not saved.");
     }
     static const char* const optNames[] = {
         "Skip unchanged fixed state", "Shadow draws without the pixel shader", "Cache textures of shared surfaces",

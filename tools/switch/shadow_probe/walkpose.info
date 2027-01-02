@@ -1,0 +1,26 @@
+# Wind Waker HD replay recording (portable state + controller input)
+name = walkpose
+state = sdmc:/switch/wwhd/replays/walkpose.wwstate
+input = sdmc:/switch/wwhd/replays/walkpose.input
+created = 2027-01-02 03:27:24
+stage = sea
+room = 44
+layer = -1
+link_pos = -200551.406 223.614365 316407.531
+link_angle_y = -9018
+link_proc = 6
+on_ship = 0
+file_slot = 1
+time_of_day = 150
+date = 0
+runtime = dev (unknown)
+title_id = 0005000010143600
+camera_eye = -200192.562500 333.451202 316188.937500
+camera_center = -200549.062500 325.805145 316405.531250
+camera_up = 0.000000 1.000000 0.000000
+camera_fov = 60.000000
+camera_near = 3.000000
+camera_far = 400000.000000
+input_reads = 14
+recording_seconds = 0.531
+end_step = 8328

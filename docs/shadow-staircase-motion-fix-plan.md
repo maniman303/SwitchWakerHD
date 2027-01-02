@@ -72,12 +72,23 @@ measures branch activity.
 
 ## 1. Non-goals, constraints and rules
 
+**Owner rule (2027-01-02) — NO GO directions as fixes:** the target is to **make the
+staircasing static** (world-anchored / camera-phase-independent; no crawling when the camera
+moves). Anything that only makes it smaller, softer or hidden is a workaround and a NO GO:
+higher-resolution mask or mask-chain levels (e.g. 1280x720 primary mask, more mask levels),
+edge-only full-res refinement, supersampling, wider blur / larger footprint or PCF kernels,
+temporal accumulation/TAA/reprojection, mask-chain softening bypass, hiding/freezing/suppressing
+casters, or any resolution scaling presented as a solution. A smaller moving staircase is still
+the same defect. Only a change that removes camera-dependent movement of the staircase at
+fixed world points is a candidate fix (must be shown numerically, alongside the 30 fps gate).
+
 Failed directions not to repeat: P3 moment/VSM/ESM/float shadow maps; full-resolution mask (2x
-primary ~-30% fps); wider global fixed boxes / adaptive 1-texel tap loops; temporal
-accumulation/TAA; P0 per-tap bias / analytic-footprint group; reverted anisotropy/quarter-LOD
-line kernels; reverted near fixed-axis / rectangular-crop / middle-far-2x / near-gradient-blur
-group; split hold-to-default layout; pixel/depth-map caching (animated casters redraw every
-pass); screenshots; `decomp/`/submodule edits; new Picture/player options; other default changes.
+primary ~-30% fps; also a NO GO workaround by itself because it only shrinks steps); wider
+global fixed boxes / adaptive 1-texel tap loops; temporal accumulation/TAA; P0 per-tap bias /
+analytic-footprint group; reverted anisotropy/quarter-LOD line kernels; reverted near
+fixed-axis / rectangular-crop / middle-far-2x / near-gradient-blur group; split hold-to-default
+layout; pixel/depth-map caching (animated casters redraw every pass); screenshots;
+`decomp/`/submodule edits; new Picture/player options; other default changes.
 
 - **Consistent shadow detail** stays default with every perk (near/middle crossfade, far
   world/extra lists, receiver-plane bias, bias scaling, crop/depth/near-fit changes);

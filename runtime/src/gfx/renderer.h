@@ -233,10 +233,16 @@ enum ShadowDiagBits : int {
     kShadowDiagNormalOffsetOff = 1 << 0,
     kShadowDiagNoMaskBlur = 1 << 1,
     kShadowDiagNoFootprint = 1 << 2,
+    kShadowDiagNoReceiverBias = 1 << 3,  // biasconst: drop the screen-Jacobian receiver depth bias
+    kShadowDiagNoCrossfade = 1 << 5,     // nocrossfade: disable near/middle crossfade (hard game switch)
+    kShadowDiagOldFilter = 1 << 6,       // oldfilter: New mode without its whole-pixel footprint filter
 };
 int shadow_diag_mask();
 bool shadow_diag(int bit);
 void set_shadow_diag(int bit, bool on);
+// temporary diagnostic (Dev tab + debug "wind"): freeze grass/tree/flower/bush sway, wind-driven J3D actors and weather sprites
+bool wind_disabled();
+void set_wind_disabled(bool on);
 // Horizon haze, the pale band low in the sky: 1 original, 0 removed (a deeper blue sky). Shared by both
 // renderers; below 1 the sky-cloud hook (cloud_proto.cpp) is active.
 float horizon_haze();

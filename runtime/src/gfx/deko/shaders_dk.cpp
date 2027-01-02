@@ -1389,8 +1389,10 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             if (render::shadow_uniform()) mask ^= 0xD1B54A32D192ED03ull;
             if (render::shadow_stability()) mask ^= 0xA24BAED4963EE407ull;
             if (render::shadow_motion_fix()) mask ^= 0x4F1BBCDCBFA540E9ull;
-            if (diagBits & render::kShadowDiagNormalOffsetOff)
-                mask ^= 0x6C8E9CF570932BD5ull * uint64_t(diagBits);
+            if (render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter)) mask ^= 0x1C69B3F74AC4AE35ull;
+            if (diagBits & (render::kShadowDiagNormalOffsetOff | render::kShadowDiagNoFootprint |
+                            render::kShadowDiagNoReceiverBias | render::kShadowDiagNoCrossfade))
+                mask ^= 0x6C8E9CF570932BD5ull * uint64_t(diagBits & ~render::kShadowDiagOldFilter);
         }
         if (!vertex && size == 448 && (diagBits & render::kShadowDiagNoMaskBlur))
             mask ^= 0x7F4A7C159E3779B9ull;
@@ -1489,7 +1491,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             const bool stability = render::shadow_stability();
             const int diagBits = render::shadow_diag_mask();
             if (stability) {
-                if (!gfx::area_sample::rewrite_shadow_receiver(glsl))
+                if (!gfx::area_sample::rewrite_shadow_receiver(
+                        glsl, render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter)))
                     LOG("[shadow-filter] receiver center-depth rewrite not applied: mask shape not matched");
             }
             bool normalOffsetOff = false;
@@ -1505,7 +1508,9 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             auto baseFilter = gfx::area_sample::shadow_filter_config(basePixels);
             baseFilter.strength *= gfx::area_sample::kShadowCoarseStrength;  // middle/far only
             const float coarseRatio = std::clamp(float(basePixels) / float(allocPixels), 0.0f, 1.0f);
-            const float crossfade = render::shadow_uniform() ? gfx::area_sample::kShadowCrossfadeBand : 0.0f;
+            const float crossfade = render::shadow_uniform() && !(diagBits & render::kShadowDiagNoCrossfade)
+                                        ? gfx::area_sample::kShadowCrossfadeBand
+                                        : 0.0f;
             // The middle/far crossfade is disabled until the far cascade contains the same
             // caster content and aligned crop/bias as the middle cascade: blending the two
             // maps by view depth made far shadows fade toward missing middle content and
@@ -1513,21 +1518,24 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             // cliff walls as camera distance changed (docs/shadow-middle-far-handoff.md 6).
             const float farCrossfade = 0.0f;
             const bool coarseBox = stability;
-            const bool receiverBias = render::shadow_uniform();
+            const bool receiverBias = render::shadow_uniform() &&
+                                      !(diagBits & render::kShadowDiagNoReceiverBias);
             const bool noFootprint = (diagBits & render::kShadowDiagNoFootprint) != 0;
+            const bool pixelFootprint = render::shadow_motion_fix() && !(diagBits & render::kShadowDiagOldFilter);
             const int filtered = gfx::area_sample::rewrite_shadow_area(glsl, 1.0f / float(allocPixels), nearFilter,
                                                                        crossfade, coarseBox, baseFilter, coarseRatio,
-                                                                       receiverBias, farCrossfade, noFootprint);
+                                                                       receiverBias, farCrossfade, noFootprint, pixelFootprint);
             LOG("[shadow-filter] sun mask built-in footprint filter: mode %s, near %d px (%d taps x %d rows, %.2fx), "
                 "middle/far %d px (%d taps x %d rows, %.2fx), image %d, %d calls rewritten, crossfade %s, "
                 "far crossfade %s, coarse box %s, receiver bias %s, footprint eigen axis, "
-                "normal offset off %s, no footprint %s, diag 0x%X, %zu bytes",
+                "normal offset off %s, no footprint %s, whole-pixel filter %s, diag 0x%X, %zu bytes",
                 render::shadow_motion_fix() ? "new" : render::shadow_stability() ? "stability" : "off",
                 nearPixels, nearFilter.taps, nearFilter.minorTaps, double(nearFilter.strength), basePixels,
                 baseFilter.taps, baseFilter.minorTaps,
                 double(baseFilter.strength), allocPixels, filtered, crossfade > 0.0f ? "10%" : "off",
                 farCrossfade > 0.0f ? "25%" : "off", coarseBox ? "on" : "off", receiverBias ? "on" : "off",
-                normalOffsetOff ? "on" : "off", noFootprint ? "on" : "off", diagBits, glsl.size());
+                normalOffsetOff ? "on" : "off", noFootprint ? "on" : "off", pixelFootprint ? "on" : "off", diagBits,
+                glsl.size());
         } else if (!vertex && areaFix.fix == gfx::area_sample::Fix::GuestTapsLevel0 && size == 448 &&
                    (render::shadow_diag_mask() & render::kShadowDiagNoMaskBlur)) {
             if (gfx::area_sample::rewrite_shadow_blur_off(glsl))

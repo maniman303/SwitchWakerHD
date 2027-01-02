@@ -494,19 +494,31 @@ debugsrv::Reply shadowdiag(const debugsrv::Args& a) {
         if (name == "normal" || name == "normaloff") return 1 << 0;
         if (name == "noblur") return 1 << 1;
         if (name == "nofootprint" || name == "nofilter") return 1 << 2;
+        if (name == "biasconst" || name == "nobias" || name == "bias") return 1 << 3;
+        if (name == "nocrossfade" || name == "nofade") return 1 << 5;
+        if (name == "oldfilter") return 1 << 6;
         return 0;
     };
     if (!a.empty()) {
         const int bit = bit_of(a[0]);
-        if (!bit) return debugsrv::err("shadowdiag [normal|noblur|nofootprint] [0|1]");
+        if (!bit) return debugsrv::err("shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter] [0|1]");
         if (a.size() > 1) gfxsw::set_shadow_diag(bit, a[1] != "0");
         else gfxsw::set_shadow_diag(bit, !gfxsw::shadow_diag(bit));
     }
     char t[160];
-    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s nofootprint %s",
+    snprintf(t, sizeof t, "shadowdiag normal %s noblur %s nofootprint %s biasconst %s nocrossfade %s oldfilter %s",
              gfxsw::shadow_diag(1 << 0) ? "on" : "off", gfxsw::shadow_diag(1 << 1) ? "on" : "off",
-             gfxsw::shadow_diag(1 << 2) ? "on" : "off");
+             gfxsw::shadow_diag(1 << 2) ? "on" : "off", gfxsw::shadow_diag(1 << 3) ? "on" : "off",
+             gfxsw::shadow_diag(1 << 5) ? "on" : "off", gfxsw::shadow_diag(1 << 6) ? "on" : "off");
     return debugsrv::ok(t);
+}
+// "wind [0|1]": temporary diagnostic, freeze wind sway (grass, tree, flower, bush, J3D actors, weather sprites; not saved)
+debugsrv::Reply wind(const debugsrv::Args& a) {
+    if (!a.empty()) {
+        if (a[0] != "0" && a[0] != "1") return debugsrv::err("wind [0|1]");
+        render::set_wind_disabled(a[0] == "1");
+    }
+    return debugsrv::ok(std::string("wind ") + (render::wind_disabled() ? "disabled" : "on"));
 }
 // "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
@@ -760,6 +772,7 @@ void start() {
                           shadowuniform);
     debugsrv::add_command("shadowdiag", "shadowdiag [normal|noblur] [0|1]  (diagnostic) shadow-wave switches (not saved)",
                           shadowdiag);
+    debugsrv::add_command("wind", "wind [0|1]             (diagnostic) freeze wind sway (foliage, J3D actors, weather sprites; not saved)", wind);
     debugsrv::add_command("shadowprobe", "shadowprobe list | capture [frames] [interval]  (diagnostic) surface list / raw shadowprobe.bin",
                           shadowprobe);
     debugsrv::add_command("shadowtrace", "shadowtrace [on|off|mark TEXT|dump|clear]  (diagnostic) sun-shadow trace in memory", shadowtrace);
