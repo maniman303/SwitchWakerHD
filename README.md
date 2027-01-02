@@ -238,7 +238,8 @@ and comes back at the next start.
 - **Bloom** and **Distance blur:** the glow around the sky and bright places, and far places softly
   out of focus, as on the Wii U. Each its own option, on by default; turning both off gains about a
   tenth of a frame per second where the console is below 30 fps.
-- **Shadow options for maps, detail, and filtering** adjust shadow resolutions, their detail (and distance), and filtering that easies out the shimmering. All options cost performance, but in varied numbers.  
+- **Shadow maps** (0.5x / 1x / 2x) sets the shadow resolution, and **Consistent shadow detail** (on by default) keeps shadow
+  detail steady as the camera moves and shadow edges calmer at low camera angles ([docs/shadow-system.md](docs/shadow-system.md)).
 - **Frame-rate counter** in the corner: off, frame rate, or frame rate and load.
 
 ### Performance

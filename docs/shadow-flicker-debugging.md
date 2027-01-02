@@ -1,9 +1,9 @@
 # Sun-shadow flicker debugging workflow (Switch console)
 
-How the 2027-01-02 shadow-flicker investigation connected to the console, captured numeric
-evidence, ran profiling and the benches, and which files belong to it. General references:
-[debug-server.md](debug-server.md), [perf-test.md](perf-test.md); results and conclusions are
-in [shadow-flicker-tasks.md](shadow-flicker-tasks.md).
+How to connect to the console, capture numeric shadow evidence, model the mask offline and run
+the benches. General references: [debug-server.md](debug-server.md),
+[perf-test.md](perf-test.md). The system: [shadow-system.md](shadow-system.md); results:
+[shadow-history.md](shadow-history.md).
 
 No screenshots: agents use logs, probes, counters and trace rows only.
 
@@ -69,6 +69,10 @@ Start-Sleep -Seconds 10
 & $py -I tools\switch\wwhd_debug.py info                  # expect stage sea
 ```
 
+From Python, `perf_test.boot_to_gameplay` does all of this (set `perf_test.QUEST_LOG = 2`,
+pass it `perf_test.Console(default_host())`). A replay cannot load from the title screen ("no
+game in progress"): get into a Quest Log first.
+
 `raw bench load NAME` also loads gameplay from the current file-select state. Give a loaded
 state time to arrive and settle; 4 s was not always enough for deterministic camera poses after
 a bench load, 8 s was.
@@ -79,11 +83,12 @@ All are live, not saved; default fresh-install state is off unless noted:
 
 - `raw shadowmode [stability|new|off]` — shadow mode radio; `new` is default (baseline +
   staircase motion fix). `raw shadowmode` reports the flags.
-- `raw shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade] [0|1]` — diagnostic mask
-  ablations, all off by default. No `mask2x`/`mask4` names (removed). In our scripts reset all
-  five to `0` before an A/B run.
+- `raw shadowdiag [normal|noblur|nofootprint|biasconst|nocrossfade|oldfilter] [0|1]` —
+  diagnostic mask switches, all off by default. Reset all six to `0` before an A/B run (the
+  capture scripts reset only the first five). `nocrossfade` also turns off the whole-pixel filter.
+  A first switch compiles a shader: shadows can vanish for a couple of seconds.
 - `raw wind [0|1]` — temporary Dev-tab option "Disable wind (freeze sway)" (off by default,
-  not saved). `1` zeroes the weather wind speed/levels, freezes grass/tree/flower sway slots,
+  not saved; `0` does not restore the wind level constants, restart the game for that). `1` zeroes the weather wind speed/levels, freezes grass/tree/flower sway slots,
   bush matrices and weather/sky sprites, so J3D palm actors (`daObjLpalm_c`) and the other
   wind-driven foliage stop.
 - `raw shadowscale [0.5|1|2]` — shadow map resolution test (not saved); restore `1` after.
@@ -110,7 +115,7 @@ The portable state + controller-input replay is the authoritative repro:
   k/n input reads`, `done`), or `raw replay wait [s]`; `raw replay cancel` stops it.
 - `outset_flicker2` is the authoritative 58.76 s walking/camera-turn recording (1761 reads);
   `walkpose` is a 14-read recording at the walk pose used for matched idle captures. Playback
-  loads the replay's `.wwstate` itself (so it can start from file select or gameplay) and the
+  loads the replay's `.wwstate` itself (from gameplay) and the
   `.camera` sidecar restores the camera pose. In this repo both replay sets are in
   `tools/switch/shadow_probe/` (copy them to `replays/` on the console when missing).
 - A bench state load (`bench load`) and replay load can move heap objects: packet pointers
@@ -166,6 +171,26 @@ whether the per-frame shadow matrix at `W` changed and whether the layer index (
 `SPLITS` rows) changed. Scripts used for ad hoc analysis during the investigation are in
 `build/` and are not committed (they are regenerated/generated per query); the parser and
 `analyze_pair_generic.py` are committed here.
+
+### Safety
+
+A 6-frame capture (192 MB) written in one go came right before a full system crash (the `pcv`
+and `Bus` system modules). The cause is not proven. The probe now writes in 1 MiB chunks with
+pauses; still prefer 2 frames.
+
+### Offline mask model (needs numpy)
+
+- `mask_sim.py PROBE.bin` rebuilds the mask from the capture's depth, shadow maps and matrices
+  and reports the error against the console's. Use `raw_mask(..., bias_scale=0)`. It models the
+  **old** filter (with derivatives it computes offline), not the New whole-pixel filter or the
+  zero derivatives of the console: set `ddx`/`ddy` to zero to reproduce what other modes draw.
+- `edge_motion.py PROBE.bin` measures how far static shadow edges move between frames.
+- Judge the final picture: pass the mask through the material's contrast curve
+  (`clamp(0.5*(2m)^p)`, `p` 4 -> 2 over view depth 1400..1600) before counting changes.
+- A probe's game state matches `frame.step - 1`.
+
+`raw shadowprobe list` also logs one `[shadow-material]` line per material that samples
+`F415B800`, with its constants.
 
 ## 7. Bench (console-side fixed scene) and profiling
 
@@ -236,6 +261,7 @@ Fixtures (small, tracked) are in `tools/switch/shadow_probe/`:
 | `capture_walkpose.py` | `walkpose` idle capture |
 | `probe2_info.py`, `probe_new.py`, `probe2_analyze.py` | shadowprobe binary metadata/state/camera parsers |
 | `analyze_pair_generic.py` | fixed-world mask flips, map alignment/counts, layer patterns |
+| `mask_sim.py`, `edge_motion.py` | offline mask model and edge movement (numpy) |
 
 Copy fixtures to the console if missing:
 
@@ -256,6 +282,11 @@ bench states live in `sdmc:/switch/wwhd/bench/`; replay files in `sdmc:/switch/w
 
 ## 9. Traps observed during the 2027-01-02 session
 
+- From reading the scripts, not run: `capture_camonly_turn.py` fetches about 0.65 s after the
+  capture request (too early with chunked writes), and `probe2_info.py`'s and
+  `probe2_analyze.py`'s own `main` do not parse the current `STATE` lines (their helper
+  functions work; use `probe_new.load_new`).
+- Change the shader variant key or `kTransVersion` with every mask rewrite change.
 - `shadowprobe capture` is asynchronous; fetching immediately gets the previous or partial file.
   Wait at least 8 s; a 128 MB probe can take longer.
 - `shadowprobe` omits surfaces beyond its 32 MiB capture block; full-res mask surfaces push the

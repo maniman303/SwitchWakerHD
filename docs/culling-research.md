@@ -8,8 +8,8 @@ Sources read: `origin/main` of this checkout — `runtime/src/gfx/deko/*`, `runt
 `decomp/wwhd_src/agl/DrawPreparation.cpp`, `decomp/wwhd_src/hd/hd_layer_shadow.cpp`,
 `decomp/wwhd_src/d/d_grass.cpp`; docs:
 [gpu-optimizations-spike.md](gpu-optimizations-spike.md), [optimizations-2026-12.md](optimizations-2026-12.md),
-[shadow-low-single-pass-gpu-research.md](shadow-low-single-pass-gpu-research.md),
-[shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md),
+[shadow-system.md](shadow-system.md),
+[shadow-history.md](shadow-history.md),
 [grass-batching-alternatives.md](grass-batching-alternatives.md), [deko-draw-runs-plan.md](deko-draw-runs-plan.md),
 [grass-batching-o1-replay-plan.md](grass-batching-o1-replay-plan.md), [decomp-notes.md](decomp-notes.md).
 
@@ -369,7 +369,7 @@ projection or the mask (so texel density and the picture are unchanged):
 
 - Compute the cascade slice's light-space footprint (the removed `shadow_fit_tight_side`
   function, margin 1.06; see the historical derivation in
-  [shadow-middle-pass-stability-ideas.md](shadow-middle-pass-stability-ideas.md)) for the
+  [shadow-system.md](shadow-system.md)) for the
   Default path too.
 - Apply the tighter bounds only where the cull job (`hook_027C93A8`) and the cull path read the
   workspace bounds/projection (`ShadowContext+0x10C` / `mWorkspace.mDiameter` in `hook_027C8270`),

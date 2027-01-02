@@ -1484,7 +1484,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
         // The sun mask's built-in footprint filter bakes the map width and rewrite config, and the
         // near/middle crossfade rewrite blends the two cascade lookups when the Picture tab's
         // "Consistent shadow detail" option is on (gfx/area_sample.h;
-        // docs/shadow-near-middle-implementation.md).
+        // docs/shadow-system.md).
         if (!vertex && areaFix.fix == gfx::area_sample::Fix::GatherRays && size == 2112) {
             // The mask receiver center-depth/normal fix is part of the shared stability baseline
             // (shadow_stability(): Current stability and New), not the picture continuity option.
@@ -1515,7 +1515,7 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
             // caster content and aligned crop/bias as the middle cascade: blending the two
             // maps by view depth made far shadows fade toward missing middle content and
             // middle world shadows fade toward lit across a depth band, sliding shadows on
-            // cliff walls as camera distance changed (docs/shadow-middle-far-handoff.md 6).
+            // cliff walls as camera distance changed (docs/shadow-history.md section 3).
             const float farCrossfade = 0.0f;
             const bool coarseBox = stability;
             const bool receiverBias = render::shadow_uniform() &&

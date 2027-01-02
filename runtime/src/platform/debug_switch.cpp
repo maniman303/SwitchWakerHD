@@ -520,7 +520,7 @@ debugsrv::Reply wind(const debugsrv::Args& a) {
     }
     return debugsrv::ok(std::string("wind ") + (render::wind_disabled() ? "disabled" : "on"));
 }
-// "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-far-edge-waves.md).
+// "shadowtrace [on|off|mark TEXT]": diagnostic trace of the sun-shadow setup (docs/shadow-flicker-debugging.md).
 // Off by default; writes S (layer/sun), V (player/cameras) and B (cascade projection) rows to the log.
 debugsrv::Reply shadowtrace(const debugsrv::Args& a) {
     if (a.empty() || a[0] == "status")

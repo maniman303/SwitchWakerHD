@@ -1,4 +1,4 @@
-// Sun-shadow diagnostic trace (see shadow_trace.h and docs/shadow-far-edge-waves.md).
+// Sun-shadow diagnostic trace (see shadow_trace.h and docs/shadow-flicker-debugging.md).
 #include "shadow_trace.h"
 
 #include <algorithm>

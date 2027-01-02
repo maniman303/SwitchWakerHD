@@ -1,5 +1,9 @@
 # Wind Waker 3D (3DS) HD shadows — deep dive and reimplementation plan for SwitchWakerHD
 
+> Research only, nothing here is implemented. Written before the 2027-01-02 flicker fix: its root-cause
+> statements and its port plan are superseded by [shadow-history.md](shadow-history.md) (which also has the
+> owner rule that rules out parts of that plan). The current system is [shadow-system.md](shadow-system.md).
+
 Status: analysis only (2027-01-02). Source studied read-only:
 `D:\Programowanie\Switch\wind-waker-3d` (EstebanPdN/wind-waker-3d, "Beta-02").
 No code copied; this repo's `THIRD_PARTY.md` equivalent there lists no licence for
@@ -12,7 +16,7 @@ reimplement the *design and constants*, do not lift code verbatim.
   GameCube shadow. It throws the GameCube system away and substitutes a small, fixed-extent,
   texel-snapped, mostly-cached shadow-map system modelled on the Wii U game's light — plus a
   softened version of the GameCube per-actor outline shadows for crisp contact shadows.
-- Three properties map directly onto the causes proven in `shadow-flicker-tasks.md`:
+- Three properties map directly onto the causes proven in `shadow-history.md`:
   1. **Receivers compare per scene pixel** (PICA200 hardware shadow sampler in every lit
      material). There is no intermediate half-resolution screen mask, no blur chain, and no
      cascade crossfade in mask space — the exact chain measured to move a static shadow's
@@ -208,7 +212,7 @@ Maxwell-class GPU, already at 30.0 fps with zero headroom at Outset clean): see 
 
 ## 8. Why the moving staircase should not appear (mapped to our proven causes)
 
-From `shadow-flicker-tasks.md`, two proven mechanisms:
+From `shadow-history.md`, two proven mechanisms:
 
 1. **Static-edge crawl from the 640×360 screen mask** (fixed world point, unchanged map
    neighbourhood and depth margin, mask 47.2→99.8 across a camera turn). The 3DS design
@@ -308,6 +312,6 @@ atlas + `Hd` struct), `Source/port/src/hd.cpp` (params), `Source/render/src/pain
 (settle/cast/sample), `Source/game/src/d/d_drawlist.cpp` (Real/Simple/drawSun),
 `Tools/checks/hd_shadows.py` (boundary-seam measurement cases 8605/8610 — they measure
 exactly the seam/staircase question on hardware), `Documentation/measurements/hd-effect-timings.csv`.
-This repo: `docs/shadow-flicker-tasks.md` (proven causes + probe assets),
+This repo: `docs/shadow-history.md` (proven causes + probe assets),
 `docs/shadow-system.md` (current pipeline), `runtime/src/gfx/area_sample.h:51-64,851-973`,
 `runtime/src/gfx/deko/shaders_dk.cpp:1502-1534`, `runtime/src/gfx/deko/dk_surfaces.h:58-85`.

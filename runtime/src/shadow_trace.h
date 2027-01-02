@@ -1,4 +1,4 @@
-// Diagnostic trace for the sun-shadow investigation (docs/shadow-far-edge-waves.md).
+// Diagnostic trace for the sun-shadow investigation (docs/shadow-flicker-debugging.md).
 // Off by default. `raw shadowtrace on|off|mark TEXT` writes rows to the log:
 //   S  once per shadow pass: layer/cascade bands, fade ranges and the shadow light/sun vectors
 //   V  the same pass: Link's position/motion/angles, both camera views and the shadow-camera height fields

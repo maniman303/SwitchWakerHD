@@ -805,7 +805,7 @@ inline bool rewrite_shadow_receiver(std::string& src, bool pixel_step = false) {
     if (pixel_step) capture += R"GLSL(
     // One mask pixel's step to the right and down on the receiver's plane, from the game's own rays one depth
     // texel apart (R2: +u, R1: -v). Not from dFdx/dFdy: on the console those came out as 0 here, which left the
-    // footprint filter without a footprint (docs/shadow-flicker-tasks.md).
+    // footprint filter without a footprint (docs/shadow-history.md).
     vec2 wwhdTu = vec2(intBitsToFloat(R2i.x), intBitsToFloat(R2i.y)) - wwhdR0;
     vec2 wwhdTv = wwhdR0 - vec2(intBitsToFloat(R1i.x), intBitsToFloat(R1i.y));
     vec3 wwhdQ0 = vec3(wwhdR0 * wwhdZ0, wwhdZ0);
@@ -934,8 +934,8 @@ inline ShadowFootprintPlan shadow_footprint_plan(float j00, float j01, float j10
 constexpr float kShadowCrossfadeBand = 0.10f;  // near/middle crossfade half-band as a fraction of split 1
 constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradient width as a fraction of split 2 (2x this band beyond it)
 
-// The sun shadow mask's lookup, footprint-aware (docs/shadow-sampling-breakdown.md 5 B0 and section 8,
-// docs/shadow-far-edge-waves.md): replaces both of the game's dithered compares with wwhdShadowWide,
+// The sun shadow mask's lookup, footprint-aware (docs/shadow-system.md section 5):
+// replaces both of the game's dithered compares with wwhdShadowWide,
 // which uses the receiver pixel's shadow-UV footprint from dFdx/dFdy of the undithered base UV:
 //   - smax <= 2 host texels: the game's single 2x2 compare (near/magnified pixels stay sharp);
 //   - otherwise support width W = 2 + strength*(smax - 2), continuous at smax = 2, with fixed taps
@@ -948,7 +948,7 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 // decompiled mask's R127i.z/w pair; if the expected source shape is absent the shader is left
 // unchanged (the game's own lookup).
 //
-// crossfade_fraction > 0 enables the near/middle crossfade (docs/shadow-near-middle-implementation.md):
+// crossfade_fraction > 0 enables the near/middle crossfade (docs/shadow-system.md):
 // around the first split (the smallest of the three thresholds in uf_remappedPS[1..3].x;
 // the mask counts them, so their order is not fixed) the pixel blends the near and middle lookup results over
 // +/- fraction*split, with the same normalized-UV dither offsets in both cascades. Both base-UV
@@ -966,7 +966,7 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 // neighbouring texels the filter samples even when the caster polygon offset is small. Applies
 // to all layers (including far now that Consistent shadow detail gives it world casters and a
 // reduced near-reference caster bias; without it far surfaces self-shadow / acne).
-// far_crossfade_fraction > 0 adds the middle/far crossfade (docs/shadow-middle-far-handoff.md):
+// far_crossfade_fraction > 0 adds the middle/far crossfade (docs/shadow-history.md):
 // the far layer (2) blends from the middle map (1) just past the second split (the median of
 // uf_remappedPS[1..3].x) to the far map over 2 * fraction * split. Middle-side pixels (< split)
 // stay on the middle map, so a middle-cascade world shadow below the far split does not fade
@@ -977,7 +977,7 @@ constexpr float kShadowFarCrossfadeBand = 0.25f;  // middle/far far-side gradien
 // view depth is only safe when both maps contain the same casters, crop and bias. The far
 // cascade is models-only and each cascade culls its own band, so the crossfade slid shadows
 // along cliff walls as camera distance changed and made far actor shadows vanish near the
-// split (docs/shadow-middle-far-handoff.md section 6). Re-enable only after the far cascade is
+// split (docs/shadow-history.md section 3). Re-enable only after the far cascade is
 // aligned with middle in content/crop/bias.
 inline int rewrite_shadow_area(std::string& src, float texel, const ShadowFilterConfig& config,
                                float crossfade_fraction = 0.0f, bool coarse_box = true,

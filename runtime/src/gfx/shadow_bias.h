@@ -29,7 +29,7 @@ struct ShadowBiasScale {
     float slope = 1.0f;  // multiplies the depth-slope polygon-offset factor
 };
 
-// Fixed world-space caster-bias reference (docs/shadow-stabilization-plan.md Gate 2): the
+// Fixed world-space caster-bias reference (docs/shadow-system.md): the
 // constant polygon-offset term is scaled from a fixed world-space span reference instead of
 // the near slice's live span, so the shadow edge offset/contact bias stays constant across
 // camera band changes. Calibrated to the Outset village default look at Original (near held

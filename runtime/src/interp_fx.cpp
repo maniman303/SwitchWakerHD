@@ -3484,8 +3484,8 @@ std::mutex g_split_lock;
 std::unordered_map<uint32_t, SplitRec> g_split_dist, g_split_fade;
 thread_local bool g_in_shadow_pass = false;
 thread_local std::vector<std::pair<uint32_t, uint32_t>> g_split_put_back;
-// The retail hdLayerShadow tuning block is 18 floats: 1000, 300, 2, 2500, ... (docs/shadow-distance-plan.md
-// 3.2; docs/shadow-system.md). The far cascades use the game's fit projection (mOtherMode = 1), which has no
+// The retail hdLayerShadow tuning block is 18 floats: 1000, 300, 2, 2500, ... (docs/shadow-system.md
+// sections 4 and 7). The far cascades use the game's fit projection (mOtherMode = 1), which has no
 // texel quantization and shimmers on the low-resolution far maps. Mode 2 is the game's cropped projection with
 // geometry::quantizeDown (a texel grid) for exactly those cascades; retail leaves it unused. Find the
 // block by its values rather than by a build-specific address, then set mOtherMode (base + 0x4A) to 0.
